@@ -136,6 +136,7 @@ export const TmuxDeltaStatus = async ({ client } = {}) => {
 	let identAt = 0;
 	let advertised = false;
 	let seen = "";
+	let scannedAt = 0;
 	let ticking = false;
 	let retry = []; // messages `check` handed over but promptAsync refused
 
@@ -166,8 +167,11 @@ export const TmuxDeltaStatus = async ({ client } = {}) => {
 			const file = join(APEX_ROOT, ident.manager, "inbox", `${ident.member}.jsonl`);
 			if (retry.length === 0) {
 				const m = mtime(file);
-				if (m === seen) return;
+				// Also re-read every 30s: a `check` that failed (lock, timeout) leaves
+				// messages unread without changing the file again.
+				if (m === seen && now - scannedAt < 30_000) return;
 				seen = m;
+				scannedAt = now;
 				for (const line of (await run(APEX, ["check", "--json", ident.member], target)).split("\n")) {
 					try {
 						const text = JSON.parse(line).text;
@@ -177,7 +181,9 @@ export const TmuxDeltaStatus = async ({ client } = {}) => {
 			}
 			// promptAsync queues behind a busy turn rather than interrupting it.
 			while (retry.length) {
-				await client.session.promptAsync({ path: { id: target }, body: { parts: [{ type: "text", text: retry[0] }] } });
+				// The SDK resolves { error } on an HTTP error instead of throwing.
+				const res = await client.session.promptAsync({ path: { id: target }, body: { parts: [{ type: "text", text: retry[0] }] } });
+				if (res?.error) throw res.error;
 				retry.shift();
 			}
 		} catch {

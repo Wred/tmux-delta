@@ -32,7 +32,7 @@ STUB
 cat > "$T/scripts/tmux-apex.sh" <<'STUB'
 #!/usr/bin/env zsh
 print -r -- "$*" >> "$LOG/apex"
-[[ $1 == check ]] && { cat "$LOG/inbox" 2>/dev/null; : > "$LOG/inbox" }
+[[ $1 == check && ! -e $LOG/checkfail ]] && { cat "$LOG/inbox" 2>/dev/null; : > "$LOG/inbox" }
 exit 0
 STUB
 print '#!/bin/sh' > "$T/scripts/agent-tmux-status.sh"
@@ -59,7 +59,7 @@ const msg = (text) => JSON.stringify({ at: 1, from: "mgr", text }) + "\n";
 const put = (...texts) => { const l = texts.map(msg).join(""); appendFileSync(join(LOG, "inbox"), l); appendFileSync(inboxFile, l); };
 
 // start(ident) → a live plugin with a recording client.
-async function start(ident, { failPrompts = 0 } = {}) {
+async function start(ident, { failPrompts = 0, resolveError = false } = {}) {
 	rmSync(LOG, { recursive: true, force: true });
 	rmSync(inboxDir, { recursive: true, force: true });
 	mkdirSync(LOG, { recursive: true });
@@ -68,7 +68,10 @@ async function start(ident, { failPrompts = 0 } = {}) {
 	const prompts = [];
 	let failing = failPrompts;
 	const client = { session: { promptAsync: async (req) => {
-		if (failing-- > 0) throw new Error("refused");
+		if (failing-- > 0) {
+			if (resolveError) return { error: { name: "BadRequest" } }; // what the SDK does on an HTTP error
+			throw new Error("refused");
+		}
 		prompts.push({ id: req.path.id, text: req.body.parts[0].text, type: req.body.parts[0].type });
 	} } };
 	const hooks = await TmuxDeltaStatus({ client });
@@ -142,6 +145,37 @@ console.log("refused injection");
 	await until(() => x.prompts.length >= 1);
 	ok("a message check already marked handled is retried, not dropped", () => assert.equal(x.prompts[0].text, "[apex from:mgr] keep me"));
 	ok("…and check ran once", () => assert.equal(read("apex").match(/check/g).length, 1));
+	await x.stop();
+}
+
+console.log("refused injection, SDK style");
+{
+	const x = await start(MEMBER, { failPrompts: 1, resolveError: true });
+	await x.hooks["chat.message"]({ sessionID: "ses_user" });
+	put("[apex from:mgr] keep me too");
+	await until(() => x.prompts.length >= 1);
+	ok("a resolved { error } is retried, not dropped", () => assert.equal(x.prompts[0]?.text, "[apex from:mgr] keep me too"));
+	await x.stop();
+}
+
+console.log("failed check");
+{
+	// check fails once (prints nothing, leaves the message unread); the file
+	// does not change again, so only the periodic rescan can pick it up.
+	const x = await start(MEMBER);
+	await x.hooks["chat.message"]({ sessionID: "ses_user" });
+	writeFileSync(join(LOG, "checkfail"), "");
+	appendFileSync(inboxFile, msg("[apex from:mgr] unread"));
+	appendFileSync(join(LOG, "inbox"), msg("[apex from:mgr] unread"));
+	await until(() => read("apex").includes("check"));
+	await sleep(1200);
+	ok("nothing is injected while check fails", () => assert.equal(x.prompts.length, 0));
+	rmSync(join(LOG, "checkfail"));
+	const realNow = Date.now;
+	Date.now = () => realNow() + 31_000; // the 30s rescan, without waiting for it
+	await until(() => x.prompts.length >= 1);
+	Date.now = realNow;
+	ok("the rescan re-runs check and delivers it", () => assert.equal(x.prompts[0]?.text, "[apex from:mgr] unread"));
 	await x.stop();
 }
 
