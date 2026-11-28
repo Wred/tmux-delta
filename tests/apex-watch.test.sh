@@ -732,6 +732,86 @@ contains "a non-numeric interval is refused" "APEX_WATCH_INTERVAL must be a numb
 out=$(APEX_WATCH_INTERVAL=0.5 _apex_watch_check_knobs 2>&1) || true
 eq "a fractional interval is accepted" "" "$out"
 
+# ── code reload (issue #84) ──────────────────────────────────────────
+# A real daemon, because the thing under test is the exec: the watcher must
+# pick up edited scripts without a restart, keep its pid, and survive a script
+# that does not parse. It runs a copy of scripts/ so the test can edit it.
+print "code reload"
+
+RBIN="$TMPROOT/rbin"; mkdir -p "$RBIN"
+cat > "$RBIN/tmux" <<'STUB'
+#!/usr/bin/env zsh
+case "$1" in
+	show-option) case "$*" in *@apex_role*) print manager ;; esac ;;
+esac
+exit 0
+STUB
+chmod +x "$RBIN/tmux"
+cp -R "$SCRIPTS" "$TMPROOT/live"
+LIVE="$TMPROOT/live/tmux-apex.sh"
+RMGR=reload-manager
+apex_init_dirs "$RMGR"
+rpid() { cat "$(_apex_watch_pidfile "$RMGR")" 2>/dev/null }
+revents() { cat "$(apex_events_file "$RMGR")" 2>/dev/null }
+# wait_event <seconds> <pattern> [n] — polls until the events hold n (default 1)
+# lines matching, since a reload is asynchronous
+wait_event() {
+	local i
+	for (( i = 0; i < ${1}*10; i++ )); do
+		(( $(revents | grep -c -- "$2") >= ${3:-1} )) && return 0
+		sleep 0.1
+	done
+	return 1
+}
+
+PATH="$RBIN:$PATH" APEX_WATCH_INTERVAL=0.2 zsh "$LIVE" watch --daemon "$RMGR" >/dev/null 2>&1 &
+DPID=$!
+trap 'kill $DPID 2>/dev/null; rm -rf "$TMPROOT"' EXIT
+wait_event 5 watch-start
+eq "the daemon claims the pidfile" "$DPID" "$(rpid)"
+stamp0=$(_apex_watch_state "$RMGR" code_stamp)
+[[ -n $stamp0 ]] && ok "and records the code stamp it loaded" || bad "records a code stamp" "empty"
+
+print '# edited' >> "$LIVE"
+wait_event 5 watch-reload \
+	&& ok "editing the script makes the watcher reload" \
+	|| bad "editing the script makes the watcher reload" "no watch-reload event: $(revents)"
+sleep 0.5
+eq "the reload keeps the pid (no orphan, no second watcher)" "$DPID" "$(rpid)"
+kill -0 $DPID 2>/dev/null && ok "and the process is alive" || bad "process alive after reload" "gone"
+eq "watch-start is not repeated by a reload" "1" "$(grep -c watch-start <<<"$(revents)")"
+[[ $(_apex_watch_state "$RMGR" code_stamp) != $stamp0 ]] \
+	&& ok "the new stamp is recorded" || bad "the new stamp is recorded" "unchanged"
+PATH="$RBIN:$PATH" APEX_WATCH_INTERVAL=0.2 out=$(zsh "$LIVE" watch "$RMGR" 2>&1)
+contains "a second watch for the same manager finds the first" "already running (pid $DPID)" "$out"
+
+# A script that does not parse must not replace the working process.
+print 'if then fi (' >> "$LIVE"
+wait_event 5 watch-degraded \
+	&& ok "a syntax error is logged as watch-degraded" \
+	|| bad "a syntax error is logged as watch-degraded" "$(revents)"
+sleep 0.5
+kill -0 $DPID 2>/dev/null && ok "and the old process keeps running" || bad "old process keeps running" "died"
+eq "refused once, not once per tick" "1" "$(grep -c watch-degraded <<<"$(revents)")"
+[[ -n $(_apex_watch_state "$RMGR" reload_error) ]] \
+	&& ok "the refusal is recorded in the state file" || bad "refusal recorded" "empty"
+SELF="$LIVE" SCRIPTS="${LIVE:h}" _apex_watch_stale "$RMGR" \
+	&& ok "and the watcher reads as stale" || bad "watcher reads as stale" "not stale"
+
+# Fixing the script recovers.
+grep -v '^if then fi' "$LIVE" > "$LIVE.new" && mv "$LIVE.new" "$LIVE"
+wait_event 5 watch-reload 2
+sleep 1.5
+eq "a fixed script reloads" "2" "$(grep -c watch-reload <<<"$(revents)")"
+eq "still the same pid" "$DPID" "$(rpid)"
+eq "and the refusal is cleared" "" "$(_apex_watch_state "$RMGR" reload_error)"
+SELF="$LIVE" SCRIPTS="${LIVE:h}" _apex_watch_stale "$RMGR" \
+	&& bad "an up-to-date watcher is not stale" "reported stale" || ok "an up-to-date watcher is not stale"
+
+PATH="$RBIN:$PATH" zsh "$LIVE" watch --stop "$RMGR" >/dev/null 2>&1
+sleep 0.3
+kill -0 $DPID 2>/dev/null && bad "watch --stop stops a reloaded watcher" "still alive" || ok "watch --stop stops a reloaded watcher"
+
 # ── summary ──────────────────────────────────────────────────────────
 print ""
 print "$PASS passed, $FAIL failed"
