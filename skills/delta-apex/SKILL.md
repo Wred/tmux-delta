@@ -287,7 +287,8 @@ A pi manager is never typed into: its extension delivers pings in-process. When
 it may start a turn for them is the tmux option `@apex_wake_mode` (manager
 session, else global): `quiet` never does, `polite` (the default) only when you
 are idle and the human's editor is empty, `eager` as soon as you are idle. A pi
-member's messages go to its inbox instead of its pane; `tmux-apex.sh check
+or opencode member's messages go to its inbox instead of its pane (the plugin or
+extension injects them in-process, so the TUI shows them); `tmux-apex.sh check
 --peek <member>` shows what it has not read yet.
 
 `tmux-apex.sh watch` returns as soon as the poller is up, so it is safe to run

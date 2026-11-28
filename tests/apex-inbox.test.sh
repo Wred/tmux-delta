@@ -1,6 +1,7 @@
 #!/usr/bin/env zsh
-# Tests for in-process delivery to pi (issue #78): the member inbox that
-# `send` and pair relays write for a pi member whose extension advertises
+# Tests for in-process delivery to pi (issue #78) and opencode (issue #86): the
+# member inbox that `send` and pair relays write for a pi or opencode member
+# whose extension advertises
 # @apex_native_delivery, `tmux-apex.sh check`, and the `watch` skip for an
 # advertising manager.
 #
@@ -53,6 +54,11 @@ esac
 exit 0
 STUB
 chmod +x "$BIN/tmux"
+# A stub opencode so a `run -s` fallback is visible rather than executed.
+print -r -- '#!/usr/bin/env zsh
+print -r -- "$*" >> "$RUN_LOG"' > "$BIN/opencode"
+chmod +x "$BIN/opencode"
+export RUN_LOG="$TMPROOT/run"
 export PATH="$BIN:$PATH" KEYS_LOG="$TMPROOT/keys" XDG_CACHE_HOME="$TMPROOT/cache"
 export NATIVE_PID=$$
 
@@ -62,7 +68,8 @@ MGR=mgr M='w:%5'
 INBOX=$(apex_inbox_file "$MGR" "$M")
 reset() {
 	rm -rf "$(apex_dir "$MGR")"; apex_init_dirs "$MGR"; : > "$KEYS_LOG"
-	jq -nc --arg a "${1:-pi}" '{agent:$a, status:"idle", seq:1, pinged_seq:1}' \
+	: > "$RUN_LOG"
+	jq -nc --arg a "${1:-pi}" --arg wt "$TMPROOT" '{agent:$a, worktree:$wt, status:"idle", seq:1, pinged_seq:1}' \
 		> "$(apex_member_file "$MGR" "$M")"
 }
 keys() { cat "$KEYS_LOG" 2>/dev/null }
@@ -92,11 +99,43 @@ sleep 30 & dead=$!; kill $dead; wait $dead 2>/dev/null || true
 NATIVE_PID=$dead _deliver "$M" mgr "hello" || true
 contains "a dead advertiser's leftover option is ignored" "typed into %5" "$(keys)"
 
-for agent in claude codex opencode; do
+for agent in claude codex; do
 	reset "$agent"
 	_deliver "$M" mgr "hello" || true
 	[[ ! -e $INBOX ]] && ok "$agent is not sent to the inbox" || bad "$agent is not sent to the inbox" "inbox exists"
 done
+
+# ── send to an opencode member ───────────────────────────────────────
+print "\nsend to an opencode member"
+_opencode_session_for() { print -r -- ses_1 }
+# `run -s` is backgrounded; give it a moment to log.
+run_log() { sleep 0.3; cat "$RUN_LOG" }
+
+reset opencode
+out=$(_cmd_send "$M" "fix the tests" 2>&1)
+eq "an advertising opencode member gets the message in its inbox" "[apex from:mgr] fix the tests" "$(jq -r .text "$INBOX")"
+eq "…never typed" "" "$(keys)"
+eq "…and never sent through opencode run" "" "$(run_log)"
+contains "…and the channel is the inbox" "inbox: opencode" "$out"
+
+reset opencode
+NATIVE_PID= _deliver "$M" mgr "hello" || true
+eq "a non-advertising opencode member still uses run -s" "run -s ses_1 -c [apex from:mgr] hello" "$(run_log)"
+[[ ! -e $INBOX ]] && ok "…and gets no inbox" || bad "…and gets no inbox" "inbox exists"
+eq "…and is not typed into" "" "$(keys)"
+contains "…whose channel is still native, not inbox" "native: opencode" "$(NATIVE_PID= _cmd_send "$M" "x" 2>&1)"
+
+reset opencode
+mkdir -p "${INBOX:h}"; chmod 500 "${INBOX:h}"
+rc=0; _deliver "$M" mgr "hello" 2>/dev/null || rc=$?
+chmod 700 "${INBOX:h}"
+eq "a failed opencode store is a failed delivery" 4 "$rc"
+eq "…not typed" "" "$(keys)"
+eq "…and not sent through opencode run" "" "$(run_log)"
+
+reset opencode
+_pair_relay "$MGR" "$M" "PAIRED REVIEW round 1"
+eq "a pair relay to an opencode member lands in its inbox" "[apex from:apex-pair] PAIRED REVIEW round 1" "$(_cmd_check "$M")"
 
 # A store that fails must not fall back to typing into the pane.
 reset
