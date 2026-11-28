@@ -49,7 +49,11 @@ if [[ ( $1 == poll || $1 == prompt ) && -s $LOG/pending ]]; then
 	print "[apex] pending events since you last checked:"; cat "$LOG/pending"; : > "$LOG/pending"
 fi
 STUB
-print '#!/bin/sh' > "$T/scripts/agent-tmux-status.sh"
+# status: one line per call, with the fact handed over alongside it.
+cat > "$T/scripts/agent-tmux-status.sh" <<'STUB'
+#!/usr/bin/env zsh
+print -r -- "$1 ${DELTA_AGENT_EVENT:-}" >> "$LOG/status"
+STUB
 chmod +x "$T/bin/tmux" "$T/scripts/"*.sh
 
 cat > "$T/run.mjs" <<'JS'
@@ -208,8 +212,8 @@ console.log("member inbox");
 	const x = await start("w\t%5\tworker\tmgr\t");
 	x.state.idle = false;
 	writeFileSync(join(LOG, "inbox"),
-		JSON.stringify({ at: 1, from: "mgr", text: "[apex from:mgr] one" }) + "\n" +
-		JSON.stringify({ at: 2, from: "mgr", text: "[apex from:mgr] two" }) + "\n");
+		JSON.stringify({ at: 1, from: "mgr", text: "[apex from:mgr] one", line: 3 }) + "\n" +
+		JSON.stringify({ at: 2, from: "mgr", text: "[apex from:mgr] two", line: 4 }) + "\n");
 	writeFileSync(join(inbox, "w:%5.jsonl"), "x\n");
 	await until(() => x.sent.length >= 2);
 	ok("reads its own inbox through check", () => assert.match(read("apex"), /^check --json w:%5$/m));
@@ -218,8 +222,43 @@ console.log("member inbox");
 	ok("as queue-only follow-ups", () =>
 		assert.ok(x.sent.every((s) => s.options.deliverAs === "followUp" && s.options.triggerTurn === true)));
 	await sleep(TICK);
+	await until(() => /^event injected/m.test(read("apex")));
+	ok("reports the batch injected, by its last inbox line, once", () =>
+		assert.deepEqual(read("apex").match(/^event .*$/gm), ["event injected 4"]));
 	ok("an unchanged inbox is not re-read", () => assert.equal(read("apex").match(/check/g).length, 1));
 	ok("a member never pulls manager pings", () => assert.equal(read("notify").match(/poll/g), null));
+	await x.stop();
+}
+
+// ── facts for the manager (issue #87) ──
+console.log("facts");
+{
+	const x = await start("w\t%5\tworker\tmgr\t");
+	const h = x.handlers, c = x.ctx;
+	x.state.idle = false;
+	h.agent_start({}, c);
+	// A busy run: many model calls and tools. None of them is a fact.
+	for (let i = 0; i < 25; i++) {
+		h.turn_start?.({ turnIndex: i }, c);
+		h.tool_call?.({}, c);
+		await h.turn_end({ turnIndex: i, toolResults: [] }, c);
+	}
+	h.ui_prompt_start({ kind: "confirm", title: "Allow rm -rf build?" }, c);
+	h.ui_prompt_end({ kind: "confirm", title: "Allow rm -rf build?" }, c);
+	x.state.idle = true;
+	h.agent_settled({ aborted: false }, c);
+	await until(() => read("status").split("\n").filter(Boolean).length >= 4);
+	await sleep(300);
+	const lines = read("status").split("\n").filter(Boolean);
+	ok("one run reports a bounded set of facts, not one per tool call", () =>
+		assert.deepEqual(lines.map((l) => JSON.parse(l.slice(l.indexOf(" ") + 1)).event).sort(),
+			["dialog", "dialog_end", "turn_end", "turn_start"]));
+	ok("the dialog fact carries its kind and title, with notify", () =>
+		assert.ok(lines.includes('notify {"event":"dialog","kind":"confirm","title":"Allow rm -rf build?"}')));
+	ok("run start rides on set, run end on clear", () => {
+		assert.ok(lines.includes('set {"event":"turn_start"}'));
+		assert.ok(lines.includes('clear {"event":"turn_end"}'));
+	});
 	await x.stop();
 }
 

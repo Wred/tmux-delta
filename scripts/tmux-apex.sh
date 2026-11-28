@@ -1018,11 +1018,21 @@ _member_facts() {
 	# live here rather than stored at notify time, because the dialog can
 	# render a beat after the hook fires and a stale snapshot of this field
 	# is worse than none.
-	local attn_reason="" attn_detail="" attn_pair
+	#
+	# A pi member reports its dialog as a fact (DELTA_AGENT_EVENT, issue #87):
+	# when one is recorded, that is the reason, and the pane is not read.
+	local attn_reason="" attn_detail="" attn_pair=""
 	if [[ -n $attention ]] && $alive; then
-		local apane
-		apane=$(_agent_pane "$session" 2>/dev/null)
-		attn_pair=$(_pane_attention_reason "$apane" 2>/dev/null)
+		[[ $(apex_member_get "$APEX_SESSION" "$session" agent 2>/dev/null) == pi ]] \
+			&& attn_pair=$(jq -r '.dialog // empty
+				| [.title // "", (if (.kind // "") != "" then "(\(.kind))" else empty end)]
+				| "dialog\t" + (map(select(. != "")) | join(" "))' \
+				"$(apex_member_file "$APEX_SESSION" "$session")" 2>/dev/null)
+		if [[ -z $attn_pair ]]; then
+			local apane
+			apane=$(_agent_pane "$session" 2>/dev/null)
+			attn_pair=$(_pane_attention_reason "$apane" 2>/dev/null)
+		fi
 		attn_reason=${attn_pair%%$'\t'*}
 		attn_detail=${attn_pair#*$'\t'}
 		[[ -z $attn_reason ]] && attn_reason=unknown
@@ -2322,7 +2332,8 @@ _inbox_put() {
 
 # check [--peek] [--json] <member> — print the member's unread inbox messages,
 # oldest first, and mark them handled unless --peek. Plain output is each
-# message's text; --json prints the raw inbox lines (what an extension reads).
+# message's text; --json prints the inbox lines (what an extension reads), each
+# with its 1-based inbox line number added as `line`.
 _cmd_check() {
 	local peek=false json=false member="" a
 	for a in "$@"; do
@@ -2351,7 +2362,10 @@ _cmd_check() {
 	[[ -n $out ]] && lines=("${(@f)out}")
 	if (( ${#lines} )); then
 		if $json; then
-			print -rl -- "${lines[@]}"
+			# An unparsable line still goes out raw: it is marked handled below.
+			print -rl -- "${lines[@]}" | jq -Rr --argjson s "$seen" \
+				'(fromjson? // null) as $m
+				 | if ($m | type) == "object" then $m + {line: ($s + input_line_number)} | tojson else . end'
 		else
 			print -rl -- "${lines[@]}" | jq -r '.text'
 		fi
@@ -3939,7 +3953,24 @@ _record_status() {
 		'{event:"status", session:$s, status:$st, summary:$sum}')"
 }
 
+# DELTA_AGENT_EVENT (issue #87): an agent that sees its own lifecycle as
+# events (the pi extension) hands the fact behind a set/notify/clear over as
+# JSON, so the manager reads it instead of scraping the pane. Maps it to
+# {log: the events.jsonl entry, rec: the member-record patch}, or nothing for
+# an unknown shape. One per agent run and per dialog, never per tool call.
+_APEX_AGENT_EVENT_JQ='
+	((.title // "") | tostring | gsub("[[:cntrl:]]+"; " ") | .[0:220]) as $title
+	| ((.kind // "") | tostring | .[0:20]) as $kind
+	| if .event == "turn_start" then {log:{event:"turn_start"}, rec:{turn_started_at:$t, dialog:null}}
+	  elif .event == "turn_end" then {log:{event:"turn_end"}, rec:{turn_ended_at:$t, dialog:null}}
+	  elif .event == "dialog" then {log:{event:"dialog", kind:$kind, title:$title},
+	                                rec:{dialog:{kind:$kind, title:$title, since:$t}}}
+	  elif .event == "dialog_end" then {log:{event:"dialog_end"}, rec:{dialog:null}}
+	  else empty end'
+
 # event <set|notify|clear> — invoked in the member session's own context.
+# event injected <line> — the agent put its inbox up to <line> into its
+# conversation (pi). Recorded only; not a status transition.
 _cmd_event() {
 	local verb="$1"
 	local session manager
@@ -3953,6 +3984,15 @@ _cmd_event() {
 	# here rather than at registration because the id does not exist yet then.
 	_record_agent_session "$manager" "$session"
 
+	if [[ $verb == injected ]]; then
+		[[ ${2:-} == <1-> ]] || return 0
+		apex_member_merge "$manager" "$session" "$(jq -nc --argjson l "$2" --argjson t "$(date +%s)" \
+			'{inbox_injected_line:$l, inbox_injected_at:$t}')"
+		apex_event "$manager" "$(jq -nc --arg s "$session" --argjson l "$2" \
+			'{event:"inbox_injected", session:$s, line:$l}')"
+		return 0
+	fi
+
 	local seq st
 	case "$verb" in
 		set)    st=working ;;
@@ -3961,12 +4001,20 @@ _cmd_event() {
 		*)      return 0 ;;
 	esac
 
+	local fact="" rec='{}'
+	[[ -n ${DELTA_AGENT_EVENT:-} ]] && fact=$(printf '%s' "$DELTA_AGENT_EVENT" \
+		| jq -c --argjson t "$(date +%s)" "$_APEX_AGENT_EVENT_JQ" 2>/dev/null | head -n 1)
+	[[ -n $fact ]] && rec=$(printf '%s' "$fact" | jq -c .rec)
+
 	# Increment and claim seq in the same critical section as the status write:
 	# reading it first, then merging, let two concurrent hook processes claim the
-	# same number, and _settle below arms a callback keyed on it.
+	# same number, and _settle below arms a callback keyed on it. The fact's
+	# record patch rides in the same write, so _record_status below sees it.
 	seq=$(apex_member_merge_bump "$manager" "$session" "$(jq -nc \
-		--arg st "$st" --argjson t "$(date +%s)" \
-		'{status:$st, updated_at:$t}')") || seq=""
+		--arg st "$st" --argjson t "$(date +%s)" --argjson rec "$rec" \
+		'{status:$st, updated_at:$t} + $rec')") || seq=""
+	[[ -n $fact ]] && apex_event "$manager" "$(printf '%s' "$fact" \
+		| jq -c --arg s "$session" '.log + {session:$s}')"
 
 	case "$verb" in
 		notify)
@@ -4145,7 +4193,7 @@ _cmd_status() {
 		# worse than saying nothing — it invites submitting it, which is
 		# answering a safety prompt by accident.
 		u=$(printf '%s' "$r" | jq -r '
-			if .attention_reason == "permission-prompt" then empty
+			if .attention_reason == "permission-prompt" or .attention_reason == "dialog" then empty
 			else "\(.session)\t\(.pane_input // "")" end')
 		[[ ${u#*$'\t'} == "" ]] || unsent+=("$u")
 	done
@@ -4187,8 +4235,9 @@ _cmd_status() {
 			[[ -n ${rest#*$'\t'} ]] && printf '  %-32s %s\n' "" "${rest#*$'\t'}"
 		done
 		print "  A permission-prompt member is blocked until someone answers it and will"
-		print "  not transition again, so it will not ping again either. Read the text,"
-		print "  then answer in its pane — declining is often the right call. An"
+		print "  not transition again, so it will not ping again either. So is a dialog"
+		print "  (pi) member. Read the text, then answer in its pane — declining is often"
+		print "  the right call. An"
 		print "  interrupted member is alive but done responding: '${SELF##*/} send' it."
 	fi
 
@@ -4432,6 +4481,8 @@ _cmd_pending() {
 		case "$attn_reason" in
 			permission-prompt)
 				attn_note=" It is stopped at a permission/safety dialog it cannot dismiss itself, so it will not move or report again until someone answers it. \`bypassPermissions\` does not override the safety classifier. Read the dialog text, then answer in its pane — declining is often the right call.${attn_detail:+ Dialog: ${attn_detail}}" ;;
+			dialog)
+				attn_note=" It is blocked on a dialog its agent reported (not read off the pane), and will not move or report again until someone answers it in its pane.${attn_detail:+ Dialog: ${attn_detail}}" ;;
 			interrupted)
 				attn_note=" Its turn died mid-response, so the agent is alive and idle but has no intention of continuing, and may have uncommitted work. Tell it to carry on with '${SELF} send ${s} <continue where you left off>'.${attn_detail:+ Pane: ${attn_detail}}" ;;
 			unknown)

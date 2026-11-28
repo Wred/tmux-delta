@@ -16,7 +16,8 @@
 #                        the client-session-changed hook in tmux-delta.tmux
 #
 # When the session is an apex-mode member (see tmux-apex.sh), the same transitions
-# are forwarded so the manager agent learns about them.
+# are forwarded so the manager agent learns about them. DELTA_AGENT_EVENT, when
+# the caller sets it (the pi extension), passes through to `tmux-apex.sh event`.
 
 [ -z "$TMUX" ] && exit 0
 session=$(tmux display-message -p '#S' 2>/dev/null) || exit 0
