@@ -5580,6 +5580,12 @@ _apex_code_stamp() {
 # scripts on disk? A watcher that predates this feature recorded no stamp and
 # can never reload on its own, so it counts as stale too.
 _apex_watch_stale() {
+	# Stamp the files the daemon loaded (it records its own path), not the
+	# caller's: `doctor` often runs from a worktree, whose inodes never match.
+	local SELF SCRIPTS
+	SELF=$(_apex_watch_state "$1" code_self)
+	[[ -n $SELF ]] || return 0
+	SCRIPTS=${SELF:h}
 	_apex_code_stamp || return 1
 	[[ $(_apex_watch_state "$1" code_stamp) != "$REPLY" ]]
 }
@@ -5771,7 +5777,9 @@ _cmd_watch() {
 	# noclobber claim below would find our own file and report "already
 	# running". Take it over only if it is still ours (or gone); a pidfile
 	# naming somebody else means we were replaced meanwhile, so step aside.
-	if [[ -n ${APEX_WATCH_REEXEC:-} ]]; then
+	local reexec=${APEX_WATCH_REEXEC:-}
+	unset APEX_WATCH_REEXEC   # a marker for this start only, not for our children
+	if [[ -n $reexec ]]; then
 		[[ ! -s $pidfile || $(cat "$pidfile" 2>/dev/null) == $$ ]] || return 0
 		printf '%d\n' "$$" > "$pidfile" && claimed=true
 	fi
@@ -5802,12 +5810,12 @@ _cmd_watch() {
 		--argjson i "$APEX_WATCH_INTERVAL" \
 		--argjson g "$APEX_WATCH_BOX_GRACE" \
 		--argjson r "$APEX_WATCH_RENUDGE" \
-		--arg c "$_APEX_WATCH_STAMP" \
-		'{interval:$i, box_grace:$g, renudge:$r, code_stamp:$c, reload_error:""}')"
+		--arg c "$_APEX_WATCH_STAMP" --arg s "$SELF" \
+		'{interval:$i, box_grace:$g, renudge:$r, code_stamp:$c, code_self:$s, reload_error:""}')"
 	# A reload is the same watcher continuing, not a new one: its event is
 	# watch-reload (emitted before the exec), so `watch-start` stays once per
 	# process lifetime.
-	[[ -n ${APEX_WATCH_REEXEC:-} ]] || apex_event "$manager" "$(jq -nc --argjson i "$APEX_WATCH_INTERVAL" \
+	[[ -n $reexec ]] || apex_event "$manager" "$(jq -nc --argjson i "$APEX_WATCH_INTERVAL" \
 		'{event:"watch-start", interval:$i}')"
 
 	while true; do

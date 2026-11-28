@@ -795,7 +795,7 @@ kill -0 $DPID 2>/dev/null && ok "and the old process keeps running" || bad "old 
 eq "refused once, not once per tick" "1" "$(grep -c watch-degraded <<<"$(revents)")"
 [[ -n $(_apex_watch_state "$RMGR" reload_error) ]] \
 	&& ok "the refusal is recorded in the state file" || bad "refusal recorded" "empty"
-SELF="$LIVE" SCRIPTS="${LIVE:h}" _apex_watch_stale "$RMGR" \
+_apex_watch_stale "$RMGR" \
 	&& ok "and the watcher reads as stale" || bad "watcher reads as stale" "not stale"
 
 # Fixing the script recovers.
@@ -805,7 +805,7 @@ sleep 1.5
 eq "a fixed script reloads" "2" "$(grep -c watch-reload <<<"$(revents)")"
 eq "still the same pid" "$DPID" "$(rpid)"
 eq "and the refusal is cleared" "" "$(_apex_watch_state "$RMGR" reload_error)"
-SELF="$LIVE" SCRIPTS="${LIVE:h}" _apex_watch_stale "$RMGR" \
+_apex_watch_stale "$RMGR" \
 	&& bad "an up-to-date watcher is not stale" "reported stale" || ok "an up-to-date watcher is not stale"
 
 PATH="$RBIN:$PATH" zsh "$LIVE" watch --stop "$RMGR" >/dev/null 2>&1
