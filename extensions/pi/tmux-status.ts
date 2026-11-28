@@ -15,6 +15,9 @@
  *    blocking ctx.ui.confirm/select/input, such as a permissions extension's
  *    approval prompt. agent_settled (not agent_end) is the idle signal:
  *    agent_end fires before pi has decided whether to continue.
+ *    Each call also hands over the fact behind it (run started/ended, dialog
+ *    up with its title, dialog gone) so the manager need not scrape the pane
+ *    (issue #87); inbox messages injected below are reported by line number.
  *
  * 2. Apex manager delivery (apex-manager-notify.sh), mirroring the Claude Code
  *    hooks. On session start and before every prompt it relinks this tmux
@@ -90,9 +93,15 @@ const sid = (ctx: Ctx) => {
 const envFor = (sessionId?: string) =>
 	sessionId ? { ...process.env, DELTA_AGENT_SESSION_ID: sessionId } : process.env;
 
-export function tmuxStatus(action: "set" | "notify" | "clear", sessionId?: string) {
+// `fact` is what happened, for an apex member's manager (DELTA_AGENT_EVENT,
+// read by `tmux-apex.sh event`): it reads these instead of scraping the pane.
+export type Fact =
+	| { event: "turn_start" | "turn_end" | "dialog_end" }
+	| { event: "dialog"; kind: string; title: string };
+export function tmuxStatus(action: "set" | "notify" | "clear", sessionId?: string, fact?: Fact) {
 	if (!process.env.TMUX) return;
-	execFile(STATUS, [action], { env: envFor(sessionId) }, () => {}).stdin?.end();
+	const env = fact ? { ...envFor(sessionId), DELTA_AGENT_EVENT: JSON.stringify(fact) } : envFor(sessionId);
+	execFile(STATUS, [action], { env }, () => {}).stdin?.end();
 }
 
 // stdout of a helper, or "" — never throws, never takes long.
@@ -211,17 +220,21 @@ export default function (pi: ExtensionAPI) {
 		if (!changed(join(APEX_ROOT, id.manager, "inbox", `${id.member}.jsonl`), now)) return;
 		const out = await run(APEX, ["check", "--json", id.member]);
 		if (!ctxRef) return;
+		let last = 0;
 		for (const line of out.split("\n")) {
-			let text: unknown;
+			let msg: { text?: unknown; line?: unknown };
 			try {
-				text = JSON.parse(line).text;
+				msg = JSON.parse(line);
 			} catch {
 				continue;
 			}
 			// Queue-only: a follow-up while busy, a new turn only when idle.
-			if (typeof text === "string" && text)
-				pi.sendMessage({ customType: CUSTOM_TYPE, content: text, display: true }, { deliverAs: "followUp", triggerTurn: true });
+			if (typeof msg?.text === "string" && msg.text)
+				pi.sendMessage({ customType: CUSTOM_TYPE, content: msg.text, display: true }, { deliverAs: "followUp", triggerTurn: true });
+			if (typeof msg?.line === "number") last = Math.max(last, msg.line);
 		}
+		// One report per batch: the manager learns it reached the conversation.
+		if (last) await run(APEX, ["event", "injected", String(last)], ctxRef && sid(ctxRef));
 	}
 
 	async function tick() {
@@ -287,12 +300,18 @@ export default function (pi: ExtensionAPI) {
 		};
 	});
 
-	pi.on("agent_start", (_e, ctx) => tmuxStatus("set", sid(ctx)));
-	pi.on("ui_prompt_start", (_e, ctx) => tmuxStatus("notify", sid(ctx)));
+	// Run boundaries, not pi's per-model-call turn_start/turn_end: one run
+	// reports two facts however many tool calls it makes.
+	pi.on("agent_start", (_e, ctx) => tmuxStatus("set", sid(ctx), { event: "turn_start" }));
+	// pi hands over the prompt's kind and title only; a confirm's message body
+	// is not in the event.
+	pi.on("ui_prompt_start", (e, ctx) =>
+		tmuxStatus("notify", sid(ctx), { event: "dialog", kind: e?.kind ?? "", title: e?.title ?? "" }));
 	// A prompt can also be raised while idle (from a /command): answering it
 	// must not leave the pill claiming work.
-	pi.on("ui_prompt_end", (_e, ctx) => tmuxStatus(ctx.isIdle?.() ? "clear" : "set", sid(ctx)));
-	pi.on("agent_settled", (_e, ctx) => tmuxStatus("clear", sid(ctx)));
+	pi.on("ui_prompt_end", (_e, ctx) =>
+		tmuxStatus(ctx.isIdle?.() ? "clear" : "set", sid(ctx), { event: "dialog_end" }));
+	pi.on("agent_settled", (_e, ctx) => tmuxStatus("clear", sid(ctx), { event: "turn_end" }));
 	pi.on("session_shutdown", async (_e, ctx) => {
 		tmuxStatus("clear", sid(ctx));
 		if (timer) clearInterval(timer);

@@ -515,10 +515,23 @@ three very different situations apart (issue #63):
 | `attention(interrupted)` | Its turn was killed mid-response (an API error, or "your computer went to sleep mid-response"). The agent is alive, idle, and has no intention of continuing; there may be uncommitted work. | `tmux-apex.sh send <member> <continue where you left off>`. |
 | `attention(idle)` | Ordinary end of turn at an empty prompt. | Normal. Treat it like `status=idle`. |
 | `attention(unknown)` | Neither a dialog nor a ready input box could be recognised. | `tmux capture-pane -p -t <member>` and look. Do not read it as fine. |
+| `attention(dialog)` | pi only: blocked on a dialog (`ctx.ui.confirm/select/input/…`) the agent itself reported. A fact, not a pane reading. | The ping quotes the dialog's title and kind, e.g. `Dialog: Allow rm -rf build? (confirm)`. Answer it in its pane. |
 
-The reason is read off the pane live, so it is a heuristic on rendered text,
-not a fact: `unknown` genuinely means unknown and never gets rounded down to
-`idle`.
+For claude, codex and opencode the reason is read off the pane live, so it is
+a heuristic on rendered text, not a fact: `unknown` genuinely means unknown and
+never gets rounded down to `idle`. A pi member reports its own facts instead
+(issue #87), and its record and `status --json` carry them:
+
+| Member field | Set by |
+|--------------|--------|
+| `turn_started_at` / `turn_ended_at` | an agent run starting / settling (once per run, however many tool calls) |
+| `dialog` | `{kind, title, since}` while a dialog is up, `null` once answered. pi exposes the title, not a confirm's message body |
+| `inbox_injected_line` / `inbox_injected_at` | the last inbox line the extension put into the conversation: delivered, not just stored |
+
+Each also lands in `events.jsonl` (and `recent_events`) as
+`{event:"turn_start"|"turn_end"|"dialog"|"dialog_end"|"inbox_injected", session, at}`,
+with `kind`/`title` on `dialog` and `line` on `inbox_injected`. A pi member
+with no recorded dialog (an older extension) falls back to the pane.
 
 The trap the reason exists for: **a blocked worker produces no further
 transitions, so it produces no further pings.** The condition most in need of

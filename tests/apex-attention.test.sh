@@ -51,12 +51,13 @@ export TMUX=fake-socket
 export XDG_CACHE_HOME="$TMPROOT/cache"
 export PANE_FILE="$TMPROOT/pane"
 export ATTENTION=""
+export CAPTURES="$TMPROOT/captures"
 : > "$PANE_FILE"
 
 cat > "$BIN/tmux" <<'STUB'
 #!/usr/bin/env zsh
 case "$1" in
-capture-pane) cat "$PANE_FILE" ;;
+capture-pane) print -r -- "$*" >> "$CAPTURES"; cat "$PANE_FILE" ;;
 display-message) print -r -- "${STUB_SESSION:-manager}" ;;
 list-panes)
 	# The member below is w:%1; -a is the liveness probe.
@@ -74,6 +75,7 @@ show-option)
 			if [[ " $* " == *" -p "* ]]; then print -r -- worker
 			else print -r -- manager; fi ;;
 		*@apex_task*)             : ;;
+		*@apex_session*)          print -r -- "${APEX_SESSION_OPT:-}" ;;
 		*) : ;;
 	esac
 	;;
@@ -228,8 +230,8 @@ print "member facts"
 member() {
 	apex_init_dirs "$MGR"
 	jq -nc --arg st "$1" --argjson seq "$2" --argjson p "$3" \
-		--argjson t "$(( $(date +%s) - ${4:-5} ))" \
-		'{role:"worker", worktree:"", issue:"9", review_pr:"", agent:"claude",
+		--argjson t "$(( $(date +%s) - ${4:-5} ))" --arg agent "${5:-claude}" \
+		'{role:"worker", worktree:"", issue:"9", review_pr:"", agent:$agent,
 		  status:$st, seq:$seq, pinged_seq:$p, pair_message:"",
 		  spawned_at:$t, updated_at:$t}' \
 		> "$(apex_member_file "$MGR" 'w:%1')"
@@ -284,6 +286,69 @@ member attention 5 -1
 out=$(_cmd_pending 2>/dev/null)
 contains "a clean idle member says so" "status=attention(idle)" "$out"
 lacks "…and is not dressed up as blocked" "permission" "$out"
+
+# ── pi: recorded facts, not the pane (issue #87) ─────────────────────
+print "pi facts"
+# The member's own `event` calls, as the pi extension makes them through
+# agent-tmux-status.sh. The stub's display-message answers the manager, so say
+# which member this is directly.
+_cur_member() { print -r -- 'w:%1' }
+export APEX_SESSION_OPT="$MGR"
+EVENTS=$(apex_events_file "$MGR")
+member working 5 5 5 pi
+: > "$EVENTS"
+DELTA_AGENT_EVENT='{"event":"turn_start"}' _cmd_event set
+DELTA_AGENT_EVENT='{"event":"dialog","kind":"confirm","title":"Allow rm -rf build?"}' _cmd_event notify
+ATTENTION=1
+# The pane says idle; the reported fact is what counts.
+print -r -- "$IDLE" > "$PANE_FILE"
+: > "$CAPTURES"
+facts=$(_member_facts 'w:%1')
+eq "a pi dialog is the reason" dialog "$(printf '%s' "$facts" | jq -r .attention_reason)"
+eq "…with its title and kind as the detail" "Allow rm -rf build? (confirm)" \
+	"$(printf '%s' "$facts" | jq -r .attention_detail)"
+apex_member_merge "$MGR" 'w:%1' '{"pinged_seq":-1}'
+out=$(_cmd_pending 2>/dev/null)
+contains "the ping names the dialog" "status=attention(dialog)" "$out"
+contains "…and quotes its text"       "Dialog: Allow rm -rf build? (confirm)" "$out"
+lacks "…and never says unknown"       "unknown" "$out"
+# `status` still reads the input box for its unsent-text note; the ping does not.
+eq "neither the facts nor the ping read the pane" "" "$(cat "$CAPTURES")"
+json=$(_cmd_status --json 2>/dev/null)
+eq "status --json carries the dialog" "Allow rm -rf build?" "$(printf '%s' "$json" | jq -r '.members[0].dialog.title')"
+eq "…and the turn start" true "$(printf '%s' "$json" | jq '.members[0].turn_started_at > 0')"
+
+DELTA_AGENT_EVENT='{"event":"dialog_end"}' _cmd_event set
+ATTENTION=""
+eq "answering it clears the dialog" null "$(jq -c .dialog "$(apex_member_file "$MGR" 'w:%1')")"
+_cmd_event injected 7
+_cmd_event injected nonsense
+DELTA_AGENT_EVENT='{"event":"turn_end"}' _cmd_event clear
+DELTA_AGENT_EVENT='{"event":"bogus"}' _cmd_event set
+json=$(_cmd_status --json 2>/dev/null)
+eq "status --json carries the injected inbox line" 7 "$(printf '%s' "$json" | jq -r '.members[0].inbox_injected_line')"
+eq "…and the turn end" true "$(printf '%s' "$json" | jq '.members[0].turn_ended_at > 0')"
+eq "events.jsonl has each fact once, in order" \
+	'turn_start,dialog:Allow rm -rf build?,dialog_end,inbox_injected:7,turn_end' \
+	"$(jq -rs 'map(select(.event != "status" and .event != "agent-session"))
+		| map(.event + (if .title then ":" + .title elif .line then ":" + (.line|tostring) else "" end)) | join(",")' "$EVENTS")"
+eq "…each naming the member" true "$(jq -s 'map(select(.event != "agent-session")) | all(.session == "w:%1")' "$EVENTS")"
+eq "…and recent_events in status --json shows them" true \
+	"$(printf '%s' "$json" | jq '[.recent_events[].event] | index("inbox_injected") != null')"
+
+# A non-pi member is read off the pane exactly as before, whatever its record says.
+member attention 5 5 5 claude
+apex_member_merge "$MGR" 'w:%1' '{"dialog":{"kind":"confirm","title":"x","since":1}}'
+ATTENTION=1
+print -r -- "$DIALOG" > "$PANE_FILE"
+: > "$CAPTURES"
+eq "a claude member still classifies off the pane" permission-prompt \
+	"$(_member_facts 'w:%1' | jq -r .attention_reason)"
+[[ -s $CAPTURES ]] && ok "…by reading it" || bad "…by reading it" "no capture-pane"
+# A pi member with no fact recorded (an older extension) falls back to the pane.
+member attention 5 5 5 pi
+eq "a pi member with no recorded dialog falls back to the pane" permission-prompt \
+	"$(_member_facts 'w:%1' | jq -r .attention_reason)"
 
 print ""
 print "$PASS passed, $FAIL failed"
