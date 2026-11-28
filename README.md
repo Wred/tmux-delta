@@ -245,7 +245,9 @@ permission events to plugins this degrades to working/idle. Manager: relink on
 `session.created` and `chat.message`, and pings go into the system prompt of the
 next model request (`experimental.chat.system.transform`), which opencode builds
 for every step of a turn. Its `shell.env` hook exports `OPENCODE_SESSION_ID`,
-which opencode itself does not.
+which opencode itself does not. Apex member: while the pane is a member the
+plugin advertises `@apex_native_delivery` and injects its inbox messages with
+`client.session.promptAsync` (see *pi delivers in-process* under apex mode).
 
 **codex** — tmux-delta's entries are merged into `~/.codex/hooks.json` (entries
 running tmux-delta's scripts are replaced, anyone else's are kept). Pill:
@@ -733,6 +735,15 @@ its inbox (`$XDG_CACHE_HOME/tmux-delta/apex/<manager>/inbox/<member>.jsonl`,
 format in the `tmux-apex.sh` header), which the extension drains and injects as
 follow-ups. `tmux-apex.sh check [--peek] <member>` prints the unread messages.
 
+**opencode members get the same inbox delivery** (issue #86). While its pane is
+an apex member, the opencode plugin advertises `@apex_native_delivery`, drains
+the inbox with `tmux-apex.sh check --json`, and injects each message with
+`client.session.promptAsync` into the last session with a user message (else the
+latest one created; subagent sessions are skipped). The TUI renders the message
+and `promptAsync` queues it behind a busy turn. An opencode member whose plugin
+does not advertise still gets `opencode run -s <id> -c` as before, which the open
+TUI never redraws. opencode managers are not affected: they are never advertised.
+
 This deliberately is not `/loop 1s`: a `/loop` tick spends a full manager turn
 whether or not anything happened, which is why that fallback has to be slow.
 Here the polling is free and only the events cost.
@@ -933,7 +944,7 @@ them when launching the agent:
 | `@apex_session` | members | manager's session name |
 | `@apex_task` | members | `issue:42` or `pr:17` |
 | `@apex_wake_mode` | manager session or global | pi manager wake mode: `quiet` \| `polite` (default) \| `eager` |
-| `@apex_native_delivery` | agent panes (pane-scoped) | pid of an extension that takes apex delivery in-process (pi) |
+| `@apex_native_delivery` | agent panes (pane-scoped) | pid of an extension that takes apex delivery in-process (pi; opencode members) |
 | `@agent_pane` | any dev-layout session | pane id of the coding-agent split |
 | `@agent_present` | agent panes (pane-scoped) | `1` once a hook has fired there |
 | `@agent_working` / `@agent_needs_attention` | agent panes + session aggregate | `1` |

@@ -25,7 +25,8 @@
 # only while that pid is alive. For such a pane nothing is ever typed:
 #   - `watch` does not nudge an advertising manager; the extension pulls
 #     `pending` itself (wake mode: tmux option @apex_wake_mode, default polite).
-#   - `send`, pair relays and `recover` nudges to an advertising pi member are
+#   - `send`, pair relays and `recover` nudges to an advertising pi or opencode
+#     member (the opencode plugin advertises only while its pane is a member) are
 #     stored in that member's inbox, which the extension drains with `check`.
 #
 # Inbox format, shared by any adapter that consumes it:
@@ -2245,41 +2246,52 @@ _opencode_session_for() {
 # was acted on, no keystrokes involved. Runs synchronously with a short
 # timeout and reports failure honestly on a non-zero exit.
 #
-# opencode: `run -s ID -c` was verified live the same way, with one real
-# caveat — it does append to the *same* session (confirmed via opencode's
-# own sqlite store: one session, messages in order) and the agent does act
-# on it (asked to recall its reply, it could), but the already-running
-# interactive TUI in the worker's pane never visually refreshes to render
-# that exchange — a human tmux-attaching to the pane right after a `send`
-# will not see it there, only in `status --json`'s events, until they
-# interact with that TUI again themselves. Also, unlike codex's queue,
-# `run` most likely blocks for the full agent turn rather than just
-# enqueuing, so it's backgrounded rather than run synchronously — this can
-# only confirm the message was handed off, not that it was acted on, same
-# as the send-keys path it replaces.
+# pi, opencode: stored in the member's inbox (see the header) when its pane
+# advertises in-process delivery; the extension/plugin injects it (opencode via
+# client.session.promptAsync, which the open TUI renders and which queues while
+# the agent is busy). Returns 2, not 1, when the store itself fails: that pane
+# must never be typed into, so the caller reports a failed delivery instead of
+# falling back to send-keys.
 #
-# pi: stored in the member's inbox (see the header) when its pane advertises
-# in-process delivery; the extension injects it. Returns 2, not 1, when the
-# store itself fails: that pane must never be typed into, so the caller reports
-# a failed delivery instead of falling back to send-keys.
+# opencode without that advertisement (plugin not installed, or not yet loaded)
+# falls back to `run -s ID -c`, verified live: it does append to the *same*
+# session (confirmed via opencode's own sqlite store) and the agent acts on it,
+# but the already-running TUI never redraws to show that exchange until the
+# human interacts with it, and `run` most likely blocks for the full agent turn
+# rather than just enqueuing, so it's backgrounded — this can only confirm the
+# message was handed off, not that it was acted on.
+_NATIVE_INBOX="" # set by _send_native: the message was stored, not handed to the agent
 _send_native() {
-	local agent="$1" wt="$2" text="$3" manager="${4:-}" target="${5:-}" from="${6:-}" id
+	local agent="$1" wt="$2" text="$3" manager="${4:-}" target="${5:-}" from="${6:-}" id rc
+	_NATIVE_INBOX=""
 	case "$agent" in
 		pi)
-			[[ -n $manager && -n $target ]] || return 1
-			_pane_native_delivery "$(_agent_pane "$target")" || return 1
-			_inbox_put "$manager" "$target" "$from" "$text" || return 2
+			_send_inbox "$manager" "$target" "$from" "$text" || return $?
+			_NATIVE_INBOX=1
 			;;
 		codex)
 			id=$(_codex_thread_for "$wt") || return 1
 			timeout 8 codex queue --thread "$id" --message "$text" >/dev/null 2>&1
 			;;
 		opencode)
+			rc=0
+			_send_inbox "$manager" "$target" "$from" "$text" || rc=$?
+			if (( rc == 0 )); then _NATIVE_INBOX=1; return 0; fi
+			(( rc == 2 )) && return 2
 			id=$(_opencode_session_for "$wt") || return 1
 			( cd "$wt" && opencode run -s "$id" -c "$text" >/dev/null 2>&1 &! )
 			;;
 		*) return 1 ;;
 	esac
+}
+
+# _send_inbox <manager> <member> <from> <text> — store in the member's inbox
+# when its pane advertises in-process delivery. 1: it does not (caller falls
+# back); 2: it does but the store failed.
+_send_inbox() {
+	[[ -n $1 && -n $2 ]] || return 1
+	_pane_native_delivery "$(_agent_pane "$2")" || return 1
+	_inbox_put "$1" "$2" "$3" "$4" || return 2
 }
 
 # _pane_native_delivery <pane> — 0 when a live extension in <pane> takes apex
@@ -2406,7 +2418,7 @@ _deliver() {
 		_send_native "$agent" "$wt" "$full" "$manager" "$target" "${from:-manager}" || nrc=$?
 		if (( nrc == 0 )); then
 			# An inbox store is not a read: say which it was.
-			[[ $agent == pi ]] && _DELIVER_VIA="inbox: $agent" || _DELIVER_VIA="native: $agent"
+			[[ -n $_NATIVE_INBOX ]] && _DELIVER_VIA="inbox: $agent" || _DELIVER_VIA="native: $agent"
 			return 0
 		fi
 		(( nrc == 2 )) && return 4
