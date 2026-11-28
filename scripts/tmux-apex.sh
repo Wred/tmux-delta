@@ -5551,6 +5551,73 @@ _apex_watch_tick() {
 	esac
 }
 
+# ── code reload (issue #84) ──────────────────────────────────────────
+#
+# The daemon sources this script once and would otherwise run those function
+# definitions until it dies, so a merge + `git pull` never reached a live
+# watcher (`relink` only restarts a *dead* one). Two ways to fix it: have
+# `_apex_watch_start` replace a live watcher whose code differs, or have the
+# daemon notice and re-exec itself. The second is used because it needs no
+# outside caller (nothing has to run `relink` after a pull), and `exec` keeps
+# the pid, so the pidfile is accurate by construction — no kill/start window in
+# which a second watcher can appear.
+#
+# "Changed" is a stamp of mtime+size+inode over the script and its lib/ files,
+# read with the zstat builtin: one glob and no fork per tick. Inode matters
+# because `git pull` replaces files, and size because mtime has 1s granularity.
+# shortcut: a lib file sourced from outside lib/ or lib/agents/ is not watched,
+# add its glob here if one appears.
+_apex_code_stamp() {
+	zmodload -F zsh/stat b:zstat 2>/dev/null || return 1
+	local -a files=("$SELF" "$SCRIPTS"/lib/*.sh(N) "$SCRIPTS"/lib/agents/*.sh(N)) m s i
+	# zstat takes one +element per call.
+	zstat -A m +mtime -- $files 2>/dev/null && zstat -A s +size -- $files 2>/dev/null \
+		&& zstat -A i +inode -- $files 2>/dev/null || return 1
+	REPLY="${(j:.:)m}-${(j:.:)s}-${(j:.:)i}"
+}
+
+# _apex_watch_stale <manager> — is the running watcher's code older than the
+# scripts on disk? A watcher that predates this feature recorded no stamp and
+# can never reload on its own, so it counts as stale too.
+_apex_watch_stale() {
+	# Stamp the files the daemon loaded (it records its own path), not the
+	# caller's: `doctor` often runs from a worktree, whose inodes never match.
+	local SELF SCRIPTS
+	SELF=$(_apex_watch_state "$1" code_self)
+	[[ -n $SELF ]] || return 0
+	SCRIPTS=${SELF:h}
+	_apex_code_stamp || return 1
+	[[ $(_apex_watch_state "$1" code_stamp) != "$REPLY" ]]
+}
+
+# _apex_watch_reload <manager> — called each tick: re-exec when the code on
+# disk changed. Returns normally (keeping the old code running) when the new
+# code does not parse, because an exec into a syntax error would kill the one
+# process that delivers pings, silently. That is logged as watch-degraded and
+# kept in the state file for `doctor`; the same stamp is not re-checked, so a
+# broken file costs one `zsh -n` pass, not one per tick.
+typeset -g _APEX_WATCH_STAMP="" _APEX_WATCH_REFUSED=""
+_apex_watch_reload() {
+	local manager="$1" f err
+	_apex_code_stamp || return 0
+	[[ $REPLY == $_APEX_WATCH_STAMP || $REPLY == $_APEX_WATCH_REFUSED ]] && return 0
+	for f in "$SELF" "$SCRIPTS"/lib/*.sh(N) "$SCRIPTS"/lib/agents/*.sh(N); do
+		err=$(zsh -n "$f" 2>&1) && continue
+		_APEX_WATCH_REFUSED=$REPLY
+		apex_event "$manager" "$(jq -nc --arg r "reload refused: ${f:t} does not parse; still running the old code" \
+			'{event:"watch-degraded", reason:$r}')"
+		_apex_watch_save "$manager" "$(jq -nc --arg e "${f:t}: ${err%%$'\n'*}" '{reload_error:$e}')"
+		return 0
+	done
+	apex_event "$manager" '{"event":"watch-reload"}'
+	trap - EXIT   # the successor owns the pidfile (same pid) now
+	exec env APEX_WATCH_REEXEC=1 \
+		APEX_WATCH_INTERVAL="$APEX_WATCH_INTERVAL" \
+		APEX_WATCH_BOX_GRACE="$APEX_WATCH_BOX_GRACE" \
+		APEX_WATCH_RENUDGE="$APEX_WATCH_RENUDGE" \
+		zsh "$SELF" watch --daemon "$manager"   # via zsh: needs no exec bit, which an editor's rename can drop
+}
+
 # _apex_watch_running <manager> — pid of a live watcher, or nothing.
 #
 # `kill -0` alone is not enough. The pidfile lives under $XDG_CACHE_HOME and
@@ -5590,6 +5657,17 @@ _apex_watch_start() {
 APEX_WATCH_BOX_GRACE=${(q)APEX_WATCH_BOX_GRACE} \
 APEX_WATCH_RENUDGE=${(q)APEX_WATCH_RENUDGE} \
 ${(q)SELF} watch --daemon ${(q)manager}" 2>/dev/null
+}
+
+# _apex_watch_reload_note <manager> — why a stale watcher has not reloaded, if known.
+_apex_watch_reload_note() {
+	local e
+	e=$(_apex_watch_state "$1" reload_error)
+	if [[ -n $e ]]; then
+		print -r -- " (reload refused, still on the old code: $e — a watch-degraded event was logged)"
+	else
+		print -r -- " (it reloads within a tick or two; one started before reloads existed never will — '${SELF} watch --stop' then '${SELF} watch')"
+	fi
 }
 
 _apex_watch_stop() {
@@ -5638,6 +5716,7 @@ _cmd_watch() {
 				rn=$(_apex_watch_state "$manager" renudge);   [[ -z $rn ]] && rn='?'
 				print "watch: running (pid $pid) for $manager"
 				print "  interval=${iv}s box-grace=${gr}s re-nudge=${rn}s"
+				_apex_watch_stale "$manager" && print "  code: STALE — older than the scripts on disk$(_apex_watch_reload_note "$manager")"
 			else
 				print "watch: not running for $manager"
 				return 1
@@ -5694,7 +5773,18 @@ _cmd_watch() {
 	# ours is stale — `_apex_watch_running` unlinks those — so retry once.
 	local claimed=false
 	local i
+	# After a reload we are the same pid as the process that claimed it, so the
+	# noclobber claim below would find our own file and report "already
+	# running". Take it over only if it is still ours (or gone); a pidfile
+	# naming somebody else means we were replaced meanwhile, so step aside.
+	local reexec=${APEX_WATCH_REEXEC:-}
+	unset APEX_WATCH_REEXEC   # a marker for this start only, not for our children
+	if [[ -n $reexec ]]; then
+		[[ ! -s $pidfile || $(cat "$pidfile" 2>/dev/null) == $$ ]] || return 0
+		printf '%d\n' "$$" > "$pidfile" && claimed=true
+	fi
 	for i in 1 2; do
+		$claimed && break
 		if ( set -o noclobber; printf '%d\n' "$$" > "$pidfile" ) 2>/dev/null; then
 			claimed=true
 			break
@@ -5713,12 +5803,19 @@ _cmd_watch() {
 	# after us must not be unlinked on our way out.
 	trap 'if [[ $(cat "$pidfile" 2>/dev/null) == $$ ]]; then rm -f "$pidfile"; fi; exit 0' EXIT INT TERM
 
+	# The stamp is read before the state is saved, so a change landing in
+	# between still differs from it and triggers a reload rather than hiding.
+	_apex_code_stamp && _APEX_WATCH_STAMP=$REPLY
 	_apex_watch_save "$manager" "$(jq -nc \
 		--argjson i "$APEX_WATCH_INTERVAL" \
 		--argjson g "$APEX_WATCH_BOX_GRACE" \
 		--argjson r "$APEX_WATCH_RENUDGE" \
-		'{interval:$i, box_grace:$g, renudge:$r}')"
-	apex_event "$manager" "$(jq -nc --argjson i "$APEX_WATCH_INTERVAL" \
+		--arg c "$_APEX_WATCH_STAMP" --arg s "$SELF" \
+		'{interval:$i, box_grace:$g, renudge:$r, code_stamp:$c, code_self:$s, reload_error:""}')"
+	# A reload is the same watcher continuing, not a new one: its event is
+	# watch-reload (emitted before the exec), so `watch-start` stays once per
+	# process lifetime.
+	[[ -n $reexec ]] || apex_event "$manager" "$(jq -nc --argjson i "$APEX_WATCH_INTERVAL" \
 		'{event:"watch-start", interval:$i}')"
 
 	while true; do
@@ -5729,6 +5826,7 @@ _cmd_watch() {
 		# and a killed session both retire the watcher without extra plumbing.
 		tmux has-session -t "=$manager" 2>/dev/null || break
 		[[ $(_sopt "$manager" @apex_role) == manager ]] || break
+		_apex_watch_reload "$manager"
 		_apex_watch_tick "$manager" >/dev/null 2>&1 || true
 	done
 	# The EXIT trap unlinks the pidfile, and only if it is still ours.
@@ -5920,6 +6018,7 @@ _cmd_doctor() {
 	if [[ -n $mgr ]] && pid=$(_apex_watch_running "$mgr" 2>/dev/null); then
 		iv=$(_apex_watch_state "$mgr" interval); [[ -z $iv ]] && iv='?'
 		watch_line="Fast poller: running (pid $pid, ${iv}s) for $mgr."
+		_apex_watch_stale "$mgr" && watch_line+=$'\n  but its code is older than the scripts on disk'"$(_apex_watch_reload_note "$mgr")"
 	else
 		watch_line="Fast poller: NOT running${mgr:+ for $mgr} — the manager will only
   notice member transitions on its own turns. Start it with '${SELF} watch'
