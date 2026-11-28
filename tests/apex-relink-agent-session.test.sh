@@ -21,6 +21,10 @@
 #                           variable leaked from a parent agent is ignored
 #   7. pane moved        -> the manager's @agent_pane follows its agent, so the
 #                           watcher is not left nudging a dead pane
+#   8. fresh start, then /resume (issue #85) -> the expiry the fresh
+#                           conversation caused is undone when the manager's
+#                           own conversation comes back, in its new pane;
+#                           a human `stop` is never undone
 
 set -u
 emulate -L zsh
@@ -195,6 +199,8 @@ setup pi-aaa
 print -r -- '%44' > "$STUB/opt.session.${SESSION}._agent_pane"
 RELINK_PANE='%130' relink_as pi PI_SESSION_ID=pi-aaa
 eq "@agent_pane follows the agent" '%130' "$(agent_pane)"
+eq "so does apex.json" '%130' "$(jq -r .agent_pane "$APEX_ROOT/$SESSION/apex.json")"
+eq "the role is kept" manager "$(role)"
 eq "the move is logged" manager-pane \
 	"$(jq -rs '[.[] | select(.event=="manager-pane")] | last | .event // empty' "$APEX_ROOT/$SESSION/events.jsonl")"
 
@@ -217,6 +223,41 @@ print -r -- '%44' > "$STUB/opt.session.${SESSION}._agent_pane"
 rm -f "$STUB/opt.session.${SESSION}._apex_role"
 RELINK_PANE='%130' relink_as pi PI_SESSION_ID=pi-aaa
 eq "a re-derived manager adopts its pane too" '%130' "$(agent_pane)"
+
+# ─── 8. pi restarted on a fresh conversation, then /resume ──────────────
+
+stops() { jq -s '[.[] | select(.event=="manager-stop")] | length' "$APEX_ROOT/$SESSION/events.jsonl" }
+norepo() {
+	jq -c 'del(.repo)' "$APEX_ROOT/$SESSION/apex.json" > "$TMPROOT/apex.json" \
+		&& mv "$TMPROOT/apex.json" "$APEX_ROOT/$SESSION/apex.json"
+}
+
+print "\npi restarted, then /resume"
+setup pi-aaa; norepo
+print -r -- '%202' > "$STUB/opt.session.${SESSION}._agent_pane"
+# pi's session_start fires for the fresh conversation before /resume.
+RELINK_PANE='%204' relink_as pi PI_SESSION_ID=pi-fresh
+eq "the fresh conversation expires the role" "" "$(role)"
+RELINK_PANE='%204' relink_as pi PI_SESSION_ID=pi-fresh
+eq "its later turns log no more stops" 1 "$(stops)"
+RELINK_PANE='%204' relink ""
+eq "an unknown id does not revive it" "" "$(role)"
+RELINK_PANE='%204' relink_as pi PI_SESSION_ID=pi-aaa
+eq "the manager's conversation revives it" manager "$(role)"
+eq "the revival is logged as an init" manager-init "$(last_ev)"
+eq "@agent_pane follows to the new pane" '%204' "$(agent_pane)"
+eq "apex.json agent_pane too" '%204' "$(jq -r .agent_pane "$APEX_ROOT/$SESSION/apex.json")"
+RELINK_PANE='%204' relink_as pi PI_SESSION_ID=pi-bbb
+eq "a revived role still expires on a new conversation" "" "$(role)"
+
+print "\nhuman stop is final"
+setup pi-aaa; norepo
+rm -f "$STUB/opt.session.${SESSION}._apex_role"
+jq -nc '{event:"manager-stop"}' >> "$APEX_ROOT/$SESSION/events.jsonl"
+relink_as pi PI_SESSION_ID=pi-bbb
+eq "another conversation logs no expiry over it" 1 "$(stops)"
+relink_as pi PI_SESSION_ID=pi-aaa
+eq "the manager's conversation does not revive it" "" "$(role)"
 
 print ""
 print "  $PASS passed, $FAIL failed"

@@ -1474,7 +1474,13 @@ _cmd_stop() {
 # Same effect as `stop`, minus the "not a manager" death and the human-facing
 # print: used by relink when the pane's agent turns out to be a different
 # context than the one that ran `init`. Writes manager-stop so the next relink
-# reads the record as deliberately ended rather than re-deriving it again.
+# reads the record as ended rather than re-deriving it for that other context.
+# Unlike a human `stop` it is not final: its reason lets relink revive the role
+# when the conversation that ran `init` comes back (issue #85: pi started on a
+# fresh conversation, then /resume'd the manager's).
+#
+# shortcut: the role is down while the other conversation is in the pane, so
+# the watcher is too. Fine for a restart; revisit if two agents share a pane.
 _apex_manager_expire() {
 	local session="$1"
 	tmux set-option -u -t "$session" @apex_role 2>/dev/null
@@ -1536,6 +1542,9 @@ _apex_manager_adopt_pane() {
 	[[ -n $(tmux show-option -p -t "$pane" -qv @apex_role 2>/dev/null) ]] && return 0
 	[[ $(_sopt "$session" @agent_pane) == "$pane" ]] && return 0
 	tmux set-option -t "$session" @agent_pane "$pane" 2>/dev/null
+	local f; f=$(apex_file "$session")
+	[[ -f $f ]] && apex_write_atomic "$f" "$(jq -c --arg p "$pane" '.agent_pane = $p' "$f" 2>/dev/null)" \
+		2>/dev/null || true
 	apex_event "$session" "$(jq -nc --arg p "$pane" '{event:"manager-pane", agent_pane:$p}')"
 }
 
@@ -1551,10 +1560,25 @@ _cmd_relink() {
 	session=$(_cur_session) || return 0
 	pane="$TMUX_PANE"
 
+	# The most recent manager-init/manager-stop for this session's own state
+	# directory, as "manager-init", "manager-stop", or
+	# "manager-stop:<reason>" for one relink wrote itself.
+	local last="" repo="" stored=""
+	if [[ -d "$(apex_dir "$session")" ]]; then
+		last=$(jq -rs '[.[] | select(.event=="manager-init" or .event=="manager-stop")] | last
+			| if . == null then "" elif .event == "manager-stop" and .reason then "\(.event):\(.reason)" else .event end' \
+			"$(apex_events_file "$session")" 2>/dev/null)
+		repo=$(jq -r '.repo // empty' "$(apex_file "$session")" 2>/dev/null)
+		stored=$(jq -r '.agent_session // empty' "$(apex_file "$session")" 2>/dev/null)
+	fi
+
 	# Before anything is re-derived: has the agent that owns this manager role
 	# been replaced? Checked ahead of the already-linked return below, because
 	# /clear leaves @apex_role set and that return would otherwise never look.
-	if [[ -d "$(apex_dir "$session")" ]] && _apex_manager_agent_gone "$session" "$agent"; then
+	# Only a live role can expire: once it has ended, every later relink from
+	# the other conversation used to log another manager-stop, and after a human
+	# `stop` that would have turned it into a revivable one.
+	if [[ $last == manager-init ]] && _apex_manager_agent_gone "$session" "$agent"; then
 		_apex_manager_expire "$session"
 		return 0
 	fi
@@ -1571,16 +1595,19 @@ _cmd_relink() {
 	# Manager? Only if the most recent manager-init/manager-stop event for
 	# this session's own state directory is an init — otherwise the human
 	# deliberately ran `stop` on it, and resuming the session (e.g.
-	# `--continue`) must not silently undo that. Also cross-check the repo
-	# a reused session name could otherwise resurrect the wrong manager.
+	# `--continue`) must not silently undo that. The one stop that is undone is
+	# relink's own expiry, and only by the conversation that ran `init`.
+	# Also cross-check the repo a reused session name could otherwise
+	# resurrect the wrong manager.
 	if [[ -d "$(apex_dir "$session")" ]]; then
-		local repo last
-		repo=$(jq -r '.repo // empty' "$(apex_file "$session")" 2>/dev/null)
-		last=$(jq -rs '[.[] | select(.event=="manager-init" or .event=="manager-stop")] | last | .event // empty' \
-			"$(apex_events_file "$session")" 2>/dev/null)
-		if [[ $last == manager-init && ( -z $repo || $repo == "$(_main_tree "$PWD")" ) ]]; then
+		if [[ ( $last == manager-init ||
+		        ( $last == manager-stop:agent-session-changed && -n $agent && $agent == "$stored" ) ) &&
+		      ( -z $repo || $repo == "$(_main_tree "$PWD")" ) ]]; then
 			tmux set-option -t "$session" @apex_role manager
 			[[ -n $repo ]] && tmux set-option -t "$session" @apex_repo "$repo"
+			# A revived role is live again, so a later /clear can expire it.
+			[[ $last == manager-init ]] ||
+				apex_event "$session" "$(jq -nc --arg s "$session" '{event:"manager-init", session:$s, reason:"agent-session-resumed"}')"
 			tmux refresh-client -S 2>/dev/null
 			_apex_manager_adopt_pane "$session" "$pane" "$agent"
 			_apex_watch_start "$session"
