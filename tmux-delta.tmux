@@ -11,6 +11,9 @@
 #   @tmux_delta_color_*          — palette used when catppuccin is absent
 #   @tmux_delta_separator_left   — left segment separator when catppuccin is absent
 #   @tmux_delta_separator_right  — right segment separator when catppuccin is absent
+#
+# status-interval is set to 5 when it is still tmux's default (15); any other
+# value is left alone.
 
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS="${CURRENT_DIR}/scripts"
@@ -194,6 +197,13 @@ tmux set-option -agF @catppuccin_status_pr_title "#[fg=${C_SURFACE0}]#[bg=defaul
 # while staying in the same pane (e.g. `git switch`, `kubectl use-context`).
 modules_right=$(tmux show-option -gqv @tmux_delta_modules_right 2>/dev/null)
 [[ -z "$modules_right" ]] && modules_right='#{?#{@catppuccin_flavor},#{E:@catppuccin_status_date_time} #{E:@catppuccin_status_host},#[fg=default]#{d:} #H}'
+
+# The polling above only runs once per status-interval, and tmux's default (15 s)
+# makes the branch and kube pills lag. tmux-sensible sets 5, so a machine without
+# it silently got the slow default. Only replace that default: any other value is
+# the user's choice. shortcut: an explicit `status-interval 15` reads as the
+# default and is bumped too, upgrade when tmux can tell "set" from "default".
+[[ "$(tmux show-option -gqv status-interval 2>/dev/null)" == 15 ]] && tmux set-option -g status-interval 5
 
 tmux set-option -g status-left-length 100
 tmux set-option -g status-right-length 100

@@ -30,6 +30,47 @@ A tmux plugin providing a unified session/worktree/issue/PR picker and a dynamic
 - a coding agent — `claude`, `pi`, `codex`, or `opencode` (see Coding agent below; others work via the fallback adapter)
 - Nerd Fonts — icons in status bar
 
+## Clean install
+
+Starting from a machine with no tmux setup. Each step links to the section that
+covers it in full.
+
+1. **Install the tools.** tmux ≥ 3.6, fzf, git and zsh are required; `gh`, `jq`
+   and a [Nerd Font](https://www.nerdfonts.com/) are strongly recommended. See
+   [Requirements](#requirements). On macOS:
+   `brew install tmux fzf git zsh gh jq`.
+2. **Install TPM.** The example config in the next step expects it in
+   `~/.tmux/plugins/tpm`:
+   ```sh
+   git clone https://github.com/tmux-plugins/tpm ~/.tmux/plugins/tpm
+   ```
+3. **Copy or adapt the example config.**
+   [`examples/tmux.conf`](examples/tmux.conf) is a minimal, commented config
+   that declares TPM and `Wred/tmux-delta` (catppuccin is an optional extra) and
+   sets `detach-on-destroy off`, true colour, `extended-keys` and `mouse`. If you
+   already have a `tmux.conf`, copy the parts you want instead:
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/Wred/tmux-delta/main/examples/tmux.conf -o ~/.tmux.conf
+   ```
+   It pins TPM's plugin directory to `~/.tmux/plugins`, which is what the paths
+   in the next step assume; if yours lives elsewhere (TPM defaults to
+   `~/.config/tmux/plugins` when `~/.config/tmux/tmux.conf` exists), adjust them.
+4. **Add the shell lines** to `~/.zshrc`: `scripts/` on your `PATH` and sourcing
+   `gwt.zsh`. See [Installation §2](#2-shell-path-required-for-cli-use-and-send-keys-calls).
+5. **Set `TMUX_SESSIONIZER_SEARCH_DIRS`** so the picker's Directories tab finds
+   your projects. See [Search directories](#search-directories).
+6. **Reload and install the plugins.** Start tmux (or run `tmux source ~/.tmux.conf`),
+   then press `prefix` + `I` (capital i) to make TPM fetch tmux-delta. Open a new
+   shell so step 4 takes effect. What to expect:
+   - two status bars: session pills on top, repo, branch and windows below;
+   - `C-g` opens the picker (see [Key bindings](#key-bindings-picker));
+   - `status-interval` is 5 seconds unless you set it yourself (see
+     [Configuration](#configuration));
+   - on every load tmux-delta wires whichever coding agents it finds in the
+     background and logs it to `~/.cache/tmux-delta/install-agent-hooks.log`; a
+     missing `jq` or agent shows up there, not on screen. See
+     [Installation §3](#3-coding-agent-hooks-optional--activity-pills-and-apex-mode-reporting).
+
 ## Installation
 
 ### 1. TPM (recommended)
@@ -300,6 +341,12 @@ set -g @tmux_delta_agent_icons_max 4
 set -g @tmux_delta_separator_left  ''
 set -g @tmux_delta_separator_right ''
 ```
+
+`status-interval` matters too: the status bar's polling (the only thing that
+notices a `git switch` or a kube context change inside the same pane) runs once
+per interval, and tmux's default is 15 s. tmux-delta sets it to 5 when it is
+still that default, and never touches any other value. A deliberate 15 cannot
+be told apart from the default, so pick another value if you want it slower.
 
 ### Search directories
 
@@ -1050,10 +1097,18 @@ tests/apex-recover.test.sh
 tests/apex-lock.test.sh
 tests/agent-icons.test.sh
 tests/status-format.test.sh
+tests/clean-install.test.sh
 ```
 
-None of them needs a tmux server or a live agent — seven stub `tmux`, and
-`apex-lock.test.sh` never calls it.
+None of them needs a live agent. All but `clean-install.test.sh` also work
+without a tmux server — seven stub `tmux`, and `apex-lock.test.sh` never calls
+it.
+
+`clean-install.test.sh` starts a real tmux server on a private socket and
+throwaway `HOME`. It checks that `status-interval` becomes 5 when it was tmux's
+default 15 and is left alone when you chose another value, and that
+`examples/tmux.conf` sources without errors while TPM and catppuccin are missing
+and runs TPM once it exists.
 
 Covers apex ping delivery: which output channel `apex-manager-notify.sh` picks
 per event, that an invocation which cannot deliver also does not *consume*
