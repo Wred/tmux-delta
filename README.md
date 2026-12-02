@@ -18,7 +18,7 @@ A tmux plugin providing a unified session/worktree/issue/PR picker and a dynamic
 - tmux ≥ 3.6
 - fzf
 - git
-- jq (PR/issue formatting, and most scripts, and all of apex mode)
+- jq (PR/issue formatting, most scripts, and all of apex mode)
 - zsh (picker and gwt scripts use zsh-specific syntax)
 
 **Soft (features degrade gracefully when absent):**
