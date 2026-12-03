@@ -55,16 +55,32 @@ source "${SELF:h}/lib/agent-default.sh"
 local managed_prompt
 managed_prompt=$(delta_managed_prompt "$agent_role" "$apex_session")
 
-# The initial prompt. Empty means "resume the last session in this directory".
-local prompt
-prompt=$(delta_task_prompt "$issue" "$pr" "$mode")
-
 # Split: agent on the right (50% width)
 # Capture PWD now so the split pane uses the correct dir regardless of how
 # tmux resolves pane_current_path (changed in 3.5+, unreliable without OSC 7).
 # direnv exec loads .envrc before running the inner command, so CODING_AGENT
 # from the worktree's .envrc is the source of truth.
 local project_dir=$PWD
+
+# The agent the pane will run. The pane resolves CODING_AGENT only after
+# `direnv exec` has loaded the worktree's .envrc and `zsh -ic` its rc files; the
+# session env alone misses both, so resolve it here the same way. The marker
+# keeps rc-file chatter on stdout out of the answer. Needed for an apex member's
+# record, and for a review prompt, which is spelled per agent
+# (delta_review_prompt).
+local resolved_agent=""
+if [[ -n $apex_session || -n $pr ]]; then
+	local -a probe_env=()
+	[[ -n $coding_agent ]] && probe_env=(env "CODING_AGENT=$coding_agent")
+	resolved_agent=$("${probe_env[@]}" direnv exec "$project_dir" zsh -ic \
+		'print -r -- "__delta_agent__=${CODING_AGENT:-'${DELTA_DEFAULT_AGENT}'}"' \
+		</dev/null 2>/dev/null | sed -n 's/^__delta_agent__=//p' | tail -1)
+	resolved_agent=${resolved_agent:-${coding_agent:-$DELTA_DEFAULT_AGENT}}
+fi
+
+# The initial prompt. Empty means "resume the last session in this directory".
+local prompt
+prompt=$(delta_task_prompt "$issue" "$pr" "$mode" "$resolved_agent")
 
 # ${CODING_AGENT:-...} is left UNEXPANDED here so the spawned zsh resolves it
 # AFTER direnv exec loads the worktree's .envrc — otherwise we'd race the parent
@@ -91,23 +107,13 @@ agent_pane=$(tmux split-window -h -p $DELTA_AGENT_PANE_PCT_NEW \
 
 # Register this pane with apex (member identity is session:pane_id) if this
 # spawn came from tmux-apex.sh, not a plain human `o`pen. A member's own task
-# is issue:N or pr:N depending on which env var apex populated.
-#
-# The record must name the agent the pane actually runs, and the pane resolves
-# CODING_AGENT only after `direnv exec` has loaded the worktree's .envrc and
-# `zsh -i` its rc files. The session env alone misses both, so resolve it here
-# the same way. The marker keeps rc-file chatter on stdout out of the answer.
+# is issue:N or pr:N depending on which env var apex populated. The record names
+# the agent resolved above, the one the pane actually runs.
 if [[ -n $agent_pane && -n $apex_session ]]; then
 	task="${issue:+issue:$issue}${pr:+pr:$pr}"
-	local resolved_agent
-	local -a probe_env=()
-	[[ -n $coding_agent ]] && probe_env=(env "CODING_AGENT=$coding_agent")
-	resolved_agent=$("${probe_env[@]}" direnv exec "$project_dir" zsh -ic \
-		'print -r -- "__delta_agent__=${CODING_AGENT:-'${DELTA_DEFAULT_AGENT}'}"' \
-		</dev/null 2>/dev/null | sed -n 's/^__delta_agent__=//p' | tail -1)
 	"${SELF:h}/tmux-apex.sh" _register-member "$agent_pane" "$apex_session" "$agent_role" \
 		"$task" "$project_dir" "$agent_model" "$agent_perm" "$mode" \
-		"${resolved_agent:-${coding_agent:-$DELTA_DEFAULT_AGENT}}" \
+		"$resolved_agent" \
 		"" "$issue" "$pr" \
 		>/dev/null 2>&1
 fi

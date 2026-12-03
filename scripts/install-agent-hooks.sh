@@ -20,7 +20,6 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPTS="$REPO_ROOT/scripts"
 STATUS_SH="$SCRIPTS/agent-tmux-status.sh"
 NOTIFY_SH="$SCRIPTS/apex-manager-notify.sh"
-SKILL_SRC="$REPO_ROOT/skills/delta-apex"
 PI_EXT_SRC="$REPO_ROOT/extensions/pi/tmux-status.ts"
 OPENCODE_EXT_SRC="$REPO_ROOT/extensions/opencode/tmux-status.js"
 
@@ -124,8 +123,10 @@ migrate_claude_settings_hooks() {
 #
 # Three things can already be sitting at <dst>, and only one of them is left
 # alone:
-#   - a symlink into *a* tmux-delta checkout at the same repo-relative path —
-#     ours, possibly from a clone that has since moved. Repointed.
+#   - a symlink to the same repo-relative path in *a* tmux-delta checkout, or
+#     to one that no longer exists — ours, possibly from a clone that has since
+#     moved. Repointed. The same path anywhere else (a dotfiles skills/<name>)
+#     is someone else's.
 #   - a regular file that calls agent-tmux-status.sh — a hand-copied tmux-delta
 #     extension from before this installer existed, which goes stale the moment
 #     the shipped one changes (issue: a pi copy fired `notify` on every
@@ -151,7 +152,12 @@ link_if_safe() {
 			skip "$label already linked"
 			return
 		fi
-		if [[ "$cur" == */"$rel" ]]; then
+		# Same repo-relative path is not enough: skills/<name> is also the usual
+		# dotfiles layout. Ours means the old target is gone (a moved clone) or
+		# still sits in a tmux-delta checkout.
+		local old="$cur"
+		[[ "$old" == /* ]] || old="$(dirname "$dst")/$old"
+		if [[ "$cur" == */"$rel" ]] && [[ ! -e "$old" || -e "${old%/"$rel"}/tmux-delta.tmux" ]]; then
 			if $DRY_RUN; then
 				apply "$label: repoint $dst from $cur to $src"
 			else
@@ -186,17 +192,23 @@ link_if_safe() {
 	apply "$label: linked"
 }
 
-# ─── apex skill ──────────────────────────────────────────────────────────
+# ─── apex skills ──────────────────────────────────────────────────────────
 #
-# One skill, two discovery roots. Claude Code reads ~/.claude/skills; pi, codex
-# and opencode all read the cross-agent ~/.agents/skills (opencode reads both,
-# and resolves the duplicate by name). Linked whether or not a given agent is
-# installed yet: the link is inert until something reads it, and installing an
-# agent later should not need this script re-run to get apex mode.
+# Every skill under skills/ (delta-apex for the manager, delta-review for the
+# reviewers it spawns), two discovery roots. Claude Code reads ~/.claude/skills;
+# pi, codex and opencode all read the cross-agent ~/.agents/skills (opencode
+# reads both, and resolves the duplicate by name). Linked whether or not a given
+# agent is installed yet: the link is inert until something reads it, and
+# installing an agent later should not need this script re-run to get apex mode.
 
 install_skill() {
-	link_if_safe "$SKILL_SRC" "$HOME/.claude/skills/delta-apex" "skill (claude)"
-	link_if_safe "$SKILL_SRC" "$HOME/.agents/skills/delta-apex" "skill (pi, codex, opencode)"
+	local src name
+	for src in "$REPO_ROOT"/skills/*/; do
+		src="${src%/}"
+		name="${src##*/}"
+		link_if_safe "$src" "$HOME/.claude/skills/$name" "skill $name (claude)"
+		link_if_safe "$src" "$HOME/.agents/skills/$name" "skill $name (pi, codex, opencode)"
+	done
 }
 
 # ─── pi extension ──────────────────────────────────────────────────────
@@ -284,7 +296,7 @@ install_codex_hooks() {
 echo "tmux-delta agent hooks — repo: $REPO_ROOT"
 $DRY_RUN && echo "(dry run — no changes will be made)"
 echo
-echo "apex skill:"
+echo "apex skills:"
 install_skill
 echo
 echo "Claude Code:"

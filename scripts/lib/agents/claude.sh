@@ -35,9 +35,17 @@ delta_agent_argv() {
 	# non-zero exit, which is how a crashed autonomous worker redoes its task.
 	# So: if managed panes ever start dying at launch, this line is the first
 	# suspect, and deleting it is the fix.
+	#
+	# A reviewer records its verdict with `tmux-apex.sh verdict` (the pair
+	# protocol, skills/delta-review), and without an allow rule that stops at a
+	# permission prompt nobody is watching (#93). Allowed on the command line so
+	# the user's settings.json is never edited, and for every managed launch
+	# rather than by role: `link` can make any member the reviewer, and verdict
+	# refuses anyone who is not. --allowedTools takes a variadic list, so it sits
+	# before another flag and can never swallow the prompt positional.
 	if [[ -n $DELTA_AGENT_MANAGED ]]; then
 		export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
-		agent_argv+=(--prompt-suggestions false)
+		agent_argv+=(--allowedTools 'Bash(tmux-apex.sh verdict:*)' --prompt-suggestions false)
 	fi
 
 	# Historically this slot held a bare --permission-mode value, and the README

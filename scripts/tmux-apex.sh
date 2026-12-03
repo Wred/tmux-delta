@@ -2015,11 +2015,11 @@ _claude_project_dirs() {
 # it. Claude Code does not store a slash command verbatim: it records the
 # expanded form
 #
-#   <command-message>my-pr-review</command-message>
-#   <command-name>/my-pr-review</command-name>
+#   <command-message>delta-review</command-message>
+#   <command-name>/delta-review</command-name>
 #   <command-args>17</command-args>
 #
-# so a reviewer's transcript never begins with the literal "/my-pr-review 17"
+# so a reviewer's transcript never begins with the literal "/delta-review 17"
 # apex launched it with, and every reviewer would fail to match and be recovered
 # with a blank context. Fold that shape back into "/name args" here, in one
 # place, so the marker stays the string the launcher actually used.
@@ -2035,9 +2035,21 @@ _claude_normalize_prompt() {
 	print -r -- "${name}${args:+ $args}"
 }
 
+# _task_marker_match <first-user-message> <markers> — does the message begin
+# with one of the newline-separated markers (delta_task_marker)? End of string
+# or a space, never a bare prefix: "/delta-review 4" prefixes "/delta-review
+# 43", and resuming the wrong PR's review looks like it worked.
+_task_marker_match() {
+	local first="$1" m
+	for m in ${(f)2}; do
+		[[ $first == "$m" || $first == "$m "* ]] && return 0
+	done
+	return 1
+}
+
 # _claude_session_for <worktree> <task-marker> — the Claude Code session id of
 # the conversation started in <worktree> whose first user message begins with
-# <task-marker>, newest first; or nothing.
+# <task-marker> (one or more, one per line), newest first; or nothing.
 #
 # The marker is what makes this usable at all. A worker and its reviewer share a
 # worktree (pane-scoped members, a0bcf64), so "newest transcript for this
@@ -2064,10 +2076,7 @@ _claude_session_for() {
 				first=$(jq -r 'select(.type=="user" and (.message.content|type=="string"))
 					| (.message.content | gsub("\n"; " "))' "$f" 2>/dev/null | head -n1)
 				first=$(_claude_normalize_prompt "$first")
-			# End of string or a space, never a bare prefix: "/my-pr-review 4"
-			# prefixes "/my-pr-review 43", and resuming the wrong PR's review
-			# looks like it worked.
-				[[ $first == "$marker" || $first == "$marker "* ]] || continue
+				_task_marker_match "$first" "$marker" || continue
 			fi
 			print -r -- "${f:t:r}"
 			return 0
@@ -2113,6 +2122,25 @@ _pi_session_dir() {
 	print -r -- "$root/--${m}--"
 }
 
+# _pi_normalize_prompt <first-user-message> — the message as it was typed. pi
+# expands a skill command before storing it: "/skill:delta-review 17" is
+# recorded as
+#
+#   <skill name="delta-review" location="…">…the skill body…</skill>
+#
+#   17
+#
+# (agent-session.js, _expandSkillCommand). Fold that back into
+# "/skill:name args", the same job _claude_normalize_prompt does for claude.
+_pi_normalize_prompt() {
+	local m="$1" name args
+	[[ $m == '<skill name="'*'</skill>'* ]] || { print -r -- "$m"; return 0; }
+	name=${${m#'<skill name="'}%%'"'*}
+	args=${m##*'</skill>'}
+	args=${args#"${args%%[![:space:]]*}"}
+	print -r -- "/skill:${name}${args:+ $args}"
+}
+
 # _pi_session_for <worktree> <task-marker> — the pi session id of the
 # conversation started in <worktree> whose first user message begins with
 # <task-marker>, newest first; or nothing. Same contract, and the same reason
@@ -2128,7 +2156,8 @@ _pi_session_for() {
 			first=$(jq -r 'select(.type=="message" and .message.role=="user")
 				| .message.content | if type=="string" then . else (map(.text? // empty) | join(" ")) end
 				| gsub("\n"; " ")' "$f" 2>/dev/null | head -n1)
-			[[ $first == "$marker" || $first == "$marker "* ]] || continue
+			first=$(_pi_normalize_prompt "$first")
+			_task_marker_match "$first" "$marker" || continue
 		fi
 		jq -r '.id // empty' <<< "$hdr"
 		return 0
@@ -2143,7 +2172,7 @@ _agent_session_for() {
 	case "${agent:t}" in
 		claude|pi)
 			source "${SCRIPTS}/lib/agent-prompts.sh"
-			"_${agent:t}_session_for" "$wt" "$(delta_task_marker "$issue" "$pr")"
+			"_${agent:t}_session_for" "$wt" "$(delta_task_marker "$issue" "$pr" "$agent")"
 			;;
 		codex)    _codex_thread_for "$wt" ;;
 		opencode) _opencode_session_for "$wt" ;;
@@ -2613,13 +2642,19 @@ _pair_worker_msg() {
 	fi
 }
 
+# <agent> is the reviewer's, so the skill is named in its syntax. Only named:
+# every relay is prefixed with the "[apex from:…]" tag (_deliver), so no relay
+# can start with a command an agent would expand. Both kinds name it, since a
+# `link`ed reviewer may not have been spawned with the skill at all.
 _pair_reviewer_msg() {
-	local pr="$1" round="$2" kind="$3"
-	local lead
+	local pr="$1" round="$2" kind="$3" agent="$4"
+	local lead inv
+	source "${SCRIPTS}/lib/agent-prompts.sh"
+	inv=$(delta_review_prompt "$agent" "$pr")
 	if [[ $kind == initial ]]; then
-		lead="PAIRED REVIEW round ${round}: you are now the reviewer half of an automatic fix/re-review loop on PR #${pr}."
+		lead="PAIRED REVIEW round ${round}: you are now the reviewer half of an automatic fix/re-review loop on PR #${pr}. Review it with the delta-review skill (${inv}) if that is not what you are already running."
 	else
-		lead="PAIRED REVIEW round ${round}: the worker pushed fixes for PR #${pr}. Re-review it (/my-pr-review ${pr}), covering the findings you raised last round and anything new in the diff. Post findings as PR comments as usual."
+		lead="PAIRED REVIEW round ${round}: the worker pushed fixes for PR #${pr}. Re-review it with the delta-review skill (${inv}), covering the findings you raised last round and anything new in the diff. Post findings as PR comments as usual."
 	fi
 	print -r -- "${lead} Before you stop you MUST record a machine-readable verdict — the loop halts and escalates to a human without one: run 'tmux-apex.sh verdict --findings <count worth addressing>', or 'tmux-apex.sh verdict --none' if nothing is left worth fixing. Count BUG/CONCERN findings, plus any SUGGESTION you genuinely think should be acted on; do not count nits you would not block on. Prefer inline review comments anchored to a file and line over a prose summary — they tell the fixer *where* — but an issue-level comment on the PR is accepted evidence too. Recording --none flips the PR out of draft and hands it to a human, so only do that when you would approve it. Do NOT message the manager."
 }
@@ -3535,7 +3570,7 @@ _pair_advance() {
 			apex_member_merge "$manager" "$pair" '{"pair_turn":"reviewer"}'
 		fi
 		local msg rrc=0
-		msg=$(_pair_reviewer_msg "$pr" "$round" rereview)
+		msg=$(_pair_reviewer_msg "$pr" "$round" rereview "$(apex_member_get "$manager" "$pair" agent)")
 		_pair_relay "$manager" "$pair" "$msg" || rrc=$?
 		if (( rrc == 2 )); then
 			_pair_defer_arm "$manager" "$member" "$pair" "$pair" \
@@ -3625,7 +3660,8 @@ _cmd_link() {
 	# The reviewer is already running with its own review prompt and knows
 	# nothing about the verdict protocol until told.
 	local brief_rc=0
-	_pair_relay "$manager" "$reviewer" "$(_pair_reviewer_msg "$pr" 1 initial)" || brief_rc=$?
+	_pair_relay "$manager" "$reviewer" \
+		"$(_pair_reviewer_msg "$pr" 1 initial "$(apex_member_get "$manager" "$reviewer" agent)")" || brief_rc=$?
 	if (( brief_rc == 0 )); then
 		print "Linked pair on PR #${pr} (max ${max} rounds); reviewer briefed on the verdict protocol."
 	elif (( brief_rc == 2 )); then
@@ -3757,7 +3793,8 @@ _cmd_pair_resume() {
 	_pair_defer_clear "$manager" "$member"
 
 	local resume_rc=0
-	_pair_relay "$manager" "$reviewer" "$(_pair_reviewer_msg "$pr" "$round" rereview)" \
+	_pair_relay "$manager" "$reviewer" \
+		"$(_pair_reviewer_msg "$pr" "$round" rereview "$(apex_member_get "$manager" "$reviewer" agent)")" \
 		|| resume_rc=$?
 	# rc 2 is "the box still holds it and the pane is busy" — for the unattended
 	# loop that is a deferral, but a human ran this command and can look at the
@@ -5149,7 +5186,7 @@ _cmd_recover() {
 
 		local system prompt inner pane adapter="${SCRIPTS}/lib/agent-adapter.sh"
 		system=$(delta_managed_prompt "$role" "$manager")
-		prompt=$(delta_task_prompt "$issue" "$pr" "$mode")
+		prompt=$(delta_task_prompt "$issue" "$pr" "$mode" "$agent")
 		inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$wt" "$adapter" "$sid" 1)
 		pane=$(tmux split-window -t "$session" -h -p $pct -c "$wt" -P -F '#{pane_id}' \
 			"direnv exec ${(q)wt} zsh -ic ${(q)inner}" 2>/dev/null)
@@ -6050,9 +6087,29 @@ _cmd_doctor() {
 		auth_line+=$'\n  Never answered for that repo. Grant it with\n  '"'${SELF} authority --grant'"$' — apex never decides this for itself.'
 	fi
 
+	# The shipped skills: delta-apex is the manager's own, delta-review is what
+	# every reviewer prompt invokes (delta_review_prompt) — without it a reviewer
+	# gets a command its agent cannot expand. Advisory, like the poller: it is
+	# not ping delivery. Presence, not link target: run from a worktree, the link
+	# points at the main clone, and either one is the skill.
+	local skill_line sk sd
+	local -a skills_missing=()
+	for sk in delta-apex delta-review; do
+		for sd in "$HOME/.claude/skills" "$HOME/.agents/skills"; do
+			[[ -f $sd/$sk/SKILL.md ]] || skills_missing+=("${sd/#$HOME/~}/$sk")
+		done
+	done
+	if (( ${#skills_missing} == 0 )); then
+		skill_line="Skills: delta-apex and delta-review linked (~/.claude/skills, ~/.agents/skills)."
+	else
+		skill_line="Skills: missing ${(j:, :)skills_missing} — a reviewer prompt
+  names a skill its agent cannot load. fix: $(_apex_repo_root_hint)/scripts/install-agent-hooks.sh"
+	fi
+
 	if (( ${#missing} == 0 )); then
 		$quiet || print "Ping delivery: all hooks wired (${(j:, :)present})."
 		$quiet || print "$watch_line"
+		$quiet || print "$skill_line"
 		$quiet || print "$auth_line"
 		return 0
 	fi
@@ -6076,6 +6133,7 @@ _cmd_doctor() {
 	print -u2 ""
 	print -u2 "  until then, run '${SELF} pending' by hand — it reports the same events."
 	print -u2 "$watch_line"
+	print -u2 "$skill_line"
 	print -u2 "$auth_line"
 	return 1
 }

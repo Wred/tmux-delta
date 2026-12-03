@@ -11,6 +11,8 @@
 # prompt is the only thing that distinguishes them (see issue #18). A drifting
 # second copy of this text would silently break both.
 
+source "${0:A:h}/agent-default.sh"
+
 # delta_managed_prompt <role> <manager-session> — the appended system prompt
 # that tells an agent it is running under an apex manager. Empty when either
 # argument is empty (i.e. a plain human-opened session, not an apex spawn).
@@ -63,11 +65,31 @@ Never merge a pull request and never close an issue; that is the human's call. \
 Push your work and open a draft PR so the manager can see it.${owns}${ghcmd}${verify}"
 }
 
-# delta_task_prompt <issue> <pr> <mode> — the initial user prompt. Empty output
-# means "no task", which the adapters read as "resume the last session in this
-# directory".
+# delta_review_prompt <agent> <pr> — the prompt that has <agent> review PR <pr>
+# with the shipped skills/delta-review skill, in that agent's own syntax (issue
+# #93). The skill is linked into ~/.claude/skills and ~/.agents/skills by
+# install-agent-hooks.sh.
+#   claude    /delta-review N        a skill is a slash command
+#   pi        /skill:delta-review N  pi's skill command, expanded before the model sees it
+#   codex     $delta-review N        codex's explicit skill mention
+#   opencode  a plain instruction    opencode loads skills only through its
+#                                    `skill` tool; it has no inline invocation
+# Unknown agents get claude's form, as they get claude's adapter.
+delta_review_prompt() {
+	local agent="${1:-$DELTA_DEFAULT_AGENT}" pr="$2"
+	case "${agent:t}" in
+		pi)       print -r -- "/skill:delta-review ${pr}" ;;
+		codex)    print -r -- "\$delta-review ${pr}" ;;
+		opencode) print -r -- "Use the delta-review skill to review PR #${pr}." ;;
+		*)        print -r -- "/delta-review ${pr}" ;;
+	esac
+}
+
+# delta_task_prompt <issue> <pr> <mode> [agent] — the initial user prompt. Empty
+# output means "no task", which the adapters read as "resume the last session in
+# this directory". <agent> only matters for a PR review (delta_review_prompt).
 delta_task_prompt() {
-	local issue="$1" pr="$2" mode="$3"
+	local issue="$1" pr="$2" mode="$3" agent="$4"
 	if [[ -n $issue ]]; then
 		if [[ $mode == autonomous ]]; then
 			print -r -- "GitHub issue #${issue}. Read it with: gh issue view ${issue} --json title,body,labels,url,comments. Assign the issue to yourself with gh issue edit ${issue} --add-assignee @me and comment that you have started working on it. Then work it end-to-end: implement, test, commit on the current branch, push, and open a draft PR with gh pr create --draft. If acceptance criteria are ambiguous or you hit a blocking decision, stop and ask rather than guessing."
@@ -75,26 +97,31 @@ delta_task_prompt() {
 			print -r -- "GitHub issue #${issue}. Read it with: gh issue view ${issue} --json title,body,labels,url,comments. Summarize it back to me, then ask if I want to assign the issue to myself and start working on it."
 		fi
 	elif [[ -n $pr ]]; then
-		print -r -- "/my-pr-review ${pr}"
+		delta_review_prompt "$agent" "$pr"
 	fi
 }
 
-# delta_task_marker <issue> <pr> — the leading, task-identifying substring of
-# the prompt above, stable across autonomous/interactive mode. This is what
-# transcript matching keys on; keep it a prefix of every variant emitted by
-# delta_task_prompt for the same task.
+# delta_task_marker <issue> <pr> [agent] — the leading, task-identifying
+# substring of the prompt above, stable across autonomous/interactive mode. This
+# is what transcript matching keys on; keep it a prefix of every variant emitted
+# by delta_task_prompt for the same task and agent.
+#
+# One marker per line, and a transcript matching any of them is the task's. A PR
+# has a second one: "/my-pr-review N", what reviewers were launched with before
+# the review skill shipped (#93), so their conversations stay recoverable.
 #
 # The match is a prefix match, so a marker MUST end where the task id ends and
-# nothing may extend it: "/my-pr-review 4" prefixes "/my-pr-review 43", which
+# nothing may extend it: "/delta-review 4" prefixes "/delta-review 43", which
 # had `recover` on PR #4 resume PR #43's conversation in the same worktree. The
 # issue marker is terminated by its own "." — the PR marker has no such
 # character, so _claude_session_for requires the marker to be followed by end of
 # string or a space rather than trusting the marker to terminate itself.
 delta_task_marker() {
-	local issue="$1" pr="$2"
+	local issue="$1" pr="$2" agent="$3"
 	if [[ -n $issue ]]; then
 		print -r -- "GitHub issue #${issue}."
 	elif [[ -n $pr ]]; then
+		delta_review_prompt "$agent" "$pr"
 		print -r -- "/my-pr-review ${pr}"
 	fi
 }

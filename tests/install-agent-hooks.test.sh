@@ -54,11 +54,20 @@ print "dry run"
 out=$(run --dry-run)
 [[ -f $PI_EXT && ! -L $PI_EXT ]] && ok "a dry run changes nothing" \
 	|| bad "a dry run changes nothing" "$(ls -la "${PI_EXT:h}")"
+[[ ! -e $HOME/.claude/skills/delta-review && ! -e $HOME/.agents/skills/delta-review ]] \
+	&& ok "…not even a skill link" || bad "…not even a skill link" "$(ls -laR "$HOME")"
+for d in .claude .agents; do
+	[[ $out == *"ln -s $REPO/skills/delta-review $HOME/$d/skills/delta-review"* ]] \
+		&& ok "a dry run shows the review skill link in ~/$d/skills" \
+		|| bad "a dry run shows the review skill link in ~/$d/skills" "$out"
+done
 
 print "first run"
 out=$(run)
 eq "the skill is linked for claude" "$REPO/skills/delta-apex" "$(readlink "$HOME/.claude/skills/delta-apex")"
 eq "and for pi, codex and opencode" "$REPO/skills/delta-apex" "$(readlink "$HOME/.agents/skills/delta-apex")"
+eq "the review skill is linked for claude" "$REPO/skills/delta-review" "$(readlink "$HOME/.claude/skills/delta-review")"
+eq "and for pi, codex and opencode" "$REPO/skills/delta-review" "$(readlink "$HOME/.agents/skills/delta-review")"
 eq "an old tmux-delta copy is replaced by the link" "$REPO/extensions/pi/tmux-status.ts" "$(readlink "$PI_EXT")"
 [[ -f $PI_EXT.bak && $(<"$PI_EXT.bak") == *agent-tmux-status.sh* ]] \
 	&& ok "and kept as a backup" || bad "and kept as a backup" "$(ls -la "${PI_EXT:h}")"
@@ -83,6 +92,20 @@ out=$(run)
 [[ ! -L $PI_EXT && $(<"$PI_EXT") == *"somebody else"* ]] \
 	&& ok "a file that isn't tmux-delta's is left alone" || bad "a file that isn't tmux-delta's is left alone" "$(ls -la "$PI_EXT")"
 [[ $out == *"isn't ours"* ]] && ok "and the installer says so" || bad "and the installer says so" "$out"
+
+# A link at the same repo-relative path is only ours if it points into a
+# tmux-delta checkout (or at nothing): skills/<name> is also the usual dotfiles
+# layout, and the installer runs on every plugin load.
+DOT="$TMPROOT/dotfiles/skills/delta-review"; mkdir -p "$DOT"; print -r -- mine > "$DOT/SKILL.md"
+OTHER="$TMPROOT/other-clone"; mkdir -p "$OTHER/skills/delta-review"; touch "$OTHER/tmux-delta.tmux"
+ln -sfn "$DOT" "$HOME/.claude/skills/delta-review"
+ln -sfn "$OTHER/skills/delta-review" "$HOME/.agents/skills/delta-review"
+out=$(run)
+eq "a dotfiles skill link of the same name is left alone" "$DOT" "$(readlink "$HOME/.claude/skills/delta-review")"
+[[ $out == *"delta-review (claude): $HOME/.claude/skills/delta-review already exists and isn't ours"* ]] \
+	&& ok "and the installer says so" || bad "and the installer says so" "$out"
+eq "a link into another tmux-delta checkout is still repointed" "$REPO/skills/delta-review" \
+	"$(readlink "$HOME/.agents/skills/delta-review")"
 
 print ""
 print -- "$PASS passed, $FAIL failed"

@@ -300,12 +300,29 @@ hooks before it runs them. The older `notify` line in `~/.codex/config.toml`
 (turn completion → `clear`) is still added when there is none. *(Wired from the
 codex CLI's own hook schema; not yet verified against a live codex session.)*
 
-### 4. Apex mode skill
+### 4. Apex mode skills
 
-Installed by the same installer, for every agent: it links `skills/delta-apex`
-into `~/.claude/skills` (Claude Code) and `~/.agents/skills` (pi, codex and
-opencode). Start apex mode with `/delta-apex` in Claude Code, `/skill:delta-apex`
-in pi, or by asking any of them to "turn on apex mode".
+Installed by the same installer, for every agent: it links each skill under
+`skills/` into `~/.claude/skills` (Claude Code) and `~/.agents/skills` (pi, codex
+and opencode), with the same only-touch-our-own-links rules as the extensions.
+`tmux-apex.sh doctor` reports either one missing.
+
+- `delta-apex` — the manager. Start apex mode with `/delta-apex` in Claude Code,
+  `/skill:delta-apex` in pi, or by asking any of them to "turn on apex mode".
+- `delta-review` — the reviewer. It does a multi-pass review of a PR
+  (correctness, security, tests, scope), posts the findings as PR comments and
+  records the pair verdict, unattended. A review you open yourself from the
+  picker (or its Ready tab's "review all") gets the same skill, but with no
+  apex system prompt it treats you as present: it shows the findings and asks
+  which to post, and records no verdict. A `spawn --review-pr N` reviewer, and every
+  re-review relay, invoke it in the agent's own syntax: `/delta-review N`
+  (claude), `/skill:delta-review N` (pi), `$delta-review N` (codex's skill
+  mention), and for opencode, which loads skills only through its `skill` tool,
+  the plain instruction `Use the delta-review skill to review PR #N.` (see
+  `delta_review_prompt` in `scripts/lib/agent-prompts.sh`). A managed claude
+  pane is launched with `--allowedTools 'Bash(tmux-apex.sh verdict:*)'`, so a
+  reviewer records its verdict without a permission prompt and without any edit
+  to your `settings.json`.
 
 ### 5. Check your setup
 
@@ -1103,11 +1120,14 @@ under `~/.pi/agent/sessions/--<mangled-worktree>--/`, both matched by `cwd` plus
 the opening task prompt (a worker and its reviewer share a worktree, so the prompt
 is the only thing that tells them apart — hence the single copy of that text in
 `scripts/lib/agent-prompts.sh`). codex and opencode fall back to the newest
-conversation in the worktree. A slash command is stored expanded rather than
-verbatim, so a reviewer's `/my-pr-review 17` is folded back from its
-`<command-name>`/`<command-args>` form before matching. The marker has to be
-followed by end-of-line or a space: `/my-pr-review 4` is a prefix of
-`/my-pr-review 43`, and resuming the wrong PR's review looks like it worked. The
+conversation in the worktree. A skill command is stored expanded rather than
+verbatim, so a reviewer's opening prompt is folded back before matching: claude's
+`/delta-review 17` from its `<command-name>`/`<command-args>` form, pi's
+`/skill:delta-review 17` from the `<skill name="delta-review" …>` block it
+inlines. A reviewer started with the old `/my-pr-review 17` still matches. The
+marker has to be followed by end-of-line or a space: `/delta-review 4` is a
+prefix of `/delta-review 43`, and resuming the wrong PR's review looks like it
+worked. The
 id only exists after the member's first turn, so it is filled in on the member's
 first `event` call, not at spawn.
 
