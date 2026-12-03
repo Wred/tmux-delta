@@ -415,7 +415,9 @@ set -g @tmux_delta_keys 'on'
 Each binding is `bind -n`, and while the active pane runs `ssh` it sends its key
 to the remote instead (the same test the picker key uses), so a remote tmux can
 use the same keys. Reloading never stacks bindings, and setting the option back
-to anything but `on` and reloading removes what the preset bound.
+to anything but `on` and reloading removes what the preset bound (only keys that
+are still its own: a binding of yours on the same key is left in place). Where
+the preset binds a key you already bound, the preset wins.
 
 | Option (`@tmux_delta_key_…`) | Default | Action |
 |-----|-----|-----|
@@ -442,12 +444,17 @@ set -g @tmux_delta_key_pane_left   'M-h M-b'   # several keys
 
 ### PageUp
 
-On by default, independent of the preset: `PageUp` is sent to the pane when it
-runs vim/nvim or one of `@tmux_delta_apex_agent_cmds` (pi and Claude Code scroll
-their own history with it), and enters copy mode (`copy-mode -u`) everywhere
-else. The agent list is read when the key is pressed, so editing it needs no
-reload. Without this binding tmux sends `PageUp` to every pane, since its own
-copy-mode binding is only on `prefix PageUp`. To leave `PageUp` to tmux:
+**Changed default.** Unless you turn it off, tmux-delta binds `PageUp` (independent
+of the preset). Before, `PageUp` went to whatever ran in the pane. Now, in a pane
+sitting at a prompt (the main screen) it enters copy mode (`copy-mode -u`).
+Anything else still receives the key: full-screen apps (less, man, top, k9s, a
+remote tmux over `ssh` — any pane on the alternate screen), vim/nvim, and the
+commands in `@tmux_delta_apex_agent_cmds`, which covers agents like Claude Code
+that draw inline. The list is read when the key is pressed, so editing it needs
+no reload. (tmux itself only binds copy mode to `prefix PageUp`.)
+
+A `bind -n PageUp` of your own in `tmux.conf` is left alone; the plugin binds
+`PageUp` only when nothing else has. To send `PageUp` to the pane again, as before:
 
 ```tmux
 set -g @tmux_delta_pageup 'off'
@@ -1107,8 +1114,10 @@ tests/status-format.test.sh
 tests/keys.test.sh
 ```
 
-None of them needs a tmux server or a live agent — seven stub `tmux`, and
-`apex-lock.test.sh` never calls it.
+None of them needs a tmux server or a live agent — they stub `tmux`, and
+`apex-lock.test.sh` never calls it. `keys.test.sh` also starts a private tmux
+server, on a socket of its own, to evaluate one format string when `tmux` is
+installed.
 
 Covers apex ping delivery: which output channel `apex-manager-notify.sh` picks
 per event, that an invocation which cannot deliver also does not *consume*
@@ -1156,8 +1165,8 @@ keeps the root table as files, so each case is "what is bound after this load":
 the preset off binds only the picker and `PageUp`; on, every key in the table; an
 overridden or empty per-key option is respected; every preset binding passes its
 key through under `ssh`; and reloading, re-pointing a key or turning the preset
-off leaves nothing behind. `PageUp`'s condition is evaluated by a real `tmux`
-when one is installed.
+off leaves nothing behind, without touching a binding of the user's own. `PageUp`'s
+condition is evaluated by a real `tmux` when one is installed.
 
 `status-format.test.sh` is a static check on `tmux-delta.tmux`: every `${VAR}`
 used in a format string is actually assigned (an unset one expands to nothing in

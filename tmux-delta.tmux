@@ -64,13 +64,18 @@ tmux bind -n "$picker_key" \
   "display-popup -EE -d '#{pane_current_path}' '${SCRIPTS}/tmux-picker.sh'"
 
 # ─── Key preset and PageUp ───────────────────────────────────────────────────
-# Everything bound here is recorded in @tmux_delta_keys_bound, so a reload first
-# unbinds what the previous load bound: no stacking, nothing left behind when the
-# preset is turned off or a key is re-pointed. None of these keys has a root-table
-# default in tmux (PageUp is only bound in the prefix table), so unbinding is
-# also restoring the default.
+# Everything bound here is recorded in @tmux_delta_keys_bound and carries the key
+# note "tmux-delta", so a reload first unbinds what the previous load bound: no
+# stacking, nothing left behind when the preset is turned off or a key is
+# re-pointed. Only keys that still carry the note are unbound: tmux.conf runs
+# before this and a binding of the user's own (or the picker's) replaces ours
+# and drops the note. None of these keys has a root-table default in tmux (PageUp
+# is only bound in the prefix table), so unbinding is also restoring the default.
 read -ra _delta_prev <<<"$(tmux show-option -gqv @tmux_delta_keys_bound 2>/dev/null)"
-for _delta_k in "${_delta_prev[@]}"; do tmux unbind -n "$_delta_k"; done
+for _delta_k in "${_delta_prev[@]}"; do
+  [[ "$(tmux list-keys -N -T root "$_delta_k" 2>/dev/null)" == *" tmux-delta" ]] \
+    && tmux unbind -n "$_delta_k"
+done
 _delta_bound=
 
 # _delta_keybind <name> <default keys> <command>
@@ -84,7 +89,7 @@ _delta_keybind() {
   fi
   read -ra keys <<<"$raw"
   for k in "${keys[@]}"; do
-    tmux bind -n "$k" if-shell "$is_ssh" "send-keys $k" "$3"
+    tmux bind -N tmux-delta -n "$k" if-shell "$is_ssh" "send-keys $k" "$3"
     _delta_bound="$_delta_bound $k"
   done
 }
@@ -93,7 +98,7 @@ if [[ "$(tmux show-option -gqv @tmux_delta_keys 2>/dev/null)" == on ]]; then
   cwd="-c '#{pane_current_path}'"
   _delta_keybind session_prev M-y "switch-client -p"
   _delta_keybind session_next M-o "switch-client -n"
-  _delta_keybind session_home M-g "new-session -A -c '~' -s home"
+  _delta_keybind session_home M-g "new-session -A -c '$HOME' -s home"
   _delta_keybind session_kill M-d "kill-session"
 
   _delta_keybind window_new  C-y "new-window $cwd"
@@ -125,12 +130,16 @@ if [[ "$(tmux show-option -gqv @tmux_delta_keys 2>/dev/null)" == on ]]; then
   unset cwd
 fi
 
-# PageUp: vim/nvim and agent TUIs scroll their own history, so they get the key;
-# every other pane enters copy mode. Agents are matched against the live value
-# of @tmux_delta_apex_agent_cmds, so editing it needs no reload.
-if [[ "$(tmux show-option -gqv @tmux_delta_pageup 2>/dev/null)" != off ]]; then
-  tmux bind -n PageUp if-shell -F \
-    '#{||:#{m/r:^g?(view|n?vim?x?)(diff)?$,#{pane_current_command}},#{m:* #{pane_current_command} *, #{@tmux_delta_apex_agent_cmds} }}' \
+# PageUp: full-screen apps (anything on the alternate screen: less, man, top,
+# k9s, a remote tmux over ssh), vim/nvim and agent TUIs scroll their own history,
+# so they get the key; a pane on the main screen enters copy mode. Agents are
+# matched against the live value of @tmux_delta_apex_agent_cmds, so editing it
+# needs no reload; that list covers agents that draw inline. A PageUp binding
+# the user already made is left alone.
+if [[ "$(tmux show-option -gqv @tmux_delta_pageup 2>/dev/null)" != off ]] \
+    && ! tmux list-keys -T root PageUp >/dev/null 2>&1; then
+  tmux bind -N tmux-delta -n PageUp if-shell -F \
+    '#{||:#{alternate_on},#{||:#{m/r:^g?(view|n?vim?x?)(diff)?$,#{pane_current_command}},#{m:* #{pane_current_command} *, #{@tmux_delta_apex_agent_cmds} }}}' \
     "send-keys PageUp" "copy-mode -u"
   _delta_bound="$_delta_bound PageUp"
 fi

@@ -16,7 +16,10 @@ emulate -L zsh
 PLUGIN="${0:A:h:h}/tmux-delta.tmux"
 REAL_TMUX=$(command -v tmux || true)
 TMPROOT=$(mktemp -d "${TMPDIR:-/tmp}/keys-test.XXXXXX")
-trap 'rm -rf "$TMPROOT"; [[ -n $REAL_TMUX ]] && "$REAL_TMUX" -L "keys-test-$$" kill-server 2>/dev/null' EXIT
+# The real tmux gets a socket inside TMPROOT (never the default one), so removing
+# TMPROOT also removes the socket tmux leaves behind after kill-server.
+SOCK="$TMPROOT/tmux.sock"
+trap '[[ -n $REAL_TMUX ]] && "$REAL_TMUX" -S "$SOCK" kill-server 2>/dev/null; rm -rf "$TMPROOT"' EXIT
 
 typeset -i PASS=0 FAIL=0
 ok()  { print -- "  ok   $1"; PASS=$(( PASS + 1 )) }
@@ -32,7 +35,8 @@ mkdir -p "$TMPROOT/bin" "$TMPROOT/home"
 cat > "$TMPROOT/bin/tmux" <<'STUB'
 #!/bin/sh
 # Options live in $STATE/opts/<name>, root-table bindings in $STATE/binds/<key>
-# (one argv entry per line). Capitals are escaped (M-H -> _M-_H) so that M-h and
+# (one argv entry per line) and their `bind -N` notes in $STATE/notes/<key>; a
+# bind without -N drops the note, as in tmux. Capitals are escaped (M-H -> _M-_H) so that M-h and
 # M-H stay two files on a case-insensitive filesystem. Anything else is accepted
 # and ignored.
 cmd=$1; [ $# -gt 0 ] && shift
@@ -48,16 +52,36 @@ set-option)
 	flags=$1; name=$2
 	case $flags$name in -g@*) printf '%s' "$3" > "$STATE/opts/$name" ;; esac ;;
 show-environment) echo "PATH=$PATH" ;;
-bind) shift; key=$1; shift
-	printf '%s\n' "$@" > "$STATE/binds/$(printf %s "$key" | sed 's/[A-Z]/_&/g')" ;;
-unbind) rm -f "$STATE/binds/$(printf %s "$2" | sed 's/[A-Z]/_&/g')" ;;
+bind)
+	note=
+	while [ "${1#-}" != "$1" ]; do [ "$1" = -N ] && { note=$2; shift; }; shift; done
+	f=$(printf %s "$1" | sed 's/[A-Z]/_&/g'); shift
+	printf '%s\n' "$@" > "$STATE/binds/$f"
+	rm -f "$STATE/notes/$f"
+	[ -z "$note" ] || printf %s "$note" > "$STATE/notes/$f" ;;
+unbind)
+	f=$(printf %s "$2" | sed 's/[A-Z]/_&/g')
+	rm -f "$STATE/binds/$f" "$STATE/notes/$f" ;;
+list-keys)
+	# list-keys [-N] -T root <key> — fails for an unbound key, and under -N for
+	# one without a note, like tmux.
+	n=
+	while [ "${1#-}" != "$1" ]; do [ "$1" = -N ] && n=1; [ "$1" = -T ] && shift; shift; done
+	f=$(printf %s "$1" | sed 's/[A-Z]/_&/g')
+	[ -f "$STATE/binds/$f" ] || exit 1
+	if [ -z "$n" ]; then echo "bind-key -T root $1"
+	elif [ -f "$STATE/notes/$f" ]; then echo "C-b $1 $(cat "$STATE/notes/$f")"
+	else exit 1; fi ;;
 esac
 exit 0
 STUB
 chmod +x "$TMPROOT/bin/tmux"
 
 # fresh — a tmux with no options and no bindings, as at first load.
-fresh() { rm -rf "$STATE"; mkdir -p "$STATE/opts" "$STATE/binds" }
+fresh() { rm -rf "$STATE"; mkdir -p "$STATE/opts" "$STATE/binds" "$STATE/notes" }
+# userbind <key> <command> — a binding of the user's own, made by tmux.conf
+# before the plugin loads (no note).
+userbind() { PATH="$TMPROOT/bin:$PATH" STATE="$STATE" tmux bind -n "$1" "${@:2}" }
 setopt_() { printf '%s' "$2" > "$STATE/opts/$1" }
 # load — run the plugin once, as TPM does.
 load() {
@@ -175,7 +199,7 @@ eq "is bound by default" "if-shell" "$(bind_arg PageUp 1)"
 eq "to send the key or open copy mode" "send-keys PageUp|copy-mode -u" \
 	"$(bind_arg PageUp 4)|$(bind_arg PageUp 5)"
 setopt_ @tmux_delta_pageup off; load
-eq "off leaves it to tmux" "C-g" "$(bound)"
+eq "off binds nothing, so the pane gets the key" "C-g" "$(bound)"
 setopt_ @tmux_delta_keys on; setopt_ @tmux_delta_pageup on; load
 setopt_ @tmux_delta_pageup off; load
 ! is_bound PageUp && is_bound M-y \
@@ -184,27 +208,74 @@ setopt_ @tmux_delta_pageup off; load
 setopt_ @tmux_delta_keys off; setopt_ @tmux_delta_pageup on; load
 eq "the preset being off does not take PageUp with it" "C-g PageUp" "$(bound)"
 
+# ── bindings that are not ours ───────────────────────────────────────
+# tmux.conf runs before the plugin, so a binding of the user's own is already in
+# place on every load, and on a reload it replaces ours (dropping the note).
+print "\nthe user's own bindings"
+fresh; userbind PageUp user-pageup; load
+eq "a PageUp binding of their own is not replaced" "user-pageup" "$(bind_arg PageUp 1)"
+eq "and the plugin does not record it as its own" "" "$(<$STATE/opts/@tmux_delta_keys_bound)"
+
+fresh; setopt_ @tmux_delta_keys on; load
+setopt_ @tmux_delta_keys off; userbind M-h user-m-h; load
+eq "turning the preset off keeps a key the user took back" "user-m-h" "$(bind_arg M-h 1)"
+! is_bound M-y && ok "and still removes the rest" || bad "and still removes the rest" "$(bound)"
+
+fresh; setopt_ @tmux_delta_keys on; load
+setopt_ @tmux_delta_key_split_right C-r; userbind C-l user-c-l; load
+eq "re-pointing a key keeps the user's binding on the old one" "user-c-l" "$(bind_arg C-l 1)"
+is_bound C-r && ok "and binds the new one" || bad "and binds the new one" "$(bound)"
+
+fresh; setopt_ @tmux_delta_keys on; load
+setopt_ @tmux_delta_key_pane_left ''; userbind M-h user-m-h; load
+eq "skipping a key keeps the user's binding on it" "user-m-h" "$(bind_arg M-h 1)"
+
+fresh; setopt_ @tmux_delta_keys on; load
+setopt_ @tmux_delta_pageup off; userbind PageUp user-pageup; load
+eq "PageUp off keeps the user's binding" "user-pageup" "$(bind_arg PageUp 1)"
+
+fresh; setopt_ @tmux_delta_keys on; load
+setopt_ @tmux_delta_key_session_home ''; setopt_ @tmux_delta_picker_key M-g; load
+[[ $(bind_arg M-g 4) == display-popup* ]] && ok "a picker key moved onto a preset key stays bound" \
+	|| bad "a picker key moved onto a preset key stays bound" "M-g: $(bind_arg M-g 4)"
+
+print "\nsession_home"
+fresh; setopt_ @tmux_delta_keys on; load
+eq "starts in the real home directory, not a literal ~" \
+	"new-session -A -c '$TMPROOT/home' -s home" "$(bind_arg M-g 4)"
+
 print "\nPageUp condition (real tmux)"
 if [[ -z $REAL_TMUX ]]; then
 	print "  skip no tmux installed"
 else
 	fresh; load
 	cond=$(bind_arg PageUp 3)
-	T() { "$REAL_TMUX" -L "keys-test-$$" -f /dev/null "$@" }
+	T() { "$REAL_TMUX" -S "$SOCK" -f /dev/null "$@" }
 	T new-session -d -s t
 	T set -g @tmux_delta_apex_agent_cmds 'node bun claude codex gemini pi opencode'
-	# pane_current_command is replaced by a literal: a live pane's foreground
-	# process can't be chosen from here, the rest of the format is the real thing.
-	passes() { [[ $(T display-message -p "${cond//\#\{pane_current_command\}/$1}") == 1 ]] }
+	# pane_current_command and alternate_on are replaced by literals: a live
+	# pane's foreground process and screen can't be chosen from here, the rest of
+	# the format is the real thing. passes <command> [<alternate_on>].
+	passes() {
+		local c=${cond//\#\{pane_current_command\}/$1}
+		[[ $(T display-message -p "${c//\#\{alternate_on\}/${2:-0}}") == 1 ]]
+	}
 	for c in vim nvim vi view vimdiff nvimdiff gvim node bun claude codex gemini pi opencode; do
 		passes $c && ok "$c gets PageUp" || bad "$c gets PageUp" "condition is false"
 	done
-	for c in zsh bash fish less python vimium pip; do
-		passes $c && bad "$c opens copy mode" "condition is true" || ok "$c opens copy mode"
+	for c in zsh bash fish python vimium pip; do
+		passes $c && bad "$c on the main screen opens copy mode" "condition is true" \
+			|| ok "$c on the main screen opens copy mode"
+	done
+	for c in less man top htop k9s lazygit ssh python; do
+		passes $c 1 && ok "$c on the alternate screen gets PageUp" \
+			|| bad "$c on the alternate screen gets PageUp" "condition is false"
 	done
 	T set -g @tmux_delta_apex_agent_cmds 'myagent'
 	passes myagent && ok "the agent list is read live" || bad "the agent list is read live" "myagent not matched"
 	passes node && bad "and node is no longer one" "still matched" || ok "and node is no longer one"
+	passes myagent 1 && passes node 1 && ok "the alternate screen needs no list" \
+		|| bad "the alternate screen needs no list" "condition is false"
 fi
 
 print ""
