@@ -383,7 +383,9 @@ The dev layout opens `nvim` on the left pane by default. Override the command vi
 export DEV_EDITOR="hunk diff --watch"
 ```
 
-## Key bindings (picker)
+## Key bindings
+
+### Picker
 
 | Key | Action |
 |-----|--------|
@@ -398,6 +400,58 @@ export DEV_EDITOR="hunk diff --watch"
 | `ctrl-a` | Autonomous agent (Issues tab) / review all (Ready tab) |
 | `ctrl-o` | Open in browser |
 | `ctrl-x` | Delete session / worktree |
+
+### Preset (opt-in)
+
+tmux-delta is built for many sessions, one per worktree or agent, and that is
+only comfortable with session and pane keys on hand. The preset binds them, but
+it takes `C-h`, `C-k` and `C-l` away from shell line editing, so it is off until
+you ask for it. Set this before loading TPM:
+
+```tmux
+set -g @tmux_delta_keys 'on'
+```
+
+Each binding is `bind -n`, and while the active pane runs `ssh` it sends its key
+to the remote instead (the same test the picker key uses), so a remote tmux can
+use the same keys. Reloading never stacks bindings, and setting the option back
+to anything but `on` and reloading removes what the preset bound.
+
+| Option (`@tmux_delta_key_…`) | Default | Action |
+|-----|-----|-----|
+| `session_prev` / `session_next` | `M-y` / `M-o` | Previous / next session |
+| `session_home` | `M-g` | Create or attach a `home` session in `~` |
+| `session_kill` | `M-d` | Kill the session |
+| `window_new` | `C-y` | New window in the pane's directory |
+| `window_prev` / `window_next` | `M-u` / `M-i` | Previous / next window, no wrap |
+| `split_left` / `split_down` / `split_up` / `split_right` | `C-h` / `C-j` / `C-k` / `C-l` | Split in that direction, in the pane's directory |
+| `pane_left` / `pane_down` / `pane_up` / `pane_right` | `M-h M-Left` / `M-j M-Down` / `M-k M-Up` / `M-l M-Right` | Select pane; left and right do not wrap |
+| `swap_left` / `swap_down` / `swap_up` / `swap_right` | `M-H` / `M-J` / `M-K` / `M-L` | Swap with the neighbour pane |
+| `move_left` / `move_down` / `move_up` / `move_right` | `M-C-h` / `M-C-j` / `M-C-k` / `M-C-l` | Move the neighbour pane here and flip the split |
+| `even_width` | `M-m` | Even out pane widths |
+
+Override a key with its option, give it several keys separated by spaces, or
+skip it with an empty value:
+
+```tmux
+set -g @tmux_delta_keys 'on'
+set -g @tmux_delta_key_split_right 'C-r'       # instead of C-l
+set -g @tmux_delta_key_split_left  ''          # leave C-h to the shell
+set -g @tmux_delta_key_pane_left   'M-h M-b'   # several keys
+```
+
+### PageUp
+
+On by default, independent of the preset: `PageUp` is sent to the pane when it
+runs vim/nvim or one of `@tmux_delta_apex_agent_cmds` (pi and Claude Code scroll
+their own history with it), and enters copy mode (`copy-mode -u`) everywhere
+else. The agent list is read when the key is pressed, so editing it needs no
+reload. Without this binding tmux sends `PageUp` to every pane, since its own
+copy-mode binding is only on `prefix PageUp`. To leave `PageUp` to tmux:
+
+```tmux
+set -g @tmux_delta_pageup 'off'
+```
 
 ## Apex mode
 
@@ -1050,6 +1104,7 @@ tests/apex-recover.test.sh
 tests/apex-lock.test.sh
 tests/agent-icons.test.sh
 tests/status-format.test.sh
+tests/keys.test.sh
 ```
 
 None of them needs a tmux server or a live agent — seven stub `tmux`, and
@@ -1095,6 +1150,14 @@ else must read as not-running rather than as a healthy watcher.
 agent pane in its own state, outline variants for the selected pill, presence
 that survives an idle turn but not an exited agent, the `+N` overflow and its
 urgency colour, and that `--ack` reaches the current window's panes only.
+
+`keys.test.sh` covers the key bindings `tmux-delta.tmux` installs. A stub `tmux`
+keeps the root table as files, so each case is "what is bound after this load":
+the preset off binds only the picker and `PageUp`; on, every key in the table; an
+overridden or empty per-key option is respected; every preset binding passes its
+key through under `ssh`; and reloading, re-pointing a key or turning the preset
+off leaves nothing behind. `PageUp`'s condition is evaluated by a real `tmux`
+when one is installed.
 
 `status-format.test.sh` is a static check on `tmux-delta.tmux`: every `${VAR}`
 used in a format string is actually assigned (an unset one expands to nothing in

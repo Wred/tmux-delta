@@ -1,0 +1,212 @@
+#!/usr/bin/env zsh
+# The key bindings tmux-delta.tmux installs: the opt-in preset
+# (@tmux_delta_keys), its per-key overrides, the ssh passthrough, reload
+# hygiene, and PageUp.
+#
+# The plugin only talks to tmux, so a stub on PATH is enough: it keeps options
+# and root-table bindings as files, which makes "what is bound after this load"
+# a directory listing. The one thing a stub cannot answer — whether PageUp's
+# condition picks the right panes — is evaluated by a real tmux when one is
+# installed.
+#
+# Run: tests/keys.test.sh
+set -u
+emulate -L zsh
+
+PLUGIN="${0:A:h:h}/tmux-delta.tmux"
+REAL_TMUX=$(command -v tmux || true)
+TMPROOT=$(mktemp -d "${TMPDIR:-/tmp}/keys-test.XXXXXX")
+trap 'rm -rf "$TMPROOT"; [[ -n $REAL_TMUX ]] && "$REAL_TMUX" -L "keys-test-$$" kill-server 2>/dev/null' EXIT
+
+typeset -i PASS=0 FAIL=0
+ok()  { print -- "  ok   $1"; PASS=$(( PASS + 1 )) }
+bad() { print -u2 -- "  FAIL $1"; print -u2 -- "       $2"; FAIL=$(( FAIL + 1 )) }
+eq() {
+	if [[ $2 == $3 ]]; then ok "$1"
+	else bad "$1" "expected: ${(qqq)2}
+       actual  : ${(qqq)3}"; fi
+}
+
+STATE="$TMPROOT/state"
+mkdir -p "$TMPROOT/bin" "$TMPROOT/home"
+cat > "$TMPROOT/bin/tmux" <<'STUB'
+#!/bin/sh
+# Options live in $STATE/opts/<name>, root-table bindings in $STATE/binds/<key>
+# (one argv entry per line). Capitals are escaped (M-H -> _M-_H) so that M-h and
+# M-H stay two files on a case-insensitive filesystem. Anything else is accepted
+# and ignored.
+cmd=$1; [ $# -gt 0 ] && shift
+case $cmd in
+show-option)
+	flags=$1; name=$2
+	[ -f "$STATE/opts/$name" ] || exit 0
+	case $flags in
+	*v*) cat "$STATE/opts/$name" ;;
+	*)   printf '%s "%s"\n' "$name" "$(cat "$STATE/opts/$name")" ;;
+	esac ;;
+set-option)
+	flags=$1; name=$2
+	case $flags$name in -g@*) printf '%s' "$3" > "$STATE/opts/$name" ;; esac ;;
+show-environment) echo "PATH=$PATH" ;;
+bind) shift; key=$1; shift
+	printf '%s\n' "$@" > "$STATE/binds/$(printf %s "$key" | sed 's/[A-Z]/_&/g')" ;;
+unbind) rm -f "$STATE/binds/$(printf %s "$2" | sed 's/[A-Z]/_&/g')" ;;
+esac
+exit 0
+STUB
+chmod +x "$TMPROOT/bin/tmux"
+
+# fresh — a tmux with no options and no bindings, as at first load.
+fresh() { rm -rf "$STATE"; mkdir -p "$STATE/opts" "$STATE/binds" }
+setopt_() { printf '%s' "$2" > "$STATE/opts/$1" }
+# load — run the plugin once, as TPM does.
+load() {
+	PATH="$TMPROOT/bin:$PATH" STATE="$STATE" HOME="$TMPROOT/home" \
+		XDG_CACHE_HOME="$TMPROOT/cache" bash "$PLUGIN" >/dev/null 2>&1
+}
+# bound — the sorted keys currently bound in the root table, space separated.
+bound() { local -a f=( $STATE/binds/*(N:t) ); sorted ${(f)"$(print -rl -- $f | sed 's/_\(.\)/\1/g')"} }
+sorted() { print -r -- ${(j: :)${(o)@}} }
+bf() { print -r -- "$STATE/binds/$(print -r -- $1 | sed 's/[A-Z]/_&/g')" }   # a key's file
+is_bound() { [[ -f $(bf $1) ]] }
+bind_arg() { sed -n "$2p" "$(bf $1)" }   # <key> <1-based argv index>
+
+typeset -a PRESET=(
+	M-y M-o M-g M-d
+	C-y M-u M-i
+	C-h C-j C-k C-l
+	M-h M-j M-k M-l M-Left M-Down M-Up M-Right
+	M-H M-J M-K M-L
+	M-C-h M-C-j M-C-k M-C-l
+	M-m
+)
+
+# ── preset off (default) ─────────────────────────────────────────────
+print "preset off"
+fresh; load
+eq "binds only the picker and PageUp" "C-g PageUp" "$(bound)"
+load
+eq "a second load changes nothing" "C-g PageUp" "$(bound)"
+fresh; setopt_ @tmux_delta_keys off; load
+eq "an explicit off is the same" "C-g PageUp" "$(bound)"
+fresh; setopt_ @tmux_delta_keys yes; load
+eq "only the exact value on turns it on" "C-g PageUp" "$(bound)"
+
+# ── preset on ────────────────────────────────────────────────────────
+print "\npreset on"
+fresh; setopt_ @tmux_delta_keys on; load
+typeset -a missing=()
+for k in $PRESET; do is_bound $k || missing+=( $k ); done
+[[ ${#missing} -eq 0 ]] && ok "every key in the table is bound (${#PRESET})" \
+	|| bad "every key in the table is bound" "missing: ${missing}"
+eq "nothing beyond the table, the picker and PageUp" \
+	"$(sorted $PRESET C-g PageUp)" "$(bound)"
+load
+eq "reloading does not add or drop bindings" \
+	"$(sorted $PRESET C-g PageUp)" "$(bound)"
+typeset -a listed=( ${=$(<$STATE/opts/@tmux_delta_keys_bound)} ) uniq
+uniq=( ${(u)listed} )
+eq "the recorded list has each key once" "$(( ${#PRESET} + 1 )) $(( ${#PRESET} + 1 ))" "${#listed} ${#uniq}"
+
+eq "split right is in the pane's directory" \
+	"split-window -h -c '#{pane_current_path}'" "$(bind_arg C-l 4)"
+eq "split left goes before" \
+	"split-window -h -b -c '#{pane_current_path}'" "$(bind_arg C-h 4)"
+eq "window left does not wrap" \
+	"if -F '#{window_start_flag}' '' 'previous-window'" "$(bind_arg M-u 4)"
+eq "window right does not wrap" \
+	"if -F '#{window_end_flag}' '' 'next-window'" "$(bind_arg M-i 4)"
+eq "pane left does not wrap" \
+	"if -F '#{pane_at_left}' '' 'select-pane -L'" "$(bind_arg M-h 4)"
+eq "Alt+arrow does the same as Alt+h" "$(bind_arg M-h 4)" "$(bind_arg M-Left 4)"
+eq "swap is directional" "swap-pane -s '{left-of}'" "$(bind_arg M-H 4)"
+eq "move flips the split" "move-pane -v -s '{left-of}'" "$(bind_arg M-C-h 4)"
+
+# ── ssh passthrough ──────────────────────────────────────────────────
+print "\nssh passthrough"
+picker_test=$(bind_arg C-g 2)
+typeset -a bad_form=()
+for k in $PRESET; do
+	[[ $(bind_arg $k 1) == if-shell \
+		&& $(bind_arg $k 2) == $picker_test \
+		&& $(bind_arg $k 3) == "send-keys $k" ]] || bad_form+=( $k )
+done
+[[ ${#bad_form} -eq 0 ]] \
+	&& ok "every preset key is if-shell <is_ssh> 'send-keys <key>' <action>" \
+	|| bad "every preset key passes its own key through under ssh" "wrong: ${bad_form}"
+[[ $picker_test == *"grep -iqE '^ssh\$'"* ]] && ok "the test is the picker's own is_ssh" \
+	|| bad "the test is the picker's own is_ssh" "got: $picker_test"
+
+# ── per-key overrides ────────────────────────────────────────────────
+print "\nper-key options"
+fresh; setopt_ @tmux_delta_keys on
+setopt_ @tmux_delta_key_split_right C-r
+setopt_ @tmux_delta_key_split_left ''
+setopt_ @tmux_delta_key_pane_left 'M-a M-b'
+load
+eq "an overridden key is bound" "split-window -h -c '#{pane_current_path}'" "$(bind_arg C-r 4)"
+! is_bound C-l && ok "the default it replaced is not" || bad "the default it replaced is not" "C-l is bound"
+! is_bound C-h && ok "an empty value skips the binding" || bad "an empty value skips the binding" "C-h is bound"
+is_bound C-j && is_bound C-k && ok "the neighbouring keys are untouched" \
+	|| bad "the neighbouring keys are untouched" "$(bound)"
+eq "an option may list several keys" "M-a M-b" \
+	"$(is_bound M-a && print -n 'M-a '; is_bound M-b && print -n M-b)"
+! is_bound M-h && ! is_bound M-Left && ok "and replaces the defaults of that option" \
+	|| bad "and replaces the defaults of that option" "$(bound)"
+eq "the ssh passthrough follows an overridden key" "send-keys C-r" "$(bind_arg C-r 3)"
+
+print "\nreload hygiene"
+setopt_ @tmux_delta_key_split_right C-l
+load
+! is_bound C-r && is_bound C-l && ok "re-pointing a key unbinds the old one" \
+	|| bad "re-pointing a key unbinds the old one" "$(bound)"
+setopt_ @tmux_delta_keys off
+load
+eq "turning the preset off removes every preset binding" "C-g PageUp" "$(bound)"
+setopt_ @tmux_delta_keys on
+load
+eq "and turning it on again brings them back" \
+	"$(sorted ${PRESET:#(C-h|M-h|M-Left)} C-g M-a M-b PageUp)" "$(bound)"
+
+# ── PageUp ───────────────────────────────────────────────────────────
+print "\nPageUp"
+fresh; load
+eq "is bound by default" "if-shell" "$(bind_arg PageUp 1)"
+eq "to send the key or open copy mode" "send-keys PageUp|copy-mode -u" \
+	"$(bind_arg PageUp 4)|$(bind_arg PageUp 5)"
+setopt_ @tmux_delta_pageup off; load
+eq "off leaves it to tmux" "C-g" "$(bound)"
+setopt_ @tmux_delta_keys on; setopt_ @tmux_delta_pageup on; load
+setopt_ @tmux_delta_pageup off; load
+! is_bound PageUp && is_bound M-y \
+	&& ok "off after on removes it and keeps the preset" \
+	|| bad "off after on removes it and keeps the preset" "$(bound)"
+setopt_ @tmux_delta_keys off; setopt_ @tmux_delta_pageup on; load
+eq "the preset being off does not take PageUp with it" "C-g PageUp" "$(bound)"
+
+print "\nPageUp condition (real tmux)"
+if [[ -z $REAL_TMUX ]]; then
+	print "  skip no tmux installed"
+else
+	fresh; load
+	cond=$(bind_arg PageUp 3)
+	T() { "$REAL_TMUX" -L "keys-test-$$" -f /dev/null "$@" }
+	T new-session -d -s t
+	T set -g @tmux_delta_apex_agent_cmds 'node bun claude codex gemini pi opencode'
+	# pane_current_command is replaced by a literal: a live pane's foreground
+	# process can't be chosen from here, the rest of the format is the real thing.
+	passes() { [[ $(T display-message -p "${cond//\#\{pane_current_command\}/$1}") == 1 ]] }
+	for c in vim nvim vi view vimdiff nvimdiff gvim node bun claude codex gemini pi opencode; do
+		passes $c && ok "$c gets PageUp" || bad "$c gets PageUp" "condition is false"
+	done
+	for c in zsh bash fish less python vimium pip; do
+		passes $c && bad "$c opens copy mode" "condition is true" || ok "$c opens copy mode"
+	done
+	T set -g @tmux_delta_apex_agent_cmds 'myagent'
+	passes myagent && ok "the agent list is read live" || bad "the agent list is read live" "myagent not matched"
+	passes node && bad "and node is no longer one" "still matched" || ok "and node is no longer one"
+fi
+
+print ""
+print "$PASS passed, $FAIL failed"
+[[ $FAIL -eq 0 ]]
