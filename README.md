@@ -18,12 +18,12 @@ A tmux plugin providing a unified session/worktree/issue/PR picker and a dynamic
 - tmux ≥ 3.6
 - fzf
 - git
+- jq (PR/issue formatting, most scripts, and all of apex mode)
 - zsh (picker and gwt scripts use zsh-specific syntax)
 
 **Soft (features degrade gracefully when absent):**
 - [catppuccin/tmux](https://github.com/catppuccin/tmux) v2 — when present, tmux-delta auto-detects it (any load order, any flavor) and matches its active palette exactly; when absent, tmux-delta uses its own built-in palette (Catppuccin Mocha-equivalent by default, fully configurable — see Configuration below)
 - `gh` — GitHub CLI (issues, PRs, browser open)
-- `jq` — PR/issue formatting
 - `kubectl` — Kubernetes context pill
 - `direnv` — per-directory KUBECONFIG support (kube pill falls back to global config)
 - `nvim` — dev layout left pane
@@ -264,6 +264,24 @@ Installed by the same installer, for every agent: it links `skills/delta-apex`
 into `~/.claude/skills` (Claude Code) and `~/.agents/skills` (pi, codex and
 opencode). Start apex mode with `/delta-apex` in Claude Code, `/skill:delta-apex`
 in pi, or by asking any of them to "turn on apex mode".
+
+### 5. Check your setup
+
+```sh
+tmux-delta-doctor.sh
+```
+
+Reports, one line per check (`ok`, `warn`, `MISSING`, `note`), the required
+tools (tmux ≥ 3.6, zsh, fzf, git, jq), `gh` and whether it is logged in, the
+optional ones (kubectl, direnv, your editor), which of claude / pi / codex /
+opencode are installed and whether the one the dev layout will launch is
+(pi also needs Node ≥ 22), and the tmux settings tmux-delta relies on:
+`detach-on-destroy off`, true colour, `extended-keys`, `mouse` and
+`status-interval` ≤ 5. Each warning says what breaks and how to fix it. Inside
+tmux it reads the effective values from the running server and client; outside
+it skips them. It exits 1 only when a required tool is missing or too old, and
+it never installs anything or changes your config or tmux options. The apex
+hook wiring has its own report: `tmux-apex.sh doctor`.
 
 ## Configuration
 
