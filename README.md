@@ -64,7 +64,7 @@ covers it in full.
    then press `prefix` + `I` (capital i) to make TPM fetch tmux-delta. Open a new
    shell so step 4 takes effect. What to expect:
    - two status bars: session pills on top, repo, branch and windows below;
-   - `C-g` opens the picker (see [Key bindings](#key-bindings-picker));
+   - `C-g` opens the picker (see [Key bindings](#picker));
    - `status-interval` is 5 seconds unless you set it yourself (see
      [Configuration](#configuration));
    - on every load tmux-delta wires whichever coding agents it finds in the
@@ -449,7 +449,9 @@ The dev layout opens `nvim` on the left pane by default. Override the command vi
 export DEV_EDITOR="hunk diff --watch"
 ```
 
-## Key bindings (picker)
+## Key bindings
+
+### Picker
 
 | Key | Action |
 |-----|--------|
@@ -464,6 +466,65 @@ export DEV_EDITOR="hunk diff --watch"
 | `ctrl-a` | Autonomous agent (Issues tab) / review all (Ready tab) |
 | `ctrl-o` | Open in browser |
 | `ctrl-x` | Delete session / worktree |
+
+### Preset (opt-in)
+
+tmux-delta is built for many sessions, one per worktree or agent, and that is
+only comfortable with session and pane keys on hand. The preset binds them, but
+it takes `C-h`, `C-k` and `C-l` away from shell line editing, so it is off until
+you ask for it. Set this before loading TPM:
+
+```tmux
+set -g @tmux_delta_keys 'on'
+```
+
+Each binding is `bind -n`, and while the active pane runs `ssh` it sends its key
+to the remote instead (the same test the picker key uses), so a remote tmux can
+use the same keys. Reloading never stacks bindings, and setting the option back
+to anything but `on` and reloading removes what the preset bound (only keys that
+are still its own: a binding of yours on the same key is left in place). Where
+the preset binds a key you already bound, the preset wins.
+
+| Option (`@tmux_delta_key_…`) | Default | Action |
+|-----|-----|-----|
+| `session_prev` / `session_next` | `M-y` / `M-o` | Previous / next session |
+| `session_home` | `M-g` | Create or attach a `home` session in `~` |
+| `session_kill` | `M-d` | Kill the session |
+| `window_new` | `C-y` | New window in the pane's directory |
+| `window_prev` / `window_next` | `M-u` / `M-i` | Previous / next window, no wrap |
+| `split_left` / `split_down` / `split_up` / `split_right` | `C-h` / `C-j` / `C-k` / `C-l` | Split in that direction, in the pane's directory |
+| `pane_left` / `pane_down` / `pane_up` / `pane_right` | `M-h M-Left` / `M-j M-Down` / `M-k M-Up` / `M-l M-Right` | Select pane; left and right do not wrap |
+| `swap_left` / `swap_down` / `swap_up` / `swap_right` | `M-H` / `M-J` / `M-K` / `M-L` | Swap with the neighbour pane |
+| `move_left` / `move_down` / `move_up` / `move_right` | `M-C-h` / `M-C-j` / `M-C-k` / `M-C-l` | Move the neighbour pane here and flip the split |
+| `even_width` | `M-m` | Even out pane widths |
+
+Override a key with its option, give it several keys separated by spaces, or
+skip it with an empty value:
+
+```tmux
+set -g @tmux_delta_keys 'on'
+set -g @tmux_delta_key_split_right 'C-r'       # instead of C-l
+set -g @tmux_delta_key_split_left  ''          # leave C-h to the shell
+set -g @tmux_delta_key_pane_left   'M-h M-b'   # several keys
+```
+
+### PageUp
+
+**Changed default.** Unless you turn it off, tmux-delta binds `PageUp` (independent
+of the preset). Before, `PageUp` went to whatever ran in the pane. Now, in a pane
+sitting at a prompt (the main screen) it enters copy mode (`copy-mode -u`).
+Anything else still receives the key: full-screen apps (less, man, top, k9s, a
+remote tmux over `ssh` — any pane on the alternate screen), vim/nvim, and the
+commands in `@tmux_delta_apex_agent_cmds`, which covers agents like Claude Code
+that draw inline. The list is read when the key is pressed, so editing it needs
+no reload. (tmux itself only binds copy mode to `prefix PageUp`.)
+
+A `bind -n PageUp` of your own in `tmux.conf` is left alone; the plugin binds
+`PageUp` only when nothing else has. To send `PageUp` to the pane again, as before:
+
+```tmux
+set -g @tmux_delta_pageup 'off'
+```
 
 ## Apex mode
 
@@ -1116,12 +1177,14 @@ tests/apex-recover.test.sh
 tests/apex-lock.test.sh
 tests/agent-icons.test.sh
 tests/status-format.test.sh
+tests/keys.test.sh
 tests/clean-install.test.sh
 ```
 
 None of them needs a live agent. All but `clean-install.test.sh` also work
-without a tmux server — seven stub `tmux`, and `apex-lock.test.sh` never calls
-it.
+without a tmux server — they stub `tmux`, and `apex-lock.test.sh` never calls
+it. `keys.test.sh` also starts a private tmux server, on a socket of its own, to
+evaluate one format string when `tmux` is installed.
 
 Covers apex ping delivery: which output channel `apex-manager-notify.sh` picks
 per event, that an invocation which cannot deliver also does not *consume*
@@ -1163,6 +1226,14 @@ else must read as not-running rather than as a healthy watcher.
 agent pane in its own state, outline variants for the selected pill, presence
 that survives an idle turn but not an exited agent, the `+N` overflow and its
 urgency colour, and that `--ack` reaches the current window's panes only.
+
+`keys.test.sh` covers the key bindings `tmux-delta.tmux` installs. A stub `tmux`
+keeps the root table as files, so each case is "what is bound after this load":
+the preset off binds only the picker and `PageUp`; on, every key in the table; an
+overridden or empty per-key option is respected; every preset binding passes its
+key through under `ssh`; and reloading, re-pointing a key or turning the preset
+off leaves nothing behind, without touching a binding of the user's own. `PageUp`'s
+condition is evaluated by a real `tmux` when one is installed.
 
 `status-format.test.sh` is a static check on `tmux-delta.tmux`: every `${VAR}`
 used in a format string is actually assigned (an unset one expands to nothing in

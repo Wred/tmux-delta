@@ -7,6 +7,9 @@
 #
 # User options (set in tmux.conf before loading TPM):
 #   @tmux_delta_picker_key       — keybind for the picker popup (default: C-g)
+#   @tmux_delta_keys             — `on` binds the session/window/pane key preset (default: off)
+#   @tmux_delta_key_<name>       — override (or, when empty, skip) one preset key
+#   @tmux_delta_pageup           — `off` leaves PageUp to tmux (default: on)
 #   @tmux_delta_modules_right    — right-side status modules (default: date+host)
 #   @tmux_delta_color_*          — palette used when catppuccin is absent
 #   @tmux_delta_separator_left   — left segment separator when catppuccin is absent
@@ -62,6 +65,89 @@ picker_key=$(tmux show-option -gqv @tmux_delta_picker_key 2>/dev/null)
 tmux bind -n "$picker_key" \
   if-shell "$is_ssh" "send-keys $picker_key" \
   "display-popup -EE -d '#{pane_current_path}' '${SCRIPTS}/tmux-picker.sh'"
+
+# ─── Key preset and PageUp ───────────────────────────────────────────────────
+# Everything bound here is recorded in @tmux_delta_keys_bound and carries the key
+# note "tmux-delta", so a reload first unbinds what the previous load bound: no
+# stacking, nothing left behind when the preset is turned off or a key is
+# re-pointed. Only keys that still carry the note are unbound: tmux.conf runs
+# before this and a binding of the user's own (or the picker's) replaces ours
+# and drops the note. None of these keys has a root-table default in tmux (PageUp
+# is only bound in the prefix table), so unbinding is also restoring the default.
+read -ra _delta_prev <<<"$(tmux show-option -gqv @tmux_delta_keys_bound 2>/dev/null)"
+for _delta_k in "${_delta_prev[@]}"; do
+  [[ "$(tmux list-keys -N -T root "$_delta_k" 2>/dev/null)" == *" tmux-delta" ]] \
+    && tmux unbind -n "$_delta_k"
+done
+_delta_bound=
+
+# _delta_keybind <name> <default keys> <command>
+# @tmux_delta_key_<name> holds space-separated tmux key names; an explicitly
+# empty value skips the binding. `show-option -gqv` can't tell empty from unset,
+# so `-gq` (prints `@name ""` when set, nothing when unset) decides which.
+_delta_keybind() {
+  local raw="$2" keys k
+  if [[ -n "$(tmux show-option -gq "@tmux_delta_key_$1" 2>/dev/null)" ]]; then
+    raw=$(tmux show-option -gqv "@tmux_delta_key_$1" 2>/dev/null)
+  fi
+  read -ra keys <<<"$raw"
+  for k in "${keys[@]}"; do
+    tmux bind -N tmux-delta -n "$k" if-shell "$is_ssh" "send-keys $k" "$3"
+    _delta_bound="$_delta_bound $k"
+  done
+}
+
+if [[ "$(tmux show-option -gqv @tmux_delta_keys 2>/dev/null)" == on ]]; then
+  cwd="-c '#{pane_current_path}'"
+  _delta_keybind session_prev M-y "switch-client -p"
+  _delta_keybind session_next M-o "switch-client -n"
+  _delta_keybind session_home M-g "new-session -A -c '$HOME' -s home"
+  _delta_keybind session_kill M-d "kill-session"
+
+  _delta_keybind window_new  C-y "new-window $cwd"
+  _delta_keybind window_prev M-u "if -F '#{window_start_flag}' '' 'previous-window'"
+  _delta_keybind window_next M-i "if -F '#{window_end_flag}' '' 'next-window'"
+
+  _delta_keybind split_left  C-h "split-window -h -b $cwd"
+  _delta_keybind split_down  C-j "split-window -v $cwd"
+  _delta_keybind split_up    C-k "split-window -v -b $cwd"
+  _delta_keybind split_right C-l "split-window -h $cwd"
+
+  _delta_keybind pane_left  'M-h M-Left'  "if -F '#{pane_at_left}' '' 'select-pane -L'"
+  _delta_keybind pane_down  'M-j M-Down'  "select-pane -D"
+  _delta_keybind pane_up    'M-k M-Up'    "select-pane -U"
+  _delta_keybind pane_right 'M-l M-Right' "if -F '#{pane_at_right}' '' 'select-pane -R'"
+
+  _delta_keybind swap_left  M-H "swap-pane -s '{left-of}'"
+  _delta_keybind swap_down  M-J "swap-pane -s '{down-of}'"
+  _delta_keybind swap_up    M-K "swap-pane -s '{up-of}'"
+  _delta_keybind swap_right M-L "swap-pane -s '{right-of}'"
+
+  # Move the neighbour pane next to this one on the other axis (flips the split).
+  _delta_keybind move_left  M-C-h "move-pane -v -s '{left-of}'"
+  _delta_keybind move_down  M-C-j "move-pane -h -s '{down-of}'"
+  _delta_keybind move_up    M-C-k "move-pane -h -s '{up-of}'"
+  _delta_keybind move_right M-C-l "move-pane -v -s '{right-of}'"
+
+  _delta_keybind even_width M-m "select-layout even-horizontal"
+  unset cwd
+fi
+
+# PageUp: full-screen apps (anything on the alternate screen: less, man, top,
+# k9s, a remote tmux over ssh), vim/nvim and agent TUIs scroll their own history,
+# so they get the key; a pane on the main screen enters copy mode. Agents are
+# matched against the live value of @tmux_delta_apex_agent_cmds, so editing it
+# needs no reload; that list covers agents that draw inline. A PageUp binding
+# the user already made is left alone.
+if [[ "$(tmux show-option -gqv @tmux_delta_pageup 2>/dev/null)" != off ]] \
+    && ! tmux list-keys -T root PageUp >/dev/null 2>&1; then
+  tmux bind -N tmux-delta -n PageUp if-shell -F \
+    '#{||:#{alternate_on},#{||:#{m/r:^g?(view|n?vim?x?)(diff)?$,#{pane_current_command}},#{m:* #{pane_current_command} *, #{@tmux_delta_apex_agent_cmds} }}}' \
+    "send-keys PageUp" "copy-mode -u"
+  _delta_bound="$_delta_bound PageUp"
+fi
+tmux set-option -g @tmux_delta_keys_bound "${_delta_bound# }"
+unset _delta_prev _delta_k _delta_bound
 
 # ─── Internal color palette (fallback when catppuccin/tmux is absent) ────────
 # Each option below is user-overridable and defaults to Catppuccin Mocha, so
