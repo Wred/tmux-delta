@@ -54,11 +54,20 @@ print "dry run"
 out=$(run --dry-run)
 [[ -f $PI_EXT && ! -L $PI_EXT ]] && ok "a dry run changes nothing" \
 	|| bad "a dry run changes nothing" "$(ls -la "${PI_EXT:h}")"
+[[ ! -e $HOME/.claude/skills/delta-review && ! -e $HOME/.agents/skills/delta-review ]] \
+	&& ok "…not even a skill link" || bad "…not even a skill link" "$(ls -laR "$HOME")"
+for d in .claude .agents; do
+	[[ $out == *"ln -s $REPO/skills/delta-review $HOME/$d/skills/delta-review"* ]] \
+		&& ok "a dry run shows the review skill link in ~/$d/skills" \
+		|| bad "a dry run shows the review skill link in ~/$d/skills" "$out"
+done
 
 print "first run"
 out=$(run)
 eq "the skill is linked for claude" "$REPO/skills/delta-apex" "$(readlink "$HOME/.claude/skills/delta-apex")"
 eq "and for pi, codex and opencode" "$REPO/skills/delta-apex" "$(readlink "$HOME/.agents/skills/delta-apex")"
+eq "the review skill is linked for claude" "$REPO/skills/delta-review" "$(readlink "$HOME/.claude/skills/delta-review")"
+eq "and for pi, codex and opencode" "$REPO/skills/delta-review" "$(readlink "$HOME/.agents/skills/delta-review")"
 eq "an old tmux-delta copy is replaced by the link" "$REPO/extensions/pi/tmux-status.ts" "$(readlink "$PI_EXT")"
 [[ -f $PI_EXT.bak && $(<"$PI_EXT.bak") == *agent-tmux-status.sh* ]] \
 	&& ok "and kept as a backup" || bad "and kept as a backup" "$(ls -la "${PI_EXT:h}")"

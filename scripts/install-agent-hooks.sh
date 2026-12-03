@@ -20,7 +20,6 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPTS="$REPO_ROOT/scripts"
 STATUS_SH="$SCRIPTS/agent-tmux-status.sh"
 NOTIFY_SH="$SCRIPTS/apex-manager-notify.sh"
-SKILL_SRC="$REPO_ROOT/skills/delta-apex"
 PI_EXT_SRC="$REPO_ROOT/extensions/pi/tmux-status.ts"
 OPENCODE_EXT_SRC="$REPO_ROOT/extensions/opencode/tmux-status.js"
 
@@ -186,17 +185,23 @@ link_if_safe() {
 	apply "$label: linked"
 }
 
-# ─── apex skill ──────────────────────────────────────────────────────────
+# ─── apex skills ──────────────────────────────────────────────────────────
 #
-# One skill, two discovery roots. Claude Code reads ~/.claude/skills; pi, codex
-# and opencode all read the cross-agent ~/.agents/skills (opencode reads both,
-# and resolves the duplicate by name). Linked whether or not a given agent is
-# installed yet: the link is inert until something reads it, and installing an
-# agent later should not need this script re-run to get apex mode.
+# Every skill under skills/ (delta-apex for the manager, delta-review for the
+# reviewers it spawns), two discovery roots. Claude Code reads ~/.claude/skills;
+# pi, codex and opencode all read the cross-agent ~/.agents/skills (opencode
+# reads both, and resolves the duplicate by name). Linked whether or not a given
+# agent is installed yet: the link is inert until something reads it, and
+# installing an agent later should not need this script re-run to get apex mode.
 
 install_skill() {
-	link_if_safe "$SKILL_SRC" "$HOME/.claude/skills/delta-apex" "skill (claude)"
-	link_if_safe "$SKILL_SRC" "$HOME/.agents/skills/delta-apex" "skill (pi, codex, opencode)"
+	local src name
+	for src in "$REPO_ROOT"/skills/*/; do
+		src="${src%/}"
+		name="${src##*/}"
+		link_if_safe "$src" "$HOME/.claude/skills/$name" "skill $name (claude)"
+		link_if_safe "$src" "$HOME/.agents/skills/$name" "skill $name (pi, codex, opencode)"
+	done
 }
 
 # ─── pi extension ──────────────────────────────────────────────────────
@@ -284,7 +289,7 @@ install_codex_hooks() {
 echo "tmux-delta agent hooks — repo: $REPO_ROOT"
 $DRY_RUN && echo "(dry run — no changes will be made)"
 echo
-echo "apex skill:"
+echo "apex skills:"
 install_skill
 echo
 echo "Claude Code:"

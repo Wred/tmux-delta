@@ -995,7 +995,7 @@ _open_pr_review() {
 		_set_session_label "$selected_name" "$selected" "$pr_number"
 		_add_agent_pane "$selected_name" "$selected" "$role" "pr:${pr_number}" "$manager" \
 			"$model" "$perm" review "$agent" \
-			"$(delta_task_prompt "" "$pr_number" review)" "" "$pr_number"
+			"$(delta_task_prompt "" "$pr_number" review "$agent")" "" "$pr_number"
 		return
 	fi
 

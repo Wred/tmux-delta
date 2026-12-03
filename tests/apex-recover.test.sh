@@ -252,12 +252,19 @@ transcript "$WORKER_ID" "$WT" "$(delta_task_prompt 42 '' autonomous)" >/dev/null
 sleep 0.05
 # The reviewer's is NEWER, so any newest-wins matcher returns it for both.
 # Claude Code never stores a slash command verbatim — it records the expanded
-# form. A reviewer transcript that begins with the literal "/my-pr-review 43"
+# form. A reviewer transcript that begins with the literal "/delta-review 43"
 # does not exist, so the fixture must not pretend otherwise.
 transcript "$REVIEW_ID" "$WT" \
+	'<command-message>delta-review</command-message>
+<command-name>/delta-review</command-name>
+<command-args>43</command-args>' >/dev/null
+# A reviewer from before the review skill shipped (#93), on PR 44: its opening
+# prompt is the legacy /my-pr-review, and it must stay recoverable.
+LEGACY_REVIEW_ID=44444444-4444-4444-4444-444444444444
+transcript "$LEGACY_REVIEW_ID" "$WT" \
 	'<command-message>my-pr-review</command-message>
 <command-name>/my-pr-review</command-name>
-<command-args>43</command-args>' >/dev/null
+<command-args>44</command-args>' >/dev/null
 
 # A transcript in the same project dir but a different cwd — must never match.
 transcript 33333333-3333-3333-3333-333333333333 "$TMPROOT/elsewhere" \
@@ -269,11 +276,14 @@ print "conversation identity"
 
 # Load just the discovery helpers out of tmux-apex.sh.
 eval "$(sed -n '/^_claude_project_dirs()/,/^}/p; /^_claude_normalize_prompt()/,/^}/p;
-	/^_claude_session_for()/,/^}/p' "$SCRIPTS/tmux-apex.sh")"
+	/^_task_marker_match()/,/^}/p; /^_claude_session_for()/,/^}/p;
+	/^_pi_session_dir()/,/^}/p; /^_pi_normalize_prompt()/,/^}/p;
+	/^_pi_session_for()/,/^}/p' "$SCRIPTS/tmux-apex.sh")"
 # The extraction is line-anchored, so a rename, an indent, `name () {`, or a
 # nested `}` at column zero makes sed emit nothing or half a function. Without
 # this check the section below would "pass" against functions that do not exist.
-for fn in _claude_project_dirs _claude_normalize_prompt _claude_session_for; do
+for fn in _claude_project_dirs _claude_normalize_prompt _task_marker_match _claude_session_for \
+	_pi_session_dir _pi_normalize_prompt _pi_session_for; do
 	(( ${+functions[$fn]} )) || {
 		print -u2 "apex-recover.test.sh: could not extract $fn from tmux-apex.sh"
 		exit 1
@@ -283,15 +293,17 @@ done
 eq "worker's own conversation, not the newer reviewer's" \
 	"$WORKER_ID" "$(_claude_session_for "$WT" "$(delta_task_marker 42 '')")"
 eq "reviewer's own conversation" \
-	"$REVIEW_ID" "$(_claude_session_for "$WT" "$(delta_task_marker '' 43)")"
+	"$REVIEW_ID" "$(_claude_session_for "$WT" "$(delta_task_marker '' 43 claude)")"
+eq "a reviewer started with the legacy /my-pr-review is still found" \
+	"$LEGACY_REVIEW_ID" "$(_claude_session_for "$WT" "$(delta_task_marker '' 44 claude)")"
 eq "unknown task matches nothing" \
 	"" "$(_claude_session_for "$WT" "$(delta_task_marker 99 '')" || true)"
 eq "a transcript for another cwd is never used" \
 	"" "$(_claude_session_for "$TMPROOT/no-such-tree" '' || true)"
 
 # The normalizer is what makes the reviewer case work; pin its shapes directly.
-eq "an expanded slash command folds back to what was typed" "/my-pr-review 43" \
-	"$(_claude_normalize_prompt '<command-name>/my-pr-review</command-name>
+eq "an expanded slash command folds back to what was typed" "/delta-review 43" \
+	"$(_claude_normalize_prompt '<command-name>/delta-review</command-name>
 <command-args>43</command-args>')"
 eq "an argument-less slash command keeps no trailing space" "/compact" \
 	"$(_claude_normalize_prompt '<command-name>/compact</command-name>')"
@@ -300,16 +312,16 @@ eq "an ordinary prompt passes through untouched" "GitHub issue #42. Read it" \
 
 # A marker is matched as a prefix, so a low-numbered task must not match a
 # higher-numbered one that starts with the same digits. The issue marker is
-# terminated by its own "."; the PR marker is not, and "/my-pr-review 4" does
-# prefix "/my-pr-review 43" — which had recover on PR #4 resume PR #43's review.
-# Only the PR-43 and issue-42 transcripts exist in this worktree, so anything
-# these two return is a wrong match.
+# terminated by its own "."; the PR marker is not, and "/delta-review 4" does
+# prefix "/delta-review 43" — which had recover on PR #4 resume PR #43's review.
+# Only the PR-43/44 and issue-42 transcripts exist in this worktree, so anything
+# these return is a wrong match.
 eq "a low-numbered PR does not match a higher one" "" \
-	"$(_claude_session_for "$WT" "$(delta_task_marker '' 4)" || true)"
+	"$(_claude_session_for "$WT" "$(delta_task_marker '' 4 claude)" || true)"
 eq "a low-numbered issue does not match a higher one" "" \
 	"$(_claude_session_for "$WT" "$(delta_task_marker 4 '')" || true)"
 eq "the exact PR still matches" "$REVIEW_ID" \
-	"$(_claude_session_for "$WT" "$(delta_task_marker '' 43)")"
+	"$(_claude_session_for "$WT" "$(delta_task_marker '' 43 claude)")"
 eq "the exact issue still matches" "$WORKER_ID" \
 	"$(_claude_session_for "$WT" "$(delta_task_marker 42 '')")"
 
@@ -321,8 +333,23 @@ for mode in autonomous interactive; do
 	if [[ $p == "$m"* ]]; then ok "marker is a prefix of the $mode issue prompt"
 	else bad "marker is a prefix of the $mode issue prompt" "prompt: ${(qqq)p}"; fi
 done
-p=$(delta_task_prompt '' 43 review)
-eq "marker is the whole review prompt" "$p" "$(delta_task_marker '' 43)"
+# Each agent is told to load the shipped review skill in its own syntax (#93).
+typeset -A REVIEW_PROMPT=(
+	claude   "/delta-review 43"
+	pi       "/skill:delta-review 43"
+	codex    '$delta-review 43'
+	opencode "Use the delta-review skill to review PR #43."
+)
+for a in claude pi codex opencode; do
+	p=$(delta_task_prompt '' 43 review $a)
+	eq "the $a review prompt loads the delta-review skill" "${REVIEW_PROMPT[$a]}" "$p"
+	eq "…and the $a marker is the whole review prompt, then the legacy one" \
+		"$p"$'\n'"/my-pr-review 43" "$(delta_task_marker '' 43 $a)"
+done
+eq "an unnamed agent gets the default agent's review prompt" \
+	"$(delta_review_prompt "$DELTA_DEFAULT_AGENT" 43)" "$(delta_task_prompt '' 43 review)"
+eq "an unknown agent gets claude's form, as it gets claude's adapter" \
+	"/delta-review 43" "$(delta_task_prompt '' 43 review /usr/local/bin/my-claude-fork)"
 
 # An issue's stated diagnosis is often wrong (#35/#45, #60, #43), and the agent
 # in the worktree is the cheapest place to catch that. The instruction belongs
@@ -392,8 +419,16 @@ eq "…from --continue" "--continue" "${(j: :)agent_argv}"
 # read of an input box — splice detection, box-drained confirmation, the
 # stuck-pane heuristics — trusts that box, so the suggestion has to be off.
 argv_for "the task" "" 1
+# A reviewer records its verdict unattended, so a managed claude pane allows
+# that one command up front instead of stopping at a prompt (#93). Compared by
+# element and quoted: the rule is full of glob characters.
+verdict_allowed() {
+	if [[ ${agent_argv[1]} == --allowedTools && ${agent_argv[2]} == 'Bash(tmux-apex.sh verdict:*)' ]]
+	then ok "$1"; else bad "$1" "argv: ${(qqq)agent_argv}"; fi
+}
+verdict_allowed "a managed launch allows tmux-apex.sh verdict without a prompt"
 eq "a managed launch disables prompt suggestions" \
-	"--prompt-suggestions false the task" "${(j: :)agent_argv}"
+	"--prompt-suggestions false the task" "${(j: :)agent_argv[3,-1]}"
 # The CLI flag alone is a no-op for the interactive TUI — it only governs the
 # print/SDK prompt_suggestion message, which is why #35 shipped it and the
 # workers kept painting ghost text. The env var is the half that actually
@@ -402,8 +437,9 @@ eq "…via the env var the interactive TUI actually reads" false \
 	"$CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION"
 
 argv_for "the task" "$WORKER_ID" 1
+verdict_allowed "…verdict is allowed on the resume path too"
 eq "…on the resume path too" \
-	"--prompt-suggestions false --resume $WORKER_ID" "${(j: :)agent_argv}"
+	"--prompt-suggestions false --resume $WORKER_ID" "${(j: :)agent_argv[3,-1]}"
 
 # The picker and dev-layout launch panes a human types into, and they pass no
 # managed flag. Suggestions are a typing convenience: leave them alone there.
@@ -794,7 +830,7 @@ eq "no CODING_AGENT_PR is planted on the shared session" "" \
 
 review_pane=$(awk -F'\t' -v s="$SESSION_NAME" '$2==s{p=$1} END{print p}' "$STUB/panes")
 cmd=$(pane_cmd_plain "$review_pane")
-contains "the new pane runs the review"        "/my-pr-review 43" "$cmd"
+contains "the new pane runs the review"        "/skill:delta-review 43" "$cmd"
 contains "the new pane is told it is managed"  "managed monitor agent" "$cmd"
 # The gap #35 left: its tests asserted the adapter's argv given the managed
 # flag, and that delta_agent_launch_cmd exports the flag it is handed — but
@@ -848,6 +884,27 @@ print -r -- 42 > "$STUB/env.$(print -r -- "${HUMAN_OPENED//[^a-zA-Z0-9]/_}").COD
 dl_cmd=$(dl_launch_cmd "$HUMAN_OPENED")
 contains "a human's own open is not marked managed" \
 	"DELTA_AGENT_MANAGED=''" "$dl_cmd"
+
+# A review prompt is spelled per agent, and this script only learns the agent by
+# resolving it the way the pane will (#93). Same hide-the-earlier-splits dance
+# as the .envrc case below: two untargeted splits above trip the guard.
+DL_REVIEW=dl-review-session
+for kv in CODING_AGENT_PR=43 "CODING_AGENT_APEX_SESSION=$MANAGER" \
+	CODING_AGENT_ROLE=monitor CODING_AGENT=codex; do
+	print -r -- "${kv#*=}" > "$STUB/env.$(print -r -- "${DL_REVIEW//[^a-zA-Z0-9]/_}").${kv%%=*}"
+done
+print -r -- "$DL_REVIEW" >> "$STUB/sessions"
+cp "$STUB/panes" "$STUB/panes.keep"
+awk -F'\t' '$2 != ""' "$STUB/panes.keep" > "$STUB/panes"
+( cd "$DL_WT" && STUB_SESSION="$DL_REVIEW" STUB_SPLIT_SESSION="$DL_REVIEW" \
+	TMUX=fake-socket DEV_EDITOR=true "$SCRIPTS/tmux-dev-layout.sh" ) >/dev/null 2>&1 || true
+awk -F'\t' -v s="$DL_REVIEW" '$2 == s' "$STUB/panes" >> "$STUB/panes.keep"
+mv "$STUB/panes.keep" "$STUB/panes"
+# By session, not pane id: the stub numbers panes by row count, so a split made
+# while rows are hidden can reuse an earlier pane's id.
+dl_cmd=$(awk -F'\t' -v s="$DL_REVIEW" '$2==s{c=$3} END{print c}' "$STUB/panes")
+contains "a fresh-session codex reviewer is told to load the skill codex's way" \
+	'$delta-review 43' "${dl_cmd//\\/}"
 
 # The pane resolves CODING_AGENT after direnv loads the worktree's .envrc, so
 # the member record has to name that agent, not the session env's (or the
@@ -1393,7 +1450,33 @@ pi_session() {  # pi_session <ts> <id> <first user message>
 }
 pi_session 2026-09-30T10-00-00-000Z pi-worker-id "$(delta_task_prompt 51 '' autonomous)"
 sleep 0.05
-pi_session 2026-09-30T11-00-00-000Z pi-reviewer-id "/my-pr-review 60"
+# pi stores a skill command expanded, the skill body inlined ahead of its
+# arguments (agent-session.js, _expandSkillCommand), so that is the fixture.
+pi_session 2026-09-30T11-00-00-000Z pi-reviewer-id \
+	'<skill name="delta-review" location="/x/skills/delta-review/SKILL.md">
+References are relative to /x/skills/delta-review.
+
+# delta-review
+
+You are reviewing a pull request with nobody watching.
+</skill>
+
+60'
+sleep 0.05
+# Before #93 a reviewer was launched with /my-pr-review, which pi passed through
+# verbatim.
+pi_session 2026-09-30T12-00-00-000Z pi-legacy-reviewer-id "/my-pr-review 61"
+
+eq "an expanded pi skill command folds back to what was typed" "/skill:delta-review 60" \
+	"$(_pi_normalize_prompt '<skill name="delta-review" location="/x"> body </skill>  60')"
+eq "…and an ordinary pi prompt passes through untouched" "GitHub issue #51. Read it" \
+	"$(_pi_normalize_prompt 'GitHub issue #51. Read it')"
+eq "a pi reviewer's skill-started conversation is found" pi-reviewer-id \
+	"$(_pi_session_for "$PI_WT" "$(delta_task_marker '' 60 pi)")"
+eq "…a low-numbered PR does not match it" "" \
+	"$(_pi_session_for "$PI_WT" "$(delta_task_marker '' 6 pi)" || true)"
+eq "…and a legacy /my-pr-review reviewer is still found" pi-legacy-reviewer-id \
+	"$(_pi_session_for "$PI_WT" "$(delta_task_marker '' 61 pi)")"
 member "pi-issue-51:%31" "$(jq -nc --arg wt "$PI_WT" \
 	'{role:"worker", worktree:$wt, issue:"51", review_pr:"", agent:"pi", mode:"autonomous",
 	  model:"", permission_mode:"", profile:"", agent_session_id:"pi-worker-id", status:"idle", seq:1}')"
@@ -1408,6 +1491,15 @@ member "pi-issue-52:%32" "$(jq -nc --arg wt "$PI_WT" \
 out=$(STUB_PANE_CMD=node APEX_RECOVER_NUDGE=0 apex recover --yes pi-issue-52:%32 2>&1)
 contains "a pruned pi id falls back to the task's own conversation" "resumed conversation pi-worker-id" "$out"
 contains "…and says the record was wrong" "recorded id pruned-id no longer resolves" "$out"
+
+# The same through `recover` for a pi reviewer: the marker it matches on must be
+# pi's spelling of the review prompt, not claude's.
+member "pi-review-60:%34" "$(jq -nc --arg wt "$PI_WT" \
+	'{role:"monitor", worktree:$wt, issue:"", review_pr:"60", agent:"pi", mode:"review",
+	  model:"", permission_mode:"", profile:"", agent_session_id:"pruned-review-id", status:"idle", seq:1}')"
+out=$(STUB_PANE_CMD=node APEX_RECOVER_NUDGE=0 apex recover --yes pi-review-60:%34 2>&1)
+contains "a pi reviewer is recovered onto its skill-started conversation" \
+	"resumed conversation pi-reviewer-id" "$out"
 
 CODEX_WT="$TMPROOT/wt/codex-issue-53"; mkdir -p "$CODEX_WT"
 export CODEX_HOME="$TMPROOT/codex"; CX="$CODEX_HOME/sessions/2026/09/30"; mkdir -p "$CX"

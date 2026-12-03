@@ -279,6 +279,17 @@ all_wired=$(fixture all "{\"hooks\":{
 out=$(doctor "$all_wired")
 contains "all four wired passes" "all hooks wired" "$out"
 eq "all four wired exits 0" 0 "$(doctor_rc "$all_wired")"
+# The shipped skills are reported, and are advisory: a HOME without them still
+# exits 0 above. A reviewer's prompt invokes delta-review (#93).
+contains "doctor reports the review skill missing" "~/.agents/skills/delta-review" "$out"
+skills_home="$TMPROOT/home-skills"
+for d in .claude .agents; do
+	mkdir -p "$skills_home/$d/skills"
+	ln -s "${SCRIPTS:h}/skills/delta-apex" "$skills_home/$d/skills/delta-apex"
+	ln -s "${SCRIPTS:h}/skills/delta-review" "$skills_home/$d/skills/delta-review"
+done
+contains "…and linked once installed" "Skills: delta-apex and delta-review linked" \
+	"$(APEX_REPO="$all_wired" HOME="$skills_home" "$SCRIPTS/tmux-apex.sh" doctor 2>&1 || true)"
 
 none=$(fixture none '{"hooks":{}}')
 out=$(doctor "$none")

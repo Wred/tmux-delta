@@ -409,7 +409,12 @@ print "\nworker idle re-invokes the reviewer"
 settle "$WORKER" >/dev/null
 relayed=$(sent_to %2)
 contains "reviewer is asked to re-review"  "Re-review"           "$relayed"
-contains "re-review names the PR"          "/my-pr-review 42"    "$relayed"
+contains "re-review names the PR"          "/delta-review 42"    "$relayed"
+# …in the reviewer's own syntax: this pair's reviewer is claude, so check a pi
+# one against the message builder directly (#93).
+relayed=$(SCRIPTS="$ROOT/scripts" zsh -c 'eval "$(sed -n "/^_pair_reviewer_msg()/,/^}/p" "$SCRIPTS/tmux-apex.sh")"
+	_pair_reviewer_msg 42 2 rereview pi')
+contains "a pi reviewer's re-review names the skill pi's way" "/skill:delta-review 42" "$relayed"
 contains "re-review re-states the verdict duty" "verdict --none" "$relayed"
 eq "the turn passes back to the reviewer" reviewer "$(mget "$WORKER" pair_turn)"
 eq "manager still not pinged" "" "$(apex pending)"
