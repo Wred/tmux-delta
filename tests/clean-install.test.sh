@@ -32,7 +32,9 @@ command -v tmux >/dev/null || { bad "tmux is installed" "not on PATH"; exit 1 }
 TMPROOT=$(mktemp -d /tmp/clean-install.XXXXXX)
 cleanup() { tmux kill-server 2>/dev/null; rm -rf "$TMPROOT" }
 trap cleanup EXIT
-export HOME="$TMPROOT/home" TMUX_TMPDIR="$TMPROOT/sock"
+# TMUX_TMPDIR is pointed into TMPROOT before any tmux command runs, including
+# the kill-server in cleanup: without it those would hit the real server.
+export HOME="$TMPROOT/home" TMUX_TMPDIR="$TMPROOT/sock0"
 mkdir -p "$HOME" "$TMUX_TMPDIR" "$TMPROOT/bin"
 unset TMUX
 # A real tmux, but no agent CLIs, so nothing resolves outside the throwaway HOME.
@@ -47,7 +49,15 @@ for s in ${(u)${(f)"$(grep -o '[A-Za-z0-9_-]*\.sh' "$REPO/tmux-delta.tmux")"}}; 
 	chmod +x "$TMPROOT/plugin/scripts/$s"
 done
 
-fresh() { tmux kill-server 2>/dev/null; tmux -f /dev/null new-session -d -s t }
+# Each server gets its own socket directory: starting one right after
+# kill-server races the old server's exit, which unlinks the socket path the
+# new one just bound ("server exited unexpectedly" on a fast runner).
+typeset -i socks=0
+newsock() {
+	tmux kill-server 2>/dev/null
+	export TMUX_TMPDIR="$TMPROOT/sock$(( ++socks ))"; mkdir -p "$TMUX_TMPDIR"
+}
+fresh() { newsock; tmux -f /dev/null new-session -d -s t }
 opt()   { tmux show-option -gqv "$1" }
 
 # ── status-interval ──────────────────────────────────────────────────
@@ -99,7 +109,7 @@ for _ in {1..20}; do [[ -e $TMPROOT/tpm-ran ]] && break; sleep 0.1; done
 	|| bad "runs TPM once it is installed" "the tpm script never ran"
 
 # The way the issue's acceptance criterion says to start it.
-tmux kill-server 2>/dev/null
+newsock
 tmux -f "$EXAMPLE" new-session -d -s t 2>&1
 eq "tmux -f examples/tmux.conf starts a server" on "$(opt mouse)"
 
