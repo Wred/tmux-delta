@@ -93,6 +93,20 @@ out=$(run)
 	&& ok "a file that isn't tmux-delta's is left alone" || bad "a file that isn't tmux-delta's is left alone" "$(ls -la "$PI_EXT")"
 [[ $out == *"isn't ours"* ]] && ok "and the installer says so" || bad "and the installer says so" "$out"
 
+# A link at the same repo-relative path is only ours if it points into a
+# tmux-delta checkout (or at nothing): skills/<name> is also the usual dotfiles
+# layout, and the installer runs on every plugin load.
+DOT="$TMPROOT/dotfiles/skills/delta-review"; mkdir -p "$DOT"; print -r -- mine > "$DOT/SKILL.md"
+OTHER="$TMPROOT/other-clone"; mkdir -p "$OTHER/skills/delta-review"; touch "$OTHER/tmux-delta.tmux"
+ln -sfn "$DOT" "$HOME/.claude/skills/delta-review"
+ln -sfn "$OTHER/skills/delta-review" "$HOME/.agents/skills/delta-review"
+out=$(run)
+eq "a dotfiles skill link of the same name is left alone" "$DOT" "$(readlink "$HOME/.claude/skills/delta-review")"
+[[ $out == *"delta-review (claude): $HOME/.claude/skills/delta-review already exists and isn't ours"* ]] \
+	&& ok "and the installer says so" || bad "and the installer says so" "$out"
+eq "a link into another tmux-delta checkout is still repointed" "$REPO/skills/delta-review" \
+	"$(readlink "$HOME/.agents/skills/delta-review")"
+
 print ""
 print -- "$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

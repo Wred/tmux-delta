@@ -123,8 +123,10 @@ migrate_claude_settings_hooks() {
 #
 # Three things can already be sitting at <dst>, and only one of them is left
 # alone:
-#   - a symlink into *a* tmux-delta checkout at the same repo-relative path —
-#     ours, possibly from a clone that has since moved. Repointed.
+#   - a symlink to the same repo-relative path in *a* tmux-delta checkout, or
+#     to one that no longer exists — ours, possibly from a clone that has since
+#     moved. Repointed. The same path anywhere else (a dotfiles skills/<name>)
+#     is someone else's.
 #   - a regular file that calls agent-tmux-status.sh — a hand-copied tmux-delta
 #     extension from before this installer existed, which goes stale the moment
 #     the shipped one changes (issue: a pi copy fired `notify` on every
@@ -150,7 +152,12 @@ link_if_safe() {
 			skip "$label already linked"
 			return
 		fi
-		if [[ "$cur" == */"$rel" ]]; then
+		# Same repo-relative path is not enough: skills/<name> is also the usual
+		# dotfiles layout. Ours means the old target is gone (a moved clone) or
+		# still sits in a tmux-delta checkout.
+		local old="$cur"
+		[[ "$old" == /* ]] || old="$(dirname "$dst")/$old"
+		if [[ "$cur" == */"$rel" ]] && [[ ! -e "$old" || -e "${old%/"$rel"}/tmux-delta.tmux" ]]; then
 			if $DRY_RUN; then
 				apply "$label: repoint $dst from $cur to $src"
 			else

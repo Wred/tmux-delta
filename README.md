@@ -309,9 +309,12 @@ and opencode), with the same only-touch-our-own-links rules as the extensions.
 
 - `delta-apex` — the manager. Start apex mode with `/delta-apex` in Claude Code,
   `/skill:delta-apex` in pi, or by asking any of them to "turn on apex mode".
-- `delta-review` — the reviewer. It does an unattended multi-pass review of a PR
+- `delta-review` — the reviewer. It does a multi-pass review of a PR
   (correctness, security, tests, scope), posts the findings as PR comments and
-  records the pair verdict. A `spawn --review-pr N` reviewer, and every
+  records the pair verdict, unattended. A review you open yourself from the
+  picker (or its Ready tab's "review all") gets the same skill, but with no
+  apex system prompt it treats you as present: it shows the findings and asks
+  which to post, and records no verdict. A `spawn --review-pr N` reviewer, and every
   re-review relay, invoke it in the agent's own syntax: `/delta-review N`
   (claude), `/skill:delta-review N` (pi), `$delta-review N` (codex's skill
   mention), and for opencode, which loads skills only through its `skill` tool,

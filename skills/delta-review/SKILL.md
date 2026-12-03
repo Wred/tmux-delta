@@ -1,6 +1,6 @@
 ---
 name: delta-review
-description: Unattended multi-pass review of a GitHub pull request for tmux-delta apex mode. Reviews the diff and the code it touches for correctness, security, tests and scope, posts the findings as PR comments, then records a verdict with tmux-apex.sh verdict. Use when apex spawns you as a reviewer (spawn --review-pr N) or a paired-review message asks you to re-review a PR. The argument is the PR number.
+description: Multi-pass review of a GitHub pull request for tmux-delta. Reviews the diff and the code it touches for correctness, security, tests and scope, posts the findings as PR comments, then records a verdict with tmux-apex.sh verdict. Runs unattended under apex mode; when a human opened the review, it asks before posting. Use when apex spawns you as a reviewer (spawn --review-pr N) or a paired-review message asks you to re-review a PR. The argument is the PR number.
 compatibility: Requires gh (authenticated), git and jq. The verdict step needs tmux-delta's tmux-apex.sh on PATH.
 ---
 
@@ -13,6 +13,13 @@ you post on the PR, and the verdict you record, is the whole review.
 The PR number is the argument you were invoked with (`/delta-review 42`,
 `/skill:delta-review 42`, `$delta-review 42`), or the PR named in the message
 that loaded this skill.
+
+**First, check who is watching.** If your system prompt does not say you are a
+managed agent under tmux-delta apex mode, a human opened this review (the
+picker's PR review) and is at the terminal. Then run the same passes, but
+present the findings in the terminal, ask which ones to post, post only those,
+and skip the verdict. Everything below about not asking applies only to an apex
+reviewer.
 
 ## Rules
 
@@ -45,8 +52,9 @@ Read each linked issue (`gh issue view M --json title,body,comments`). Its
 acceptance criteria are the bar you review against.
 
 Read code at the PR head. Fetch it with `git fetch origin <headRefName>`. If
-`git rev-parse HEAD` is the head SHA, read files in place. If it is not (the
-worker is mid-change), read `git show <headRefOid>:<path>` instead. Never
+`git rev-parse HEAD` is the head SHA **and** `git status --porcelain` is empty,
+read files in place. Otherwise the worker is mid-change, and its uncommitted
+edits are not in the PR: read `git show <headRefOid>:<path>` instead. Never
 switch branches to get there.
 
 ## 2. Passes

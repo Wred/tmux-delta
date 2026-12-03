@@ -377,6 +377,9 @@ eq       "default round cap applied"  5             "$(mget "$WORKER" pair_max_r
 # The reviewer is already running its own prompt and cannot know about the
 # verdict protocol unless linking tells it.
 contains "link briefs the reviewer"   "tmux-apex.sh verdict" "$(sent_to %2)"
+# A linked reviewer may not have been spawned with the review skill (#93).
+contains "…and names the review skill in its agent's syntax" \
+	"delta-review skill (/delta-review 42)" "$(sent_to %2)"
 lacks    "link does not nudge the worker" "verdict"          "$(sent_to %1)"
 
 out=$(apex link --worker "$WORKER" --reviewer "$WORKER" --pr 42)
@@ -409,7 +412,7 @@ print "\nworker idle re-invokes the reviewer"
 settle "$WORKER" >/dev/null
 relayed=$(sent_to %2)
 contains "reviewer is asked to re-review"  "Re-review"           "$relayed"
-contains "re-review names the PR"          "/delta-review 42"    "$relayed"
+contains "re-review names the PR"          "delta-review skill (/delta-review 42)" "$relayed"
 # …in the reviewer's own syntax: this pair's reviewer is claude, so check a pi
 # one against the message builder directly (#93).
 relayed=$(SCRIPTS="$ROOT/scripts" zsh -c 'eval "$(sed -n "/^_pair_reviewer_msg()/,/^}/p" "$SCRIPTS/tmux-apex.sh")"

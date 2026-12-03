@@ -2642,15 +2642,19 @@ _pair_worker_msg() {
 	fi
 }
 
-# <agent> is the reviewer's, so the re-review names the skill in its syntax.
+# <agent> is the reviewer's, so the skill is named in its syntax. Only named:
+# every relay is prefixed with the "[apex from:…]" tag (_deliver), so no relay
+# can start with a command an agent would expand. Both kinds name it, since a
+# `link`ed reviewer may not have been spawned with the skill at all.
 _pair_reviewer_msg() {
 	local pr="$1" round="$2" kind="$3" agent="$4"
-	local lead
+	local lead inv
+	source "${SCRIPTS}/lib/agent-prompts.sh"
+	inv=$(delta_review_prompt "$agent" "$pr")
 	if [[ $kind == initial ]]; then
-		lead="PAIRED REVIEW round ${round}: you are now the reviewer half of an automatic fix/re-review loop on PR #${pr}."
+		lead="PAIRED REVIEW round ${round}: you are now the reviewer half of an automatic fix/re-review loop on PR #${pr}. Review it with the delta-review skill (${inv}) if that is not what you are already running."
 	else
-		source "${SCRIPTS}/lib/agent-prompts.sh"
-		lead="PAIRED REVIEW round ${round}: the worker pushed fixes for PR #${pr}. Re-review it ($(delta_review_prompt "$agent" "$pr")), covering the findings you raised last round and anything new in the diff. Post findings as PR comments as usual."
+		lead="PAIRED REVIEW round ${round}: the worker pushed fixes for PR #${pr}. Re-review it with the delta-review skill (${inv}), covering the findings you raised last round and anything new in the diff. Post findings as PR comments as usual."
 	fi
 	print -r -- "${lead} Before you stop you MUST record a machine-readable verdict — the loop halts and escalates to a human without one: run 'tmux-apex.sh verdict --findings <count worth addressing>', or 'tmux-apex.sh verdict --none' if nothing is left worth fixing. Count BUG/CONCERN findings, plus any SUGGESTION you genuinely think should be acted on; do not count nits you would not block on. Prefer inline review comments anchored to a file and line over a prose summary — they tell the fixer *where* — but an issue-level comment on the PR is accepted evidence too. Recording --none flips the PR out of draft and hands it to a human, so only do that when you would approve it. Do NOT message the manager."
 }
@@ -3656,7 +3660,8 @@ _cmd_link() {
 	# The reviewer is already running with its own review prompt and knows
 	# nothing about the verdict protocol until told.
 	local brief_rc=0
-	_pair_relay "$manager" "$reviewer" "$(_pair_reviewer_msg "$pr" 1 initial)" || brief_rc=$?
+	_pair_relay "$manager" "$reviewer" \
+		"$(_pair_reviewer_msg "$pr" 1 initial "$(apex_member_get "$manager" "$reviewer" agent)")" || brief_rc=$?
 	if (( brief_rc == 0 )); then
 		print "Linked pair on PR #${pr} (max ${max} rounds); reviewer briefed on the verdict protocol."
 	elif (( brief_rc == 2 )); then
