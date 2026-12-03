@@ -18,17 +18,59 @@ A tmux plugin providing a unified session/worktree/issue/PR picker and a dynamic
 - tmux ≥ 3.6
 - fzf
 - git
+- jq (PR/issue formatting, most scripts, and all of apex mode)
 - zsh (picker and gwt scripts use zsh-specific syntax)
 
 **Soft (features degrade gracefully when absent):**
 - [catppuccin/tmux](https://github.com/catppuccin/tmux) v2 — when present, tmux-delta auto-detects it (any load order, any flavor) and matches its active palette exactly; when absent, tmux-delta uses its own built-in palette (Catppuccin Mocha-equivalent by default, fully configurable — see Configuration below)
 - `gh` — GitHub CLI (issues, PRs, browser open)
-- `jq` — PR/issue formatting
 - `kubectl` — Kubernetes context pill
 - `direnv` — per-directory KUBECONFIG support (kube pill falls back to global config)
 - `nvim` — dev layout left pane
 - a coding agent — `claude`, `pi`, `codex`, or `opencode` (see Coding agent below; others work via the fallback adapter)
 - Nerd Fonts — icons in status bar
+
+## Clean install
+
+Starting from a machine with no tmux setup. Each step links to the section that
+covers it in full.
+
+1. **Install the tools.** tmux ≥ 3.6, fzf, git and zsh are required; `gh`, `jq`
+   and a [Nerd Font](https://www.nerdfonts.com/) are strongly recommended. See
+   [Requirements](#requirements). On macOS:
+   `brew install tmux fzf git zsh gh jq`.
+2. **Install TPM.** The example config in the next step expects it in
+   `~/.tmux/plugins/tpm`:
+   ```sh
+   git clone https://github.com/tmux-plugins/tpm ~/.tmux/plugins/tpm
+   ```
+3. **Copy or adapt the example config.**
+   [`examples/tmux.conf`](examples/tmux.conf) is a minimal, commented config
+   that declares TPM and `Wred/tmux-delta` (catppuccin is an optional extra) and
+   sets `detach-on-destroy off`, true colour, `extended-keys` and `mouse`. On a
+   clean machine:
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/Wred/tmux-delta/main/examples/tmux.conf -o ~/.tmux.conf
+   ```
+   If you already have a `tmux.conf`, copy the parts you want instead.
+   It pins TPM's plugin directory to `~/.tmux/plugins`, which is what the paths
+   in the next step assume; if yours lives elsewhere (TPM defaults to
+   `~/.config/tmux/plugins` when `~/.config/tmux/tmux.conf` exists), adjust them.
+4. **Add the shell lines** to `~/.zshrc`: `scripts/` on your `PATH` and sourcing
+   `gwt.zsh`. See [Installation §2](#2-shell-path-required-for-cli-use-and-send-keys-calls).
+5. **Set `TMUX_SESSIONIZER_SEARCH_DIRS`** so the picker's Directories tab finds
+   your projects. See [Search directories](#search-directories).
+6. **Reload and install the plugins.** Start tmux (or run `tmux source ~/.tmux.conf`),
+   then press `prefix` + `I` (capital i) to make TPM fetch tmux-delta. Open a new
+   shell so step 4 takes effect. What to expect:
+   - two status bars: session pills on top, repo, branch and windows below;
+   - `C-g` opens the picker (see [Key bindings](#key-bindings-picker));
+   - `status-interval` is 5 seconds unless you set it yourself (see
+     [Configuration](#configuration));
+   - on every load tmux-delta wires whichever coding agents it finds in the
+     background and logs it to `~/.cache/tmux-delta/install-agent-hooks.log`; a
+     missing `jq` or agent shows up there, not on screen. See
+     [Installation §3](#3-coding-agent-hooks-optional--activity-pills-and-apex-mode-reporting).
 
 ## Installation
 
@@ -265,6 +307,24 @@ into `~/.claude/skills` (Claude Code) and `~/.agents/skills` (pi, codex and
 opencode). Start apex mode with `/delta-apex` in Claude Code, `/skill:delta-apex`
 in pi, or by asking any of them to "turn on apex mode".
 
+### 5. Check your setup
+
+```sh
+tmux-delta-doctor.sh
+```
+
+Reports, one line per check (`ok`, `warn`, `MISSING`, `note`), the required
+tools (tmux ≥ 3.6, zsh, fzf, git, jq), `gh` and whether it is logged in, the
+optional ones (kubectl, direnv, your editor), which of claude / pi / codex /
+opencode are installed and whether the one the dev layout will launch is
+(pi also needs Node ≥ 22), and the tmux settings tmux-delta relies on:
+`detach-on-destroy off`, true colour, `extended-keys`, `mouse` and
+`status-interval` ≤ 5. Each warning says what breaks and how to fix it. Inside
+tmux it reads the effective values from the running server and client; outside
+it skips them. It exits 1 only when a required tool is missing or too old, and
+it never installs anything or changes your config or tmux options. The apex
+hook wiring has its own report: `tmux-apex.sh doctor`.
+
 ## Configuration
 
 Set these in `tmux.conf` before loading TPM:
@@ -300,6 +360,12 @@ set -g @tmux_delta_agent_icons_max 4
 set -g @tmux_delta_separator_left  ''
 set -g @tmux_delta_separator_right ''
 ```
+
+`status-interval` matters too: the status bar's polling (the only thing that
+notices a `git switch` or a kube context change inside the same pane) runs once
+per interval, and tmux's default is 15 s. tmux-delta sets it to 5 when it is
+still that default, and never touches any other value. A deliberate 15 cannot
+be told apart from the default, so pick another value if you want it slower.
 
 ### Search directories
 
@@ -1112,12 +1178,13 @@ tests/apex-lock.test.sh
 tests/agent-icons.test.sh
 tests/status-format.test.sh
 tests/keys.test.sh
+tests/clean-install.test.sh
 ```
 
-None of them needs a tmux server or a live agent — they stub `tmux`, and
-`apex-lock.test.sh` never calls it. `keys.test.sh` also starts a private tmux
-server, on a socket of its own, to evaluate one format string when `tmux` is
-installed.
+None of them needs a live agent. All but `clean-install.test.sh` also work
+without a tmux server — they stub `tmux`, and `apex-lock.test.sh` never calls
+it. `keys.test.sh` also starts a private tmux server, on a socket of its own, to
+evaluate one format string when `tmux` is installed.
 
 Covers apex ping delivery: which output channel `apex-manager-notify.sh` picks
 per event, that an invocation which cannot deliver also does not *consume*
@@ -1192,6 +1259,13 @@ holder's lock must come free, twelve concurrent seq bumps must hand out twelve
 distinct numbers, and a compare-and-set on a value that moved must refuse rather
 than write. It also pins the degraded paths — the lockdir fallback, and a lock
 that cannot be taken at all still writing but logging `lock_timeout`.
+
+`clean-install.test.sh` starts a real tmux server on a private socket and
+throwaway `HOME`; a wrapper refuses any socket outside its temp directory, so
+it cannot reach yours. It checks that `status-interval` becomes 5 when it was tmux's
+default 15 and is left alone when you chose another value, and that
+`examples/tmux.conf` sources without errors while TPM and catppuccin are missing
+and runs TPM once it exists.
 
 ### Writing member records
 
