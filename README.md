@@ -64,7 +64,7 @@ covers it in full.
    then press `prefix` + `I` (capital i) to make TPM fetch tmux-delta. Open a new
    shell so step 4 takes effect. What to expect:
    - two status bars: session pills on top, repo, branch and windows below;
-   - `C-g` opens the picker (see [Key bindings](#key-bindings-picker));
+   - `C-g` opens the picker (see [Key bindings](#picker));
    - `status-interval` is 5 seconds unless you set it yourself (see
      [Configuration](#configuration));
    - on every load tmux-delta wires whichever coding agents it finds in the
