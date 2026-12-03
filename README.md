@@ -47,11 +47,12 @@ covers it in full.
 3. **Copy or adapt the example config.**
    [`examples/tmux.conf`](examples/tmux.conf) is a minimal, commented config
    that declares TPM and `Wred/tmux-delta` (catppuccin is an optional extra) and
-   sets `detach-on-destroy off`, true colour, `extended-keys` and `mouse`. If you
-   already have a `tmux.conf`, copy the parts you want instead:
+   sets `detach-on-destroy off`, true colour, `extended-keys` and `mouse`. On a
+   clean machine:
    ```sh
    curl -fsSL https://raw.githubusercontent.com/Wred/tmux-delta/main/examples/tmux.conf -o ~/.tmux.conf
    ```
+   If you already have a `tmux.conf`, copy the parts you want instead.
    It pins TPM's plugin directory to `~/.tmux/plugins`, which is what the paths
    in the next step assume; if yours lives elsewhere (TPM defaults to
    `~/.config/tmux/plugins` when `~/.config/tmux/tmux.conf` exists), adjust them.
@@ -1104,12 +1105,6 @@ None of them needs a live agent. All but `clean-install.test.sh` also work
 without a tmux server — seven stub `tmux`, and `apex-lock.test.sh` never calls
 it.
 
-`clean-install.test.sh` starts a real tmux server on a private socket and
-throwaway `HOME`. It checks that `status-interval` becomes 5 when it was tmux's
-default 15 and is left alone when you chose another value, and that
-`examples/tmux.conf` sources without errors while TPM and catppuccin are missing
-and runs TPM once it exists.
-
 Covers apex ping delivery: which output channel `apex-manager-notify.sh` picks
 per event, that an invocation which cannot deliver also does not *consume*
 (pings stay pending), and `doctor`'s wiring detection against fixture settings
@@ -1175,6 +1170,13 @@ holder's lock must come free, twelve concurrent seq bumps must hand out twelve
 distinct numbers, and a compare-and-set on a value that moved must refuse rather
 than write. It also pins the degraded paths — the lockdir fallback, and a lock
 that cannot be taken at all still writing but logging `lock_timeout`.
+
+`clean-install.test.sh` starts a real tmux server on a private socket and
+throwaway `HOME`; a wrapper refuses any socket outside its temp directory, so
+it cannot reach yours. It checks that `status-interval` becomes 5 when it was tmux's
+default 15 and is left alone when you chose another value, and that
+`examples/tmux.conf` sources without errors while TPM and catppuccin are missing
+and runs TPM once it exists.
 
 ### Writing member records
 
