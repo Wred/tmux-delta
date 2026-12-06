@@ -520,13 +520,49 @@ _open_gh_url() {
 	fi
 }
 
+# True when there is no desktop to hand a URL to: an SSH session, or a Linux
+# box with neither an X nor a Wayland display, or no xdg-open installed.
+_is_headless() {
+	[[ "$(uname)" == "Darwin" ]] && return 1
+	[[ -n ${SSH_CONNECTION:-}${SSH_TTY:-} ]] && return 0
+	[[ -z ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] && return 0
+	(( $+commands[xdg-open] )) || return 0
+	return 1
+}
+
+# Copy text to the client's clipboard with OSC 52. Inside tmux, set-buffer -w
+# lets tmux forward it (honours set-clipboard); the raw sequence on the tty
+# covers plain terminals and is harmless if the popup swallows it. Payloads
+# stay tiny — some terminals (Termux) abort OSC strings over ~8 KB.
+_copy_to_clipboard() {
+	local b64
+	b64=$(printf '%s' "$1" | base64 | tr -d '\n') || return 1
+	[[ -n $TMUX ]] && tmux set-buffer -w -- "$1" 2>/dev/null
+	printf '\033]52;c;%s\a' "$b64" >/dev/tty 2>/dev/null || return 1
+}
+
+# Headless fallback: show the URL (as an OSC 8 hyperlink plus plain text, so
+# the terminal can make it clickable) and wait for a key. Runs inside the
+# picker's own popup via fzf's execute(), which owns the tty.
+_show_url_popup() {
+	local url="$1"
+	printf '\n  \033[1mOpen in your browser:\033[0m\n\n'
+	printf '  \033]8;;%s\033\\\033[4;34m%s\033[0m\033]8;;\033\\\n' "$url" "$url"
+	_copy_to_clipboard "$url" && printf '\n  \033[2mcopied to clipboard · press any key to close\033[0m\n' \
+		|| printf '\n  \033[2mpress any key to close\033[0m\n'
+	read -rsk1 </dev/tty 2>/dev/null
+	return 0   # shown, not a failure: _browse_or_report would add an error popup
+}
+
 _open_url() {
 	local url="$1" label="${2:-page}"
 	if [[ -z $url ]]; then
 		_picker_notify "delta: cannot open $label — no URL available"
 		return 1
 	fi
-	if [[ "$(uname)" == "Darwin" ]]; then
+	if _is_headless; then
+		_show_url_popup "$url"
+	elif [[ "$(uname)" == "Darwin" ]]; then
 		open "$url"
 	else
 		xdg-open "$url" &>/dev/null &
