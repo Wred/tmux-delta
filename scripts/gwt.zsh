@@ -7,16 +7,17 @@ gwta() {
     return 1
   fi
 
-  local branch=${${1// /-}:l}
-  branch=${branch#origin/}
+  local branch=${${1// /-}#origin/}
   if [[ -z $branch ]]; then
     echo "Usage: gwta <branch-name>"
     return 1
   fi
+  # Refs are case-sensitive: an existing branch (e.g. a PR's scratch/STRY…) keeps its case; only new ones are lowercased.
+  git show-ref --verify --quiet "refs/heads/$branch" || git show-ref --verify --quiet "refs/remotes/origin/$branch" || branch=${branch:l}
 
   # Use the main worktree path so this works from any worktree
   local main_tree=$(git worktree list | head -1 | awk '{print $1}')
-  local dir="$(dirname $main_tree)/$(basename $main_tree)-${branch//\//-}"
+  local dir="$(dirname $main_tree)/$(basename $main_tree)-${${branch//\//-}:l}"
 
   if git show-ref --verify --quiet "refs/heads/$branch"; then
     git worktree add "$dir" "$branch"
