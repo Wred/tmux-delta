@@ -71,7 +71,7 @@ _list_sessions() {
 	local active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
 	tmux list-sessions -F '#{session_name}:#{session_path}' 2>/dev/null \
 		| while IFS=: read -r session_name session_path; do
-			printf 'session:%s:%s\t\033[33m%s\033[0m\n' "$session_name" "$session_path" "$session_name"
+			printf 'session:%s:%s\t\033[33m%s\033[0m\n' "$session_name" "$session_path" "${session_path:h:t}/${session_path:t}"
 		done
 	if [[ -f $_HIST_FILE ]]; then
 		while IFS= read -r dir; do
