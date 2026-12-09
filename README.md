@@ -481,7 +481,7 @@ export DEV_EDITOR="hunk diff --watch"
 | `ctrl-p` | PRs tab |
 | `ctrl-r` | Ready-for-review PRs tab |
 | `ctrl-a` | Autonomous agent (Issues tab) / review all (Ready tab) |
-| `ctrl-o` | Open in browser |
+| `ctrl-o` | Open in browser (on a headless/SSH host: shows a clickable link and copies it via OSC 52) |
 | `ctrl-x` | Delete session / worktree |
 
 ### Preset (opt-in)
