@@ -62,9 +62,19 @@ tmux unbind -n C-MouseDown1Status
 is_ssh="ps -o comm= -t '#{pane_tty}' | grep -iqE '^ssh$'"
 picker_key=$(tmux show-option -gqv @tmux_delta_picker_key 2>/dev/null)
 [[ -z "$picker_key" ]] && picker_key="C-g"
+# No border; the popup background is #191828, the dark gray-blue NvChad's
+# catppuccin theme gives its file tree (base46 darker_black), so the picker
+# reads as a sidebar-like panel. fzf leaves its background at the default, so
+# it shows through.
+# Width: tmux's default 50%, capped at 140 columns so it does not sprawl on a
+# wide screen (the cap takes over past a 280-column client, where 50% would
+# exceed it). display-popup does not expand formats in -w, so the choice is
+# made one level up with if -F.
+picker_popup() { printf "display-popup -EE -B -s 'bg=#191828' -w %s -d '#{pane_current_path}' '%s/tmux-picker.sh'" "$1" "$SCRIPTS"; }
 tmux bind -n "$picker_key" \
   if-shell "$is_ssh" "send-keys $picker_key" \
-  "display-popup -EE -d '#{pane_current_path}' '${SCRIPTS}/tmux-picker.sh'"
+  "if -F '#{e|>:#{client_width},280}' \"$(picker_popup 140)\" \"$(picker_popup 50%)\""
+unset -f picker_popup
 
 # ─── Key preset and PageUp ───────────────────────────────────────────────────
 # Everything bound here is recorded in @tmux_delta_keys_bound and carries the key

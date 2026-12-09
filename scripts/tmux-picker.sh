@@ -1271,7 +1271,7 @@ if [[ -n $TMUX ]]; then
 fi
 
 if git rev-parse --git-dir &>/dev/null; then
-	output=$(echo "$_sessions_list" | fzf --ansi \
+	output=$(echo "$_sessions_list" | fzf --ansi --margin=0,0,1,0 \
 		--delimiter=$'\t' --with-nth=2 \
 		--prompt '  Sessions> ' \
 		--header "$_header" \
@@ -1287,7 +1287,7 @@ if git rev-parse --git-dir &>/dev/null; then
 		--bind 'ctrl-y:transform:$TMUX_PICKER --on-ctrl-y "$FZF_PROMPT"' \
 	)
 else
-	output=$(echo "$_sessions_list" | fzf --ansi \
+	output=$(echo "$_sessions_list" | fzf --ansi --margin=0,0,1,0 \
 		--delimiter=$'\t' --with-nth=2 \
 		--prompt '  Sessions> ' \
 		--header "$_header" \

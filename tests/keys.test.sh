@@ -236,7 +236,7 @@ eq "PageUp off keeps the user's binding" "user-pageup" "$(bind_arg PageUp 1)"
 
 fresh; setopt_ @tmux_delta_keys on; load
 setopt_ @tmux_delta_key_session_home ''; setopt_ @tmux_delta_picker_key M-g; load
-[[ $(bind_arg M-g 4) == display-popup* ]] && ok "a picker key moved onto a preset key stays bound" \
+[[ $(bind_arg M-g 4) == *display-popup* ]] && ok "a picker key moved onto a preset key stays bound" \
 	|| bad "a picker key moved onto a preset key stays bound" "M-g: $(bind_arg M-g 4)"
 
 print "\nsession_home"
