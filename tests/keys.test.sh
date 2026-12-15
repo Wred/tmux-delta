@@ -276,6 +276,21 @@ else
 	passes node && bad "and node is no longer one" "still matched" || ok "and node is no longer one"
 	passes myagent 1 && passes node 1 && ok "the alternate screen needs no list" \
 		|| bad "the alternate screen needs no list" "condition is false"
+
+	print "\nsession_kill (real tmux)"
+	fresh; setopt_ @tmux_delta_keys on; load
+	# The prompt and the kill are swapped for markers; the git test is the real one.
+	kill=$(bind_arg M-d 4)
+	kill=${kill//confirm-before -p \'*\' kill-session/set -g @r confirm}
+	kill="${kill% kill-session} 'set -g @r kill'"
+	mkdir -p $TMPROOT/k/{clean,dirty,plain}
+	git -C $TMPROOT/k/clean init -q && git -C $TMPROOT/k/clean -c user.name=t -c user.email=t commit -q --allow-empty -m i
+	git -C $TMPROOT/k/dirty init -q && touch $TMPROOT/k/dirty/x
+	for d want in clean kill dirty confirm plain kill; do
+		T new-session -d -s $d -c $TMPROOT/k/$d; T set -g @r none
+		T source - <<<"${kill/if-shell/if-shell -t $d:}"
+		eq "$d worktree -> $want" $want "$(T show -gv @r)"
+	done
 fi
 
 print ""

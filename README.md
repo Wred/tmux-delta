@@ -506,7 +506,7 @@ the preset binds a key you already bound, the preset wins.
 |-----|-----|-----|
 | `session_prev` / `session_next` | `M-y` / `M-o` | Previous / next session |
 | `session_home` | `M-g` | Create or attach a `home` session in `~` |
-| `session_kill` | `M-d` | Kill the session |
+| `session_kill` | `M-d` | Kill the session (asks first if the pane's worktree has uncommitted changes) |
 | `window_new` | `C-y` | New window in the pane's directory |
 | `window_prev` / `window_next` | `M-u` / `M-i` | Previous / next window, no wrap |
 | `split_left` / `split_down` / `split_up` / `split_right` | `C-h` / `C-j` / `C-k` / `C-l` | Split in that direction, in the pane's directory |

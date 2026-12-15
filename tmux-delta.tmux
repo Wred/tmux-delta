@@ -112,7 +112,8 @@ if [[ "$(tmux show-option -gqv @tmux_delta_keys 2>/dev/null)" == on ]]; then
   _delta_keybind session_prev M-y "switch-client -p"
   _delta_keybind session_next M-o "switch-client -n"
   _delta_keybind session_home M-g "new-session -A -c '$HOME' -s home"
-  _delta_keybind session_kill M-d "kill-session"
+  # Ask first when the active pane's worktree has uncommitted changes.
+  _delta_keybind session_kill M-d "if-shell \"git -C #{q:pane_current_path} status --porcelain 2>/dev/null | grep -q .\" \"confirm-before -p 'Uncommitted changes, kill session? (y/n)' kill-session\" kill-session"
 
   _delta_keybind window_new  C-y "new-window $cwd"
   _delta_keybind window_prev M-u "if -F '#{window_start_flag}' '' 'previous-window'"
