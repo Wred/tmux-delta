@@ -569,7 +569,7 @@ tmux-apex.sh authority --self-review yes  # ...on its own review too (needs --gr
 tmux-apex.sh profiles                # list available {agent,model,agent-flags} presets
 tmux-apex.sh spawn --issue 42 --profile standard
 tmux-apex.sh spawn --issue 43 --profile hard
-tmux-apex.sh spawn --issue 44 --agent opencode --model anthropic/claude-sonnet-4-6 --agent-flags '--auto'
+tmux-apex.sh spawn --issue 44 --agent opencode --model anthropic/claude-sonnet-5-6 --agent-flags '--auto'
 tmux-apex.sh spawn --review-pr 17 --profile hard --role monitor
 tmux-apex.sh send <session> "rebase on main, CI is red"
 tmux-apex.sh link --worker wt:%3 --reviewer wt:%7   # automatic fix/re-review loop
@@ -995,7 +995,7 @@ Each entry:
 ```json
 "hard": {
   "agent": "pi",
-  "model": "anthropic/claude-opus-5-5",
+  "model": "anthropic/claude-opus-5-6",
   "description": "Tricky refactors, ambiguous specs, anything touching shared/critical code."
 }
 ```
@@ -1068,7 +1068,7 @@ a modal prompt indefinitely (observed once here for nearly seven hours, on an
 `--profile` only fills the `--agent`/`--model`/`--agent-flags` fields the
 `spawn` call didn't already set explicitly — pass any of those three
 alongside `--profile` to override just that field for one spawn, e.g.
-`spawn --issue 42 --profile hard --model anthropic/claude-opus-5-5:xhigh`. Omitting
+`spawn --issue 42 --profile hard --model anthropic/claude-opus-5-6:xhigh`. Omitting
 `--profile` entirely is unchanged from before this feature existed — raw
 `--agent`/`--model`/`--agent-flags` still work with no profile involved.
 

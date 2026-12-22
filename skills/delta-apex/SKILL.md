@@ -432,7 +432,7 @@ When no profile fits, fall back to the raw flags directly:
 
 ```bash
 tmux-apex.sh spawn --issue 44 --agent pi --model sonnet:high --agent-flags '--approve'
-tmux-apex.sh spawn --issue 45 --agent opencode --model anthropic/claude-sonnet-4-6 --agent-flags '--auto'
+tmux-apex.sh spawn --issue 45 --agent opencode --model anthropic/claude-sonnet-5-6 --agent-flags '--auto'
 tmux-apex.sh spawn --issue 46 --agent codex --agent-flags '--sandbox workspace-write --ask-for-approval on-request'
 ```
 
