@@ -1,0 +1,70 @@
+# Changelog
+
+Versions are git tags (`vX.Y.Z`). TPM follows the default branch unless you pin
+a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
+
+## 0.1.0 — 2026-12-22
+
+The first tagged release. Until now tmux-delta was only ever the tip of `main`.
+Needs tmux ≥ 3.6, fzf, git, jq and zsh; see the README for the full list.
+
+### Picker and status bar
+
+- **Picker** (`C-g`): a tabbed fzf popup over Sessions, Directories, Worktrees,
+  Issues, PRs and Ready-for-review PRs. `ctrl-o` opens in the browser (over ssh
+  it shows a clickable link and copies it), `ctrl-e` opens the file explorer,
+  `ctrl-a` starts an autonomous agent on an issue, `ctrl-x` deletes.
+- **Session pills**: a clickable pill per session with its PR number, title,
+  CI/review/merged state and author, plus an activity icon for the coding agent
+  running in it. A background daemon refreshes PR state every 60 s.
+- **Git bar**: repo, branch with the host icon, window list and kube context.
+  catppuccin/tmux is optional; without it a built-in palette is used.
+- **Worktree helpers**: `gwta`, `gwtrm`, `gwtl`, `gwtp`. A new worktree gets the
+  repo's `.envrc` copied in and `direnv allow`ed. The dev layout opens an editor
+  and a coding agent beside it.
+
+### Apex mode
+
+One agent session plans work into GitHub issues, spawns workers in their own
+worktrees and sessions, and tracks who is blocked and what is ready to merge.
+`tmux-apex.sh` drives it: `init`, `spawn`, `send`, `status`, `link`, `authority`,
+`reap`, `recover`, `stop`.
+
+- Named spawn profiles, mixed teams (`--agent` per spawn), and an automatic
+  worker/reviewer fix and re-review loop.
+- Merge authority is a per-repo grant that is off by default and needs a
+  terminal to give.
+- `recover` rebuilds the panes a tmux crash took out and resumes each agent's
+  own conversation.
+- Pull-based pings with a background poller, so the manager hears about a
+  worker going idle or stuck within about a second.
+- The `delta-apex` (manager) and `delta-review` (reviewer) skills ship in the repo.
+
+### Coding agents
+
+claude, pi, codex and opencode have adapters (pi is the default); other agents
+work through a fallback. Hooks and extensions are wired automatically whenever
+tmux loads the plugin, and the Claude Code integration ships as a plugin.
+
+### Keys and help
+
+- An opt-in key preset (`set -g @tmux_delta_keys on`) for sessions, windows,
+  panes and splits, each overridable with `@tmux_delta_key_<name>`. Over ssh
+  the keys pass through to the remote tmux.
+- `M-d` kills the session, asking first if the worktree has uncommitted changes.
+- `M-x` deletes the session as `ctrl-x` does: a linked worktree goes with its
+  branch, and a root repo goes with its folder once it has no worktrees.
+  Deleting a root repo never runs unattended, and warns about uncommitted
+  changes and commits that are on no remote.
+- `M-/` opens a help popup: what tmux-delta is, every key as currently bound,
+  and how to run apex mode.
+- `PageUp` enters copy mode on a shell prompt and passes through to full-screen
+  apps and agents.
+
+### Setup
+
+- `tmux-delta-doctor.sh` checks the tools and the tmux settings tmux-delta
+  relies on; `tmux-apex.sh doctor` checks the agent hook wiring.
+- A clean-install guide with an example `tmux.conf`.
+- The test suites run on GitHub Actions.
+- MIT licence.
