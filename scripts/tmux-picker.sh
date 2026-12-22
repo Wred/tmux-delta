@@ -751,6 +751,8 @@ _delete_session() {
 			main_tree=$(git -C "$check_path" worktree list 2>/dev/null | head -1 | awk '{print $1}')
 			if [[ -n $main_tree && $check_path != $main_tree ]]; then
 				_delete_wt "wt:$check_path"
+			elif [[ -n $wt_root && $wt_root == $main_tree ]]; then
+				_delete_root "$wt_root" "$session_name"
 			else
 				if ! _confirm "Kill session '$session_name'?"; then
 					echo "Aborted."
@@ -788,11 +790,128 @@ _delete_session() {
 	esac
 }
 
+# ─── Root repo delete, and the current-session entry point ──────────
+#
+# One delete for ctrl-x (Sessions and Worktrees tabs) and the session_delete key
+# (M-x, `--delete-here`): a linked worktree goes with its branch and session
+# (_delete_wt), a root repo goes with its folder (_delete_root), anything else
+# just has its session killed. All of them warn about uncommitted changes and
+# ask first.
+
+_pause() {
+	[[ -t 0 ]] || return 0
+	print -n "Press any key to close. "
+	read -k1 -s
+}
+
+# Whether anyone is there to answer a prompt (the same test _confirm makes).
+_has_human() { [[ -z ${TMUX_DELTA_ASSUME_YES:-} && -t 0 ]] }
+
+# _delete_root <root> [<session>]: delete a root repo's folder and its session.
+# Refused while linked worktrees still exist: their `.git` files point into
+# <root>/.git/worktrees/<name>, so they would be left broken. Needs a human:
+# the folder holds the only copy of whatever was never pushed, so no unattended
+# caller (TMUX_DELTA_ASSUME_YES, no tty) can reach the rm.
+_delete_root() {
+	local root="$1" session_name="${2:-}"
+	if [[ -z $root || $root == / || $root == $HOME || ! -d $root/.git ]]; then
+		echo "Refusing to delete '$root': not a plain repo checkout."
+		_pause
+		return 1
+	fi
+	# Linked worktrees of this root, minus the ones whose folder is already gone
+	# (`prunable`): git forgets those on its own.
+	local -a linked=("${(@f)$(git -C "$root" worktree list --porcelain | awk '
+		BEGIN { RS = ""; FS = "\n" }
+		NR > 1 { skip = 0
+			for (i = 1; i <= NF; i++) if ($i ~ /^prunable/) skip = 1
+			if (!skip) { sub(/^worktree /, "", $1); print $1 } }')}")
+	linked=("${(@)linked:#}")
+	if (( ${#linked} )); then
+		print -P "%F{red}Refusing to delete '${root:t}': it still has ${#linked} worktree(s):%f"
+		printf '  %s\n' "${(@)linked[1,8]}"
+		(( ${#linked} > 8 )) && print "  ... and $(( ${#linked} - 8 )) more"
+		print "\nTheir git data lives in this repo's .git, so remove them first"
+		print "(ctrl-x on each in the picker, or gwtrm)."
+		_pause
+		return 1
+	fi
+	if ! _has_human; then
+		echo "Refusing to delete root repo '${root:t}' without a human to confirm."
+		return 1
+	fi
+	local dirty=$(git -C "$root" status --porcelain 2>/dev/null)
+	if [[ -n $dirty ]]; then
+		echo "Warning: repo has uncommitted changes:"
+		git -C "$root" status --short
+		echo
+	fi
+	# Commits that exist on no remote vanish with the folder.
+	local unpushed=$(git -C "$root" log --branches --not --remotes --oneline 2>/dev/null)
+	if [[ -n $unpushed ]]; then
+		echo "Warning: commits that are not on any remote:"
+		print -r -- "$unpushed" | head -10
+		echo
+	fi
+	if ! _confirm "Delete repo '${root:t}' and everything in $root?"; then
+		echo "Aborted."
+		sleep 0.5
+		return 0
+	fi
+	# The shell may be standing in the folder being removed.
+	cd /
+	rm -rf -- "$root"
+	if [[ -e $root ]]; then
+		echo "Repo still present: $root"
+		return 1
+	fi
+	echo "Repo deleted: $root"
+	if [[ -f $_HIST_FILE ]]; then
+		local -a lines=()
+		while IFS= read -r line; do
+			[[ $line == $root ]] && continue
+			lines+=("$line")
+		done < "$_HIST_FILE"
+		printf '%s\n' "${lines[@]}" >| "$_HIST_FILE"
+	fi
+	local derived=$(basename "$root" | tr . _) s
+	for s in $session_name $derived; do
+		[[ -n $s ]] && tmux has-session -t="$s" 2>/dev/null && tmux kill-session -t "$s"
+	done
+	sleep 0.5
+	return 0
+}
+
+# _delete_here [<session> <path>]: M-x. The key binding hands both over as
+# tmux options (display-popup does not expand formats in its command, and this
+# keeps them off any shell line).
+_delete_here() {
+	local session_name="${1:-$(tmux show-option -gqv @tmux_delta_here_session)}"
+	local pane_path="${2:-$(tmux show-option -gqv @tmux_delta_here_path)}"
+	[[ -d $pane_path ]] || pane_path=$PWD
+	local wt_root=$(git -C "$pane_path" rev-parse --show-toplevel 2>/dev/null)
+	_delete_session "session:${session_name}:${pane_path}"
+	local rc=$?
+	# _delete_wt only knows the session by its folder name; the one we are in
+	# may be named otherwise.
+	if [[ -n $wt_root && ! -d $wt_root ]] && tmux has-session -t="$session_name" 2>/dev/null; then
+		tmux kill-session -t "$session_name"
+	fi
+	return $rc
+}
+
 # ─── Worktree delete (runs inside fzf execute) ──────────────────────
 
 _delete_wt() {
 	local raw="$1"
 	local wt_path="${raw#wt:}"
+	# The Worktrees tab lists the root checkout too.
+	local main_tree=$(git -C "$wt_path" worktree list --porcelain 2>/dev/null | head -1)
+	main_tree=${main_tree#worktree }
+	if [[ -n $main_tree && $wt_path == $main_tree ]]; then
+		_delete_root "$wt_path"
+		return
+	fi
 	local branch=$(git -C "$wt_path" symbolic-ref --short HEAD 2>/dev/null)
 	# gwtrm -f no longer prompts a second time for a dirty worktree, so the
 	# uncommitted-changes warning it used to give a human belongs here, in the
@@ -1226,6 +1345,7 @@ case "${1:-}" in
 		exit ;;
 	--delete-session) _delete_session "$2";        exit ;;
 	--delete-wt)      _delete_wt "$2";             exit ;;
+	--delete-here)    _delete_here "$2" "$3";      exit ;;
 	--switch-tab)     _switch_tab "$2";            exit ;;
 	--cycle-left)     _cycle_left "$2";            exit ;;
 	--cycle-right)    _cycle_right "$2";           exit ;;

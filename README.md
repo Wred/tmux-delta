@@ -482,7 +482,7 @@ export DEV_EDITOR="hunk diff --watch"
 | `ctrl-r` | Ready-for-review PRs tab |
 | `ctrl-a` | Autonomous agent (Issues tab) / review all (Ready tab) |
 | `ctrl-o` | Open in browser (on a headless/SSH host: shows a clickable link and copies it via OSC 52) |
-| `ctrl-x` | Delete session / worktree |
+| `ctrl-x` | Delete session / worktree / root repo (see `session_delete` below for the rules) |
 
 ### Preset (opt-in)
 
@@ -507,6 +507,7 @@ the preset binds a key you already bound, the preset wins.
 | `session_prev` / `session_next` | `M-y` / `M-o` | Previous / next session |
 | `session_home` | `M-g` | Create or attach a `home` session in `~` |
 | `session_kill` | `M-d` | Kill the session (asks first if the pane's worktree has uncommitted changes) |
+| `session_delete` | `M-x` | Delete the session you are in, exactly as `ctrl-x` does in the picker. A linked worktree is removed with its branch and session; a root repo is deleted with its folder; any other session is killed. Each shows uncommitted changes (and, for a root repo, commits that are on no remote) and asks `y/N` first. A root repo that still has linked worktrees is refused, since their git data lives in its `.git`. Deleting a root repo never runs unattended (no tty or `TMUX_DELTA_ASSUME_YES`). |
 | `window_new` | `C-y` | New window in the pane's directory |
 | `window_prev` / `window_next` | `M-u` / `M-i` | Previous / next window, no wrap |
 | `split_left` / `split_down` / `split_up` / `split_right` | `C-h` / `C-j` / `C-k` / `C-l` | Split in that direction, in the pane's directory |

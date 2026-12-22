@@ -96,7 +96,7 @@ is_bound() { [[ -f $(bf $1) ]] }
 bind_arg() { sed -n "$2p" "$(bf $1)" }   # <key> <1-based argv index>
 
 typeset -a PRESET=(
-	M-y M-o M-g M-d
+	M-y M-o M-g M-d M-x
 	C-y M-u M-i
 	C-h C-j C-k C-l
 	M-h M-j M-k M-l M-Left M-Down M-Up M-Right
@@ -244,6 +244,17 @@ fresh; setopt_ @tmux_delta_keys on; load
 eq "starts in the real home directory, not a literal ~" \
 	"new-session -A -c '$TMPROOT/home' -s home" "$(bind_arg M-g 4)"
 
+print "\nsession_delete"
+fresh; setopt_ @tmux_delta_keys on; load
+del=$(bind_arg M-x 4)
+[[ $del == *"tmux-picker.sh --delete-here"* ]] && ok "M-x runs the picker's --delete-here" \
+	|| bad "M-x runs the picker's --delete-here" "got: $del"
+[[ $del == *"@tmux_delta_here_session '#{session_name}'"*"@tmux_delta_here_path '#{pane_current_path}'"* ]] \
+	&& ok "and hands over the session and path as options" \
+	|| bad "and hands over the session and path as options" "got: $del"
+fresh; setopt_ @tmux_delta_keys on; setopt_ @tmux_delta_key_session_delete ''; load
+is_bound M-x && bad "an empty override leaves it unbound" "still bound" || ok "an empty override leaves it unbound"
+
 print "\nPageUp condition (real tmux)"
 if [[ -z $REAL_TMUX ]]; then
 	print "  skip no tmux installed"
@@ -288,7 +299,13 @@ else
 	git -C $TMPROOT/k/dirty init -q && touch $TMPROOT/k/dirty/x
 	for d want in clean kill dirty confirm plain kill; do
 		T new-session -d -s $d -c $TMPROOT/k/$d; T set -g @r none
+		# pane_current_path is read from the pane's process: until that has started
+		# it is the server's own cwd (this repo), which makes the verdict depend on
+		# whether the repo is dirty.
+		for _ in {1..100}; do [[ $(T display -p -t $d: '#{pane_current_path}') == $TMPROOT/k/$d ]] && break; sleep 0.05; done
 		T source - <<<"${kill/if-shell/if-shell -t $d:}"
+		# if-shell runs its condition as a background job: wait for the verdict.
+		for _ in {1..100}; do [[ $(T show -gv @r) != none ]] && break; sleep 0.05; done
 		eq "$d worktree -> $want" $want "$(T show -gv @r)"
 	done
 fi

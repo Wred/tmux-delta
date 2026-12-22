@@ -114,6 +114,11 @@ if [[ "$(tmux show-option -gqv @tmux_delta_keys 2>/dev/null)" == on ]]; then
   _delta_keybind session_home M-g "new-session -A -c '$HOME' -s home"
   # Ask first when the active pane's worktree has uncommitted changes.
   _delta_keybind session_kill M-d "if-shell \"git -C #{q:pane_current_path} status --porcelain 2>/dev/null | grep -q .\" \"confirm-before -p 'Uncommitted changes, kill session? (y/n)' kill-session\" kill-session"
+  # Alt+x: remove the session and, for a linked worktree, the worktree
+  # and its branch, as ctrl-x does in the picker (a root repo is deleted too,
+  # once it has no worktrees). The session and path travel as options, see
+  # _delete_here.
+  _delta_keybind session_delete M-x "set -gF @tmux_delta_here_session '#{session_name}' ; set -gF @tmux_delta_here_path '#{pane_current_path}' ; display-popup -E -B -s 'bg=#191828' -w 80% -h 60% -d '#{pane_current_path}' '$SCRIPTS/tmux-picker.sh --delete-here'"
 
   _delta_keybind window_new  C-y "new-window $cwd"
   _delta_keybind window_prev M-u "if -F '#{window_start_flag}' '' 'previous-window'"
