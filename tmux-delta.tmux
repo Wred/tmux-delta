@@ -146,6 +146,11 @@ if [[ "$(tmux show-option -gqv @tmux_delta_keys 2>/dev/null)" == on ]]; then
   _delta_keybind move_right M-C-l "move-pane -v -s '{right-of}'"
 
   _delta_keybind even_width M-m "select-layout even-horizontal"
+  # What tmux-delta is, every key and how to run apex mode (scripts/tmux-help.sh).
+  # Same width rules as the picker: 50%, capped at 140 columns.
+  help_popup() { printf "display-popup -E -B -s 'bg=#191828' -w %s -h 90%% '%s/tmux-help.sh'" "$1" "$SCRIPTS"; }
+  _delta_keybind help M-/ "if -F '#{e|>:#{client_width},280}' \"$(help_popup 140)\" \"$(help_popup 50%)\""
+  unset -f help_popup
   unset cwd
 fi
 

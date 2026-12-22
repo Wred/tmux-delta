@@ -37,7 +37,8 @@ cat > "$TMPROOT/bin/tmux" <<'STUB'
 # Options live in $STATE/opts/<name>, root-table bindings in $STATE/binds/<key>
 # (one argv entry per line) and their `bind -N` notes in $STATE/notes/<key>; a
 # bind without -N drops the note, as in tmux. Capitals are escaped (M-H -> _M-_H) so that M-h and
-# M-H stay two files on a case-insensitive filesystem. Anything else is accepted
+# M-H stay two files on a case-insensitive filesystem, and / is escaped (M-/ ->
+# _M-_=) so a key name stays one file name. Anything else is accepted
 # and ignored.
 cmd=$1; [ $# -gt 0 ] && shift
 case $cmd in
@@ -55,19 +56,19 @@ show-environment) echo "PATH=$PATH" ;;
 bind)
 	note=
 	while [ "${1#-}" != "$1" ]; do [ "$1" = -N ] && { note=$2; shift; }; shift; done
-	f=$(printf %s "$1" | sed 's/[A-Z]/_&/g'); shift
+	f=$(printf %s "$1" | sed 's/[A-Z]/_&/g; s,/,_=,g'); shift
 	printf '%s\n' "$@" > "$STATE/binds/$f"
 	rm -f "$STATE/notes/$f"
 	[ -z "$note" ] || printf %s "$note" > "$STATE/notes/$f" ;;
 unbind)
-	f=$(printf %s "$2" | sed 's/[A-Z]/_&/g')
+	f=$(printf %s "$2" | sed 's/[A-Z]/_&/g; s,/,_=,g')
 	rm -f "$STATE/binds/$f" "$STATE/notes/$f" ;;
 list-keys)
 	# list-keys [-N] -T root <key> — fails for an unbound key, and under -N for
 	# one without a note, like tmux.
 	n=
 	while [ "${1#-}" != "$1" ]; do [ "$1" = -N ] && n=1; [ "$1" = -T ] && shift; shift; done
-	f=$(printf %s "$1" | sed 's/[A-Z]/_&/g')
+	f=$(printf %s "$1" | sed 's/[A-Z]/_&/g; s,/,_=,g')
 	[ -f "$STATE/binds/$f" ] || exit 1
 	if [ -z "$n" ]; then echo "bind-key -T root $1"
 	elif [ -f "$STATE/notes/$f" ]; then echo "C-b $1 $(cat "$STATE/notes/$f")"
@@ -89,9 +90,9 @@ load() {
 		XDG_CACHE_HOME="$TMPROOT/cache" bash "$PLUGIN" >/dev/null 2>&1
 }
 # bound — the sorted keys currently bound in the root table, space separated.
-bound() { local -a f=( $STATE/binds/*(N:t) ); sorted ${(f)"$(print -rl -- $f | sed 's/_\(.\)/\1/g')"} }
+bound() { local -a f=( $STATE/binds/*(N:t) ); sorted ${(f)"$(print -rl -- $f | sed 's,_=,/,g; s/_\(.\)/\1/g')"} }
 sorted() { print -r -- ${(j: :)${(o)@}} }
-bf() { print -r -- "$STATE/binds/$(print -r -- $1 | sed 's/[A-Z]/_&/g')" }   # a key's file
+bf() { print -r -- "$STATE/binds/$(print -r -- $1 | sed 's/[A-Z]/_&/g; s,/,_=,g')" }   # a key's file
 is_bound() { [[ -f $(bf $1) ]] }
 bind_arg() { sed -n "$2p" "$(bf $1)" }   # <key> <1-based argv index>
 
@@ -102,7 +103,7 @@ typeset -a PRESET=(
 	M-h M-j M-k M-l M-Left M-Down M-Up M-Right
 	M-H M-J M-K M-L
 	M-C-h M-C-j M-C-k M-C-l
-	M-m
+	M-m M-/
 )
 
 # ── preset off (default) ─────────────────────────────────────────────

@@ -10,6 +10,7 @@ A tmux plugin providing a unified session/worktree/issue/PR picker and a dynamic
 - **Git worktree helpers**: `gwta`, `gwtrm`, `gwtl`, `gwtp` shell functions
 - **Dev layout**: auto-opens nvim + coding agent split on new sessions
 - **PR status daemon**: background refresh of CI/review state every 60 s
+- **Help popup** (`M-/`, with the key preset on): what tmux-delta is, every key as currently bound, and how to run apex mode
 - **Apex mode**: one agent session plans work, spawns worker agents in their own worktrees, and tracks who is blocked and what is ready to merge
 
 ## Requirements
@@ -515,6 +516,7 @@ the preset binds a key you already bound, the preset wins.
 | `swap_left` / `swap_down` / `swap_up` / `swap_right` | `M-H` / `M-J` / `M-K` / `M-L` | Swap with the neighbour pane |
 | `move_left` / `move_down` / `move_up` / `move_right` | `M-C-h` / `M-C-j` / `M-C-k` / `M-C-l` | Move the neighbour pane here and flip the split |
 | `even_width` | `M-m` | Even out pane widths |
+| `help` | `M-/` | Open the help popup: what tmux-delta is, every key (as currently bound) and how to run apex mode. Also `tmux-help.sh` from a shell (`--plain` for no pager) |
 
 Override a key with its option, give it several keys separated by spaces, or
 skip it with an empty value:
