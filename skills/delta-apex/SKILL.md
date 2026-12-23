@@ -566,8 +566,9 @@ tmux-apex.sh status --json
 Then pick one:
 
 - **Done and healthy** (PR open, tests green) → walk the merge criteria in
-  "Authority" above. All met: merge it, and report what you merged and why it
-  qualified. Any criterion unmet or uncheckable: report it as ready-but-ineligible,
+  "Authority" above. All met: merge it, reap what the merge finished (see
+  "Cleaning up"), and report what you merged and why it qualified. Any criterion
+  unmet or uncheckable: report it as ready-but-ineligible,
   naming the criterion, and leave it for the human.
 - **Stuck or asking a question you can answer** → `tmux-apex.sh send <session>
   "<instruction>"`. Be specific; the worker cannot see your context.
@@ -588,8 +589,8 @@ Then pick one:
   yourself doing it by hand, you forgot to `link`.
 - **A linked pair's loop terminated** → the ping says which. "READY FOR HUMAN
   REVIEW" means the reviewer signed off and the PR is out of draft: walk the merge
-  criteria in "Authority" and merge it yourself if every one is met, otherwise
-  report which criterion failed and leave it. "PAIRED REVIEW STUCK" means the loop could not
+  criteria in "Authority" and merge it yourself if every one is met (then reap,
+  see "Cleaning up"), otherwise report which criterion failed and leave it. "PAIRED REVIEW STUCK" means the loop could not
   finish on its own — read `status --json`, clear the cause, then
   `tmux-apex.sh pair-resume <member>`. "Clear the cause" means unblock the
   agents, not do their work: re-brief the worker, spawn a fresh reviewer, or
@@ -769,8 +770,21 @@ branch, and that is not undoable. See "After a tmux crash" above before reaching
 for `--force`.
 
 `reap` targets members whose session has died or whose PR is already merged or
-closed. It never merges or closes anything itself. Run the dry version first and
-tell the human what it found.
+closed. It never merges or closes anything itself.
+
+**After you merge a PR, reap without being asked.** Cleaning up finished work is
+already yours (see "Authority"), and `reap`'s `HOLD:` guard is what makes it safe
+to run unattended, so the human's sign-off is not a step. Run `reap` (dry), then
+`reap --yes`, straight after the merge, and mention it in your report. `reap`
+sweeps every reapable member and cannot be pointed at one, so read the dry run
+first: if it lists anything you did not just merge — a member whose session
+died, for instance — that member may be a crash casualty, so `recover` it rather
+than reaping it, and only reap once its work is pushed.
+
+Never pass `--force` on your own. A `HOLD:` is a fact to report, not an obstacle
+to clear: say which member and why, and leave it for the human or `recover`.
+A ready-and-ineligible PR is still open, so its worker is not reapable and
+stays alive until the human merges it.
 
 ## If pings stop
 
