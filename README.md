@@ -60,12 +60,14 @@ The installer selects the native package manager:
 - **Arch:** `pacman -Syu --needed`, including a **full system upgrade** to avoid
   unsupported partial upgrades. Pacman's confirmation prompt is kept.
 
-It installs the required tools plus `gh`, `direnv` and Neovim; clones TPM,
-tmux-delta and Catppuccin v2; creates `~/.tmux.conf` from the example; and adds
-the PATH, worktree helpers and `~/work` search directory to `~/.zshrc`
+It installs the required tools plus `gh`, `direnv`, Neovim and **JetBrains Mono
+Nerd Font**; clones TPM, tmux-delta and Catppuccin v2; creates `~/.tmux.conf`
+from the example; and adds the PATH, worktree helpers and `~/work` search
+directory to `~/.zshrc`
 (or `$ZDOTDIR/.zshrc`). It uses zsh inside tmux without changing your login shell.
 No TPM key sequence is needed. Start a fresh terminal and run `tmux new -s delta`;
-**Ctrl-g** opens the picker.
+**Ctrl-g** opens the picker. The plugin itself sets `status-position top` on
+every load, placing both status rows at the top regardless of the example config.
 
 When Ubuntu's packages are too old, it builds tmux 3.6a and installs a pinned fzf
 binary (amd64/arm64), verifying archive checksums first. These go in
@@ -75,9 +77,22 @@ leave existing clones and installer-created config alone (it is not a plugin
 updater; system dependencies may be upgraded). It does not reload or stop a
 running tmux server.
 
-You still choose a **Nerd Font in your terminal**, run `gh auth login` for GitHub
-features, and install your preferred coding agent separately. Agent hooks are
-wired automatically when tmux-delta loads.
+**Font installation:** Arch uses `ttf-jetbrains-mono-nerd`; macOS uses Homebrew's
+`font-jetbrains-mono-nerd-font` cask. Ubuntu reuses an installed JetBrainsMono Nerd
+Font Mono, or downloads a checksum-verified Nerd Fonts v3.5.1 archive, installs
+the Mono faces and license in `~/.local/share/fonts/JetBrainsMonoNerdFont`
+(or `$XDG_DATA_HOME/fonts/JetBrainsMonoNerdFont`), and refreshes the font cache.
+The Ubuntu font copy is not managed or updated by apt.
+
+**Select the font:** in your terminal's preferences, choose **JetBrainsMono Nerd
+Font Mono** as the custom font instead of the system default. Terminal
+preferences are not changed automatically. If it is not listed yet, reopen the
+terminal. Boxes containing character codes mean the selected font is missing
+those glyphs. Over SSH, the font must also be installed and selected on the
+machine running the terminal, not just the server.
+
+Run `gh auth login` for GitHub features and install your preferred coding agent
+separately. Agent hooks are wired automatically when tmux-delta loads.
 
 ## Clean install
 

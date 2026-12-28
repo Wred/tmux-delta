@@ -4,6 +4,7 @@
 #   - tmux-delta.tmux makes status-interval 5 when it is still tmux's default
 #     (15), and leaves any other value alone. The status-right polling is the
 #     only update path for a `git switch` inside one pane, so the default lags.
+#   - tmux-delta.tmux places both status rows at the top without an example config.
 #   - examples/tmux.conf loads without errors when TPM and catppuccin are not
 #     installed, and runs TPM when it is.
 #
@@ -81,8 +82,11 @@ print "status-interval"
 
 fresh
 eq "tmux's own default is 15" 15 "$(opt status-interval)"
+eq "tmux's default status position is bottom" bottom "$(opt status-position)"
 "$PLUGIN" >/dev/null 2>&1
 eq "the default 15 becomes 5" 5 "$(opt status-interval)"
+eq "the plugin enables both status rows" 2 "$(opt status)"
+eq "the plugin places status rows at the top without the example config" top "$(opt status-position)"
 
 for v in 2 10 60; do
 	fresh

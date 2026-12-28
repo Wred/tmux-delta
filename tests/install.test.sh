@@ -31,9 +31,20 @@ case $name in
             echo "$BREW_PREFIX"
         else
             [[ $1 == install && ${FAIL_PACKAGES:-0} == 0 ]]
+            [[ $* != *--cask* || ${FAIL_FONT_PACKAGE:-0} == 0 ]]
         fi ;;
     dpkg) [[ $1 == --print-architecture ]]; echo "${ARCH:-amd64}" ;;
     nproc) echo 2 ;;
+    fc-match)
+        if [[ ${FONT_PRESENT:-0} == 1 || -e $HOME/font-ready ]]; then
+            echo 'JetBrainsMono Nerd Font Mono'
+        else
+            echo 'DejaVu Sans Mono'
+        fi ;;
+    fc-cache)
+        [[ ${FAIL_FONT_CACHE:-0} == 0 ]] || exit 1
+        [[ -f ${@: -1}/JetBrainsMonoNerdFontMono-Regular.ttf ]]
+        touch "$HOME/font-ready" ;;
     zsh) exit 0 ;;
     tmux) printf 'tmux %s\n' "$(<"$FIXTURE/tmux-version")" ;;
     fzf) printf '%s\n' "$(<"$FIXTURE/fzf-version")" ;;
@@ -52,10 +63,14 @@ BOOTSTRAP
         fi ;;
     sha256sum)
         input=$(cat)
-        [[ $input == *'archive.tar.gz' && ${FAIL_CHECKSUM:-0} == 0 ]] ;;
+        [[ $input == *'archive.tar' && ${FAIL_CHECKSUM:-0} == 0 ]] ;;
     tar)
+        [[ ${FAIL_EXTRACT:-0} == 0 ]] || exit 1
         dest=${@: -1}
-        if [[ $dest == */fzf ]]; then
+        if [[ $dest == */nerdfont ]]; then
+            printf 'font fixture\n' > "$dest/JetBrainsMonoNerdFontMono-Regular.ttf"
+            printf 'license fixture\n' > "$dest/OFL.txt"
+        elif [[ $dest == */fzf ]]; then
             touch "$dest/fzf"
         else
             mkdir -p "$dest/tmux-3.6a"
@@ -80,12 +95,12 @@ BOOTSTRAP
 esac
 EOF
 chmod +x "$TMPROOT/bin/stub"
-for cmd in uname sudo apt-get pacman brew dpkg nproc zsh tmux fzf curl sha256sum tar make install git; do
+for cmd in uname sudo apt-get pacman brew dpkg nproc fc-match fc-cache zsh tmux fzf curl sha256sum tar make install git; do
     ln -s stub "$TMPROOT/bin/$cmd"
 done
 # Keep a real Homebrew out of reach even on the macOS CI runner.
 export PATH="$TMPROOT/bin:/usr/bin:/bin"
-unset ZDOTDIR XDG_CONFIG_HOME
+unset ZDOTDIR XDG_CONFIG_HOME XDG_DATA_HOME
 fresh() {
     export HOME="$TMPROOT/home"
     rm -rf "$HOME"
@@ -98,6 +113,7 @@ fresh() {
     rm -rf "$TMPROOT/homebrew" "$TMPROOT/opt" "$TMPROOT/intel"
     [[ -e $TMPROOT/bin/brew ]] || ln -s stub "$TMPROOT/bin/brew"
     unset FAIL_PACKAGES FAIL_DOWNLOAD FAIL_CHECKSUM FAIL_BOOTSTRAP ARCH
+    unset FONT_PRESENT FAIL_FONT_CACHE FAIL_FONT_PACKAGE FAIL_EXTRACT XDG_DATA_HOME
 }
 # Exercise the macOS system Bash (3.2), not a newer Homebrew shell, in CI.
 run() { /bin/bash "$TMPROOT/install.sh" > "$TMPROOT/output" 2>&1 }
@@ -117,8 +133,11 @@ grep -qF "set -g default-shell \"$TMPROOT/bin/zsh\"" "$HOME/.tmux.conf"
 grep -qF 'TMUX_SESSIONIZER_SEARCH_DIRS' "$HOME/.zshrc"
 [[ -d $HOME/work && -d $HOME/.tmux/plugins/tmux/.git ]]
 [[ $(grep -c '^git clone' "$TMPROOT/calls") == 3 ]]
-no_calls '^curl '
-ok 'fresh install sets up config, shell and all three plugins; current tools need no downloads'
+[[ $(grep -c '^curl ' "$TMPROOT/calls") == 1 ]]
+grep -q 'nerd-fonts/releases/download/v3.5.1/JetBrainsMono.tar.xz' "$TMPROOT/calls"
+[[ -f $HOME/.local/share/fonts/JetBrainsMonoNerdFont/JetBrainsMonoNerdFontMono-Regular.ttf ]]
+[[ -f $HOME/.local/share/fonts/JetBrainsMonoNerdFont/OFL.txt && -f $HOME/font-ready ]]
+ok 'fresh install sets up config, shell, plugins and a verified user-local Nerd Font'
 
 print '# user customization' >> "$HOME/.tmux.conf"
 cp "$HOME/.tmux.conf" "$TMPROOT/expected.conf"
@@ -127,7 +146,35 @@ run
 cmp "$HOME/.tmux.conf" "$TMPROOT/expected.conf"
 cmp "$HOME/.zshrc" "$TMPROOT/expected.zshrc"
 [[ $(grep -c '^git clone' "$TMPROOT/calls") == 3 ]]
-ok 're-run preserves edits, adds no duplicate shell lines and does not re-clone'
+[[ $(grep -c '^curl ' "$TMPROOT/calls") == 1 ]]
+ok 're-run preserves edits and does not re-clone or re-download the installed font'
+
+fresh
+export FONT_PRESENT=1
+run
+no_calls '^(curl|fc-cache) '
+ok 'an existing Nerd Font is reused without downloading or replacing it'
+
+fresh
+export XDG_DATA_HOME="$HOME/custom data"
+mkdir -p "$XDG_DATA_HOME/fonts"
+print 'keep me' > "$XDG_DATA_HOME/fonts/other.ttf"
+run
+[[ -f $XDG_DATA_HOME/fonts/JetBrainsMonoNerdFont/JetBrainsMonoNerdFontMono-Regular.ttf ]]
+[[ $(<"$XDG_DATA_HOME/fonts/other.ttf") == 'keep me' ]]
+ok 'Ubuntu respects XDG_DATA_HOME and preserves unrelated fonts'
+
+for failure in FAIL_DOWNLOAD FAIL_CHECKSUM FAIL_EXTRACT FAIL_FONT_CACHE; do
+    fresh
+    export "$failure=1"
+    expect_failure
+    [[ ! -e $HOME/.tmux.conf ]]
+    if [[ $failure == FAIL_DOWNLOAD || $failure == FAIL_CHECKSUM ]]; then
+        no_calls '^(tar|fc-cache) '
+        [[ ! -e $HOME/.local/share/fonts ]]
+    fi
+done
+ok 'font download, checksum, extraction and cache failures stop installation'
 
 for config in .tmux.conf .config/tmux/tmux.conf; do
     fresh
@@ -162,7 +209,7 @@ for arch in amd64 arm64; do
     run
     grep -q '^make install' "$TMPROOT/calls"
     grep -q "fzf-0.77.0-linux_${arch}.tar.gz" "$TMPROOT/calls"
-    [[ $(grep -c '^sha256sum ' "$TMPROOT/calls") == 2 ]]
+    [[ $(grep -c '^sha256sum ' "$TMPROOT/calls") == 3 ]]
 done
 ok 'old Ubuntu tools trigger verified tmux and fzf upgrades on amd64 and arm64'
 
@@ -193,6 +240,7 @@ fresh
 printf 'ID=arch\n' > "$TMPROOT/os-release"
 run
 grep -q '^pacman -Syu --needed .*github-cli' "$TMPROOT/calls"
+grep -q '^pacman .*ttf-jetbrains-mono-nerd' "$TMPROOT/calls"
 no_calls '^(apt-get|dpkg|brew|curl) '
 [[ -f $HOME/.tmux.conf ]]
 ok 'Arch uses a full pacman upgrade and the github-cli package, not Ubuntu tooling'
@@ -205,6 +253,7 @@ for prefix in "$TMPROOT/intel" "$TMPROOT/opt/homebrew"; do
     ln -s "$TMPROOT/bin/stub" "$BREW_PREFIX/bin/zsh"
     run
     grep -q '^brew install tmux fzf git zsh jq gh direnv neovim$' "$TMPROOT/calls"
+    grep -q '^brew install --cask font-jetbrains-mono-nerd-font$' "$TMPROOT/calls"
     grep -qF "set -g default-shell \"$BREW_PREFIX/bin/zsh\"" "$HOME/.tmux.conf"
     grep -qF "$BREW_PREFIX/bin:$BREW_PREFIX/sbin:" "$HOME/.zshrc"
     no_calls '^(sudo|apt-get|pacman|dpkg|curl) '
@@ -241,6 +290,12 @@ for platform in arch macos; do
     [[ ! -e $HOME/.tmux.conf ]]
 done
 ok 'Homebrew and pacman failures are fatal'
+
+fresh
+export KERNEL=Darwin FAIL_FONT_PACKAGE=1
+expect_failure
+[[ ! -e $HOME/.tmux.conf ]]
+ok 'Homebrew font installation failure is fatal'
 
 fresh
 export KERNEL=Darwin INSTALL_TEST_EUID=0

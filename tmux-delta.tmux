@@ -320,6 +320,7 @@ tmux set-option -g status-right "#(${SCRIPTS}/tmux-kube-status-refresh.sh >/dev/
 # Top bar  (format[0]): session pills on left, right-side modules on right.
 # Bottom bar (format[1]): repo pill + window list on left, kube context on right.
 tmux set-option -g status 2
+tmux set-option -g status-position top
 # Two independent icon slots per pill: the apex marker (@apex_role == manager)
 # and the per-agent icons (@agent_icons, one glyph per agent pane, built by
 # scripts/agent-icons-refresh.sh). A manager session that also runs an agent

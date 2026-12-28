@@ -4,7 +4,7 @@ set -euo pipefail
 
 if [[ ${1:-} == --help ]]; then
     echo 'Usage: bash install.sh'
-    echo 'Installs dependencies and plugins on Ubuntu 22.04+, Arch Linux or macOS,'
+    echo 'Installs dependencies, plugins and JetBrains Mono Nerd Font on Ubuntu 22.04+, Arch Linux or macOS,'
     echo 'creates ~/.tmux.conf, bootstraps Homebrew on macOS if needed,'
     echo 'and appends shell setup to ~/.zshrc. Refuses an existing tmux config.'
     exit 0
@@ -56,11 +56,11 @@ case $platform in
     ubuntu)
         tool_path=/usr/local/bin
         "${sudo_cmd[@]}" apt-get update
-        "${sudo_cmd[@]}" apt-get install -y ca-certificates curl git tmux fzf zsh jq gh direnv neovim ;;
+        "${sudo_cmd[@]}" apt-get install -y ca-certificates curl git tmux fzf zsh jq gh direnv neovim fontconfig xz-utils ;;
     arch)
         tool_path=/usr/bin
         echo "Arch requires a full system upgrade; review pacman's confirmation prompt."
-        "${sudo_cmd[@]}" pacman -Syu --needed ca-certificates curl git tmux fzf zsh jq github-cli direnv neovim ;;
+        "${sudo_cmd[@]}" pacman -Syu --needed ca-certificates curl git tmux fzf zsh jq github-cli direnv neovim fontconfig ttf-jetbrains-mono-nerd ;;
     macos)
         (( EUID != 0 )) || fail 'Run as your normal user; Homebrew must not run as root.'
         # An existing Homebrew may not yet be on PATH (especially on Apple Silicon).
@@ -75,21 +75,22 @@ case $platform in
         brew_prefix=$(brew --prefix)
         tool_path="$brew_prefix/bin:$brew_prefix/sbin"
         export PATH="$tool_path:$PATH"
-        brew install tmux fzf git zsh jq gh direnv neovim ;;
+        brew install tmux fzf git zsh jq gh direnv neovim
+        brew install --cask font-jetbrains-mono-nerd-font ;;
 esac
 export PATH="$tool_path:$PATH"
 hash -r
 # Verify pinned upstream archives before extracting or installing anything.
 download() {
-    curl -fL --retry 3 "$1" -o "$tmp/archive.tar.gz"
-    printf '%s  %s\n' "$2" "$tmp/archive.tar.gz" | sha256sum -c -
+    curl -fL --retry 3 "$1" -o "$tmp/archive.tar"
+    printf '%s  %s\n' "$2" "$tmp/archive.tar" | sha256sum -c -
 }
 
 if [[ $platform == ubuntu ]] && ! version_at_least "$(tmux -V | awk '{print $2}')" 3 6; then
     "${sudo_cmd[@]}" apt-get install -y build-essential pkg-config libevent-dev libncurses-dev bison
     download 'https://github.com/tmux/tmux/releases/download/3.6a/tmux-3.6a.tar.gz' \
         b6d8d9c76585db8ef5fa00d4931902fa4b8cbe8166f528f44fc403961a3f3759
-    tar -xzf "$tmp/archive.tar.gz" -C "$tmp"
+    tar -xzf "$tmp/archive.tar" -C "$tmp"
     (
         cd "$tmp/tmux-3.6a"
         ./configure --prefix=/usr/local
@@ -109,13 +110,26 @@ if [[ $platform == ubuntu ]] && ! version_at_least "$(fzf --version | awk '{prin
     esac
     download "https://github.com/junegunn/fzf/releases/download/v0.77.0/fzf-0.77.0-linux_${arch}.tar.gz" "$checksum"
     mkdir "$tmp/fzf"
-    tar -xzf "$tmp/archive.tar.gz" -C "$tmp/fzf"
+    tar -xzf "$tmp/archive.tar" -C "$tmp/fzf"
     "${sudo_cmd[@]}" install -m 755 "$tmp/fzf/fzf" /usr/local/bin/fzf
     hash -r
 fi
 
 version_at_least "$(tmux -V | awk '{print $2}')" 3 6 || fail 'tmux >= 3.6 is required; check your packages and PATH.'
 version_at_least "$(fzf --version | awk '{print $1}')" 0 45 || fail 'fzf >= 0.45 is required; check your packages and PATH.'
+
+# Ubuntu has no Nerd Font package on all supported releases; keep it user-local.
+if [[ $platform == ubuntu ]] && ! fc-match -f '%{family}\n' 'JetBrainsMono Nerd Font Mono' \
+    | grep -qF 'JetBrainsMono Nerd Font Mono'; then
+    download 'https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/JetBrainsMono.tar.xz' \
+        04d5e8f903693f9dd13e16f867e994834e681eb3c72c0d337a770dcda09010cf
+    mkdir "$tmp/nerdfont"
+    tar -xJf "$tmp/archive.tar" -C "$tmp/nerdfont"
+    font_dir="${XDG_DATA_HOME:-$HOME/.local/share}/fonts/JetBrainsMonoNerdFont"
+    mkdir -p "$font_dir"
+    cp "$tmp/nerdfont"/JetBrainsMonoNerdFontMono-*.ttf "$tmp/nerdfont/OFL.txt" "$font_dir/"
+    fc-cache -f "$font_dir"
+fi
 
 plugins="$HOME/.tmux/plugins"
 mkdir -p "$plugins"
@@ -163,7 +177,10 @@ Press Ctrl-g for the picker. Put projects in ~/work (or change
 TMUX_SESSIONIZER_SEARCH_DIRS in ~/.zshrc).
 
 For GitHub features, run: gh auth login
-Choose a Nerd Font in your terminal for status-bar icons.
+JetBrains Mono Nerd Font is installed. In your terminal preferences, select
+"JetBrainsMono Nerd Font Mono" as the font for status-bar icons.
+Terminal preferences are not changed automatically. If using SSH, the font
+must also be installed and selected on the machine running your terminal.
 Coding agents are not installed; hooks are wired when tmux-delta loads.
 Your login shell and any running tmux server have not been changed.
 EOF
