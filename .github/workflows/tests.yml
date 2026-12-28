@@ -40,6 +40,14 @@ jobs:
           echo "suites=$suites" >> "$GITHUB_OUTPUT"
           echo "$suites"
 
+  installer-macos:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      # Mock package operations, but exercise the system Bash 3.2 and BSD tools.
+      - run: zsh tests/install.test.sh
+
   test:
     needs: discover
     name: ${{ matrix.suite }}

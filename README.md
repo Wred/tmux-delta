@@ -17,7 +17,7 @@ A tmux plugin providing a unified session/worktree/issue/PR picker and a dynamic
 
 **Required:**
 - tmux ≥ 3.6
-- fzf
+- fzf ≥ 0.45 (the picker uses `transform` actions)
 - git
 - jq (PR/issue formatting, most scripts, and all of apex mode)
 - zsh (picker and gwt scripts use zsh-specific syntax)
@@ -31,12 +31,60 @@ A tmux plugin providing a unified session/worktree/issue/PR picker and a dynamic
 - a coding agent — `claude`, `pi`, `codex`, or `opencode` (see Coding agent below; others work via the fallback adapter)
 - Nerd Fonts — icons in status bar
 
+## Quick install (Ubuntu, macOS, Arch)
+
+On a clean **Ubuntu 22.04+**, **Arch Linux**, or **Homebrew-supported macOS**
+account, run the [installer](install.sh) as your normal user (not `sudo bash`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Wred/tmux-delta/main/install.sh \
+  -o tmux-delta-install.sh &&
+bash tmux-delta-install.sh
+```
+
+This downloads the complete script before executing it. To inspect it first,
+run the download and `bash` commands separately. To pin the installer version,
+replace `main` in the URL with a commit SHA.
+
+From an existing checkout, just run `bash install.sh`.
+If `curl` is missing, install it first:
+- Ubuntu: `sudo apt-get update && sudo apt-get install -y curl`
+- Arch: `sudo pacman -Syu --needed curl`
+- macOS includes curl.
+
+The installer selects the native package manager:
+- **Ubuntu:** apt, with the version fallbacks described below.
+- **macOS:** Homebrew, bootstrapped with its official installer if absent. This
+  may prompt for your password and install Apple's Command Line Tools. Both
+  Intel and Apple Silicon paths are detected and added to the shell setup.
+- **Arch:** `pacman -Syu --needed`, including a **full system upgrade** to avoid
+  unsupported partial upgrades. Pacman's confirmation prompt is kept.
+
+It installs the required tools plus `gh`, `direnv` and Neovim; clones TPM,
+tmux-delta and Catppuccin v2; creates `~/.tmux.conf` from the example; and adds
+the PATH, worktree helpers and `~/work` search directory to `~/.zshrc`
+(or `$ZDOTDIR/.zshrc`). It uses zsh inside tmux without changing your login shell.
+No TPM key sequence is needed. Start a fresh terminal and run `tmux new -s delta`;
+**Ctrl-g** opens the picker.
+
+When Ubuntu's packages are too old, it builds tmux 3.6a and installs a pinned fzf
+binary (amd64/arm64), verifying archive checksums first. These go in
+`/usr/local`, ahead of the apt versions; apt will not update those copies.
+The installer refuses an existing tmux config unless it created it, and re-runs
+leave existing clones and installer-created config alone (it is not a plugin
+updater; system dependencies may be upgraded). It does not reload or stop a
+running tmux server.
+
+You still choose a **Nerd Font in your terminal**, run `gh auth login` for GitHub
+features, and install your preferred coding agent separately. Agent hooks are
+wired automatically when tmux-delta loads.
+
 ## Clean install
 
 Starting from a machine with no tmux setup. Each step links to the section that
 covers it in full.
 
-1. **Install the tools.** tmux ≥ 3.6, fzf, git and zsh are required; `gh`, `jq`
+1. **Install the tools.** tmux ≥ 3.6, fzf ≥ 0.45, git, jq and zsh are required; `gh`
    and a [Nerd Font](https://www.nerdfonts.com/) are strongly recommended. See
    [Requirements](#requirements). On macOS:
    `brew install tmux fzf git zsh gh jq`.
