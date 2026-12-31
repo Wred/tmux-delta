@@ -176,7 +176,7 @@ print "\none per Claude, for as long as Claude lives"
 reset
 print -r -- 'zsh -f "$T/scripts/apex-claude-wait.sh" stop </dev/null 2>/dev/null &
 for i in {1..100}; do [[ $(<"$LOG/tmux") == *@apex_waiter* ]] && break; sleep 0.1; done
-zsh -f "$T/scripts/apex-claude-wait.sh" stop</dev/null 2>/dev/null; print $? > "$LOG/rc"; wait' > "$T/two.zsh"
+zsh -f "$T/scripts/apex-claude-wait.sh" stop </dev/null 2>/dev/null; print $? > "$LOG/rc"; wait' > "$T/two.zsh"
 ( claude -f "$T/two.zsh" & )
 ends "a second waiter leaves at once" 0
 reset; start; holds "a waiter"
