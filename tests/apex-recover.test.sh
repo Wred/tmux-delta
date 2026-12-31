@@ -1431,6 +1431,53 @@ lacks "…without invoking the picker" "must not be called" "$out"
 contains "…and kills the orphaned session instead" "kill-session -t dead-session" \
 	"$(cat "$STUB/log")"
 
+# ─── reap after recover (issue #107) ─────────────────────────────────
+
+# reap ignores a PR that closed before the member was spawned, so recover must
+# not restart that clock: a PR merged while the member was down is still its own.
+
+print "\nreap after recover"
+
+mv "$APEX_ROOT/$MANAGER/members" "$TMPROOT/members.kept"
+mkdir -p "$APEX_ROOT/$MANAGER/members"
+
+DOWN_WT="$TMPROOT/wt/down-issue-5"
+RBIN="$TMPROOT/reapbin"; mkdir -p "$RBIN"
+ln -sf "$REAL_GIT" "$RBIN/git"
+(
+	export PATH="$RBIN:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+	git init -q --bare "$TMPROOT/down.git"
+	git init -q "$DOWN_WT"
+	cd "$DOWN_WT" || exit
+	git checkout -qb down
+	git -c user.email=t@t -c user.name=t commit -q --allow-empty -m work
+	git remote add origin "$TMPROOT/down.git"
+	git push -q origin down
+) >/dev/null 2>&1
+DOWN_HEAD=$("$REAL_GIT" -C "$DOWN_WT" rev-parse HEAD)
+
+# Spawned 2026-01-01, merged 2026-02-01, recovered now.
+member "down-issue-5:%30" "$(jq -nc --arg wt "$DOWN_WT" \
+	'{role:"worker", worktree:$wt, issue:"5", agent:"claude", spawned_at:1767225600}')"
+cat > "$RBIN/gh" <<EOF
+#!/bin/sh
+echo '[{"number":6,"state":"MERGED","headRefOid":"$DOWN_HEAD","closedAt":"2026-02-01T00:00:00Z"}]'
+EOF
+chmod +x "$RBIN/gh"
+
+apex recover --yes "down-issue-5:%30" >/dev/null 2>&1
+rec=$(cat "$APEX_ROOT/$MANAGER/members/"down-issue-5:*.json)
+eq "recover keeps the original spawn time" 1767225600 \
+	"$(print -r -- "$rec" | jq -r '.spawned_at')"
+eq "…and records when it recovered" number \
+	"$(print -r -- "$rec" | jq -r '.recovered_at | type')"
+out=$(PATH="$RBIN:$PATH" apex reap 2>&1)
+contains "a recovered member whose PR merged while down is found" "pr=#6" "$out"
+contains "…and offered" "1 member(s) finished" "$out"
+
+rm -f "$APEX_ROOT/$MANAGER/members/"*.json
+mv "$TMPROOT/members.kept/"*.json "$APEX_ROOT/$MANAGER/members/"
+
 # ─── 10. every harness resumes its own recorded conversation ─────────
 
 print "\nrecover: non-claude harnesses"

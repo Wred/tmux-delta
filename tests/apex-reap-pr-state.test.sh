@@ -42,7 +42,7 @@ WT="$TMPROOT/wt"; mkdir -p "$WT"
 
 facts_for() {  # facts_for <pr-number> <cached-pr-state>
 	jq -nc --arg wt "$WT" --arg pn "$1" --arg ps "$2" \
-		'{worktree:$wt, pr_number:$pn, pr_state:$ps, alive:true}'
+		'{worktree:$wt, pr_number:$pn, pr_state:$ps, alive:true, spawned_at:"1000"}'
 }
 
 print "\n_reap_live_pr_state"
@@ -65,7 +65,7 @@ eq "…and is never marked unknown" false \
 cat > "$BIN/gh" <<'EOF'
 #!/bin/sh
 case "$*" in
-	*"pr view"*) echo MERGED ;;
+	*"pr view"*) echo '{"state":"MERGED","closedAt":"2026-01-01T00:00:00Z"}' ;;
 	*) exit 1 ;;
 esac
 EOF
@@ -119,6 +119,7 @@ cat > "$BIN/gh" <<'EOF'
 #!/bin/sh
 case "$*" in
 	"pr list --head fix-107 --state all"*) [ -n "$GH_PRS" ] && printf '%s\n' "$GH_PRS" ;;
+	"pr view 50 "*) [ -n "$GH_VIEW" ] && printf '%s\n' "$GH_VIEW" ;;
 	*) exit 1 ;;
 esac
 EOF
@@ -137,7 +138,8 @@ git -C "$REPO" push -q origin fix-107
 HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
 
 for pane role in %1 worker %2 reviewer; do
-	jq -n --arg wt "$REPO" --arg role "$role" '{role:$role, worktree:$wt}' \
+	# Spawned 2026-01-01T00:00:00Z.
+	jq -n --arg wt "$REPO" --arg role "$role" '{role:$role, worktree:$wt, spawned_at:1767225600}' \
 		> "$MEMBERS/team:${pane}.json"
 done
 
@@ -146,7 +148,8 @@ source "$SCRIPTS/lib/pr-cache.sh"
 pr_cache_write "$REPO" fix-107 '{"pr_number":null,"icons":""}'
 
 reap() { GH_PRS="$1" PATH="$BIN:$PATH" "$SCRIPTS/tmux-apex.sh" reap 2>&1 }
-pr() { print -r -- "{\"number\":$1,\"state\":\"$2\",\"headRefOid\":\"$3\"}" }
+AFTER=2026-02-01T00:00:00Z BEFORE=2025-12-01T00:00:00Z
+pr() { print -r -- "{\"number\":$1,\"state\":\"$2\",\"headRefOid\":\"$3\",\"closedAt\":\"${4-$AFTER}\"}" }
 
 out=$(reap "[$(pr 108 MERGED "$HEAD_SHA")]")
 has "a merged worker with no cached PR number is found" "team:%1  — " "$out"
@@ -164,6 +167,32 @@ eq "so is one with an open PR" "Nothing to reap." \
 	"$(reap "[$(pr 108 OPEN "$HEAD_SHA")]")"
 eq "an earlier merged PR on the same branch name is not this member's" \
 	"Nothing to reap." "$(reap "[$(pr 50 MERGED 0000000000000000000000000000000000000000)]")"
+
+# A reused branch with no new commit yet: the head matches the old PR.
+eq "a PR closed before the member was spawned is not its own" \
+	"Nothing to reap." "$(reap "[$(pr 50 MERGED "$HEAD_SHA" "$BEFORE")]")"
+has "an unreadable close time is unknown" "Could not determine PR state for 2" \
+	"$(reap "[$(pr 108 MERGED "$HEAD_SHA" "")]")"
+
+# The same checks with a number already cached.
+pr_cache_write "$REPO" fix-107 '{"pr_number":50,"state":"MERGED","icons":""}'
+view() { print -r -- "{\"state\":\"MERGED\",\"closedAt\":\"$1\"}" }
+eq "a cached PR closed before the spawn is not offered" \
+	"Nothing to reap." "$(GH_VIEW=$(view "$BEFORE") reap "[]")"
+has "…and the member's own PR is still looked up" "pr=#108" \
+	"$(GH_VIEW=$(view "$BEFORE") reap "[$(pr 108 MERGED "$HEAD_SHA")]")"
+has "a cached PR closed after the spawn is offered" "2 member(s) finished" \
+	"$(GH_VIEW=$(view "$AFTER") reap "[]")"
+has "a cached MERGED that gh cannot confirm is unknown, not offered" \
+	"Could not determine PR state for 2" "$(reap "[]")"
+has "a cached PR with an unreadable close time is unknown" \
+	"Could not determine PR state for 2" "$(GH_VIEW=$(view "") reap "[]")"
+
+for pane in %1 %2; do
+	jq -n --arg wt "$REPO" '{role:"worker", worktree:$wt}' > "$MEMBERS/team:${pane}.json"
+done
+has "a member with no spawn time is unknown" "Could not determine PR state for 2" \
+	"$(GH_VIEW=$(view "$AFTER") reap "[]")"
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

@@ -227,6 +227,10 @@ eq "the default threshold has not been reached at 899s" "" "$(_apex_pending_sig 
 member_started 'w:%7' starting 0 -1 901
 eq "…and has at 901s" "w:%7#0" "$(_apex_pending_sig "$MGR")"
 
+# recover keeps the original spawned_at, so the new pane's clock is recovered_at.
+apex_member_merge "$MGR" 'w:%7' "{\"recovered_at\":$(date +%s)}"
+eq "a member just recovered is not a stalled start" "" "$(_apex_pending_sig "$MGR")"
+
 # Gated on seq, not on status alone: a member that has run turns has a live
 # agent, and whatever put it back at `starting` is a different problem than
 # "it never started".

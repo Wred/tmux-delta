@@ -98,5 +98,34 @@ eq "the git status script leaves an expired entry to the PR script" \
 PATH="$BIN:$PATH" bash "$SCRIPTS/tmux-pr-status-refresh.sh" >/dev/null 2>&1
 eq "an expired entry is fetched again" 108 "$(jq -r '.pr_number' "$ENTRY")"
 
+# What tmux-git-status-refresh.sh writes on a miss: new, but with no icons.
+pr_cache_write "$REPO" topic '{"pr_number":108,"title":"t"}'
+PATH="$BIN:$PATH" bash "$SCRIPTS/tmux-pr-status-refresh.sh" >/dev/null 2>&1
+eq "a new entry without icons is replaced" true "$(jq 'has("icons")' "$ENTRY")"
+
+# tmux now records what the pill is set to.
+cat > "$BIN/tmux" <<'EOF'
+#!/bin/sh
+case "$*" in
+	list-sessions*) echo team ;;
+	*pane_current_path*) echo "$STUB_REPO" ;;
+	"set-option -t team @pr_icons "*) printf '%s' "$5" > "$PILL" ;;
+esac
+exit 0
+EOF
+export PILL="$TMPROOT/pill"
+stub_gh_fail() { print -r -- "#!/bin/sh"$'\n'"echo '$1' >&2"$'\n'"exit 1" > "$BIN/gh" }
+
+touch -t 202001010000 "$ENTRY"
+before=$(<"$ENTRY")
+stub_gh_fail 'error connecting to api.github.com'
+PATH="$BIN:$PATH" bash "$SCRIPTS/tmux-pr-status-refresh.sh" >/dev/null 2>&1
+eq "a failed gh call keeps an expired entry" "$before" "$(<"$ENTRY")"
+eq "…and its pill" "$(jq -r '.icons' "$ENTRY")" "$(cat "$PILL" 2>/dev/null)"
+
+stub_gh_fail 'no pull requests found for branch "topic"'
+PATH="$BIN:$PATH" bash "$SCRIPTS/tmux-pr-status-refresh.sh" >/dev/null 2>&1
+eq "gh saying there is no PR does replace it" null "$(jq '.pr_number' "$ENTRY")"
+
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))
