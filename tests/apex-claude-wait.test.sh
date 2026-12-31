@@ -189,7 +189,7 @@ pkill -TERM -f "^zsh -f $T/scripts/apex-claude-wait"; ends "…stopped by a sign
 
 print "\nreading the draft"
 # Run in a fresh zsh per locale: a hook can be handed LC_ALL=C.
-draft() { LC_ALL=$1 zsh -f -c "$(awk '/^_draft_of\(\)/,/^}/' "$T/scripts/apex-claude-wait.sh")"'; _draft_of "$1"' - "$2" }
+draft() { LC_ALL=$1 zsh -f -c 'source "$1"; _draft_of "$2"' - "$T/scripts/lib/claude-box.sh" "$2" }
 for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 	eq "[$loc] an empty box" "" "$(draft $loc "$EMPTY")"
 	eq "[$loc] the dimmed placeholder" "" "$(draft $loc "$(box "${E}[39m❯$N${E}[2mTry \"fix lint errors\"${E}[0m")")"
