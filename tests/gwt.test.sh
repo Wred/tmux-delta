@@ -1,4 +1,6 @@
 set -u
+source "${0:A:h}/lib/hermetic.zsh"
+
 emulate -L zsh
 
 source "${0:A:h:h}/scripts/gwt.zsh"

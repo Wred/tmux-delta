@@ -8,6 +8,8 @@
 # delete paths stubbed; the real removal of worktrees is the picker's own.
 #
 # Run: tests/delete-here.test.sh
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 

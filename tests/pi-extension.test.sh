@@ -9,6 +9,8 @@
 #
 # Needs node >= 22.6 (type stripping). Run: tests/pi-extension.test.sh
 
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 setopt err_return
@@ -58,10 +60,12 @@ chmod +x "$T/bin/tmux" "$T/scripts/"*.sh
 
 cat > "$T/run.mjs" <<'JS'
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync, readFileSync, utimesSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 
-const T = process.env.T, LOG = process.env.LOG;
+const T = process.env.T;
+// One log directory per case: see start().
+let LOG, cases = 0;
 const ext = await import(join(T, "extensions/pi/tmux-status.ts"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Positive outcomes are awaited, not slept for: a tick spawns processes, and a
@@ -77,7 +81,9 @@ const touchMembers = () => { bump++; utimesSync(members, bump, bump); };
 
 // start(ident) → a live extension instance with a controllable ctx.
 async function start(ident) {
-	rmSync(LOG, { recursive: true, force: true });
+	// Its own log, because a shutdown does not wait for the status call it
+	// makes: that line may arrive during the next case.
+	LOG = process.env.LOG = join(T, `log${++cases}`);
 	mkdirSync(LOG, { recursive: true });
 	process.env.IDENT = ident;
 	const handlers = {}, sent = [], statuses = [];
@@ -266,6 +272,6 @@ console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 JS
 
-export T LOG="$T/log" XDG_CACHE_HOME="$T/cache" TMUX=fake TMUX_PANE=%1
+export T XDG_CACHE_HOME="$T/cache" TMUX=fake TMUX_PANE=%1
 export PATH="$T/bin:$PATH"
 node --experimental-strip-types --no-warnings "$T/run.mjs"

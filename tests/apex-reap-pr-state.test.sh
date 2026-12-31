@@ -10,6 +10,8 @@
 # candidate with a known PR number, and marks the state unknown — not
 # silently falls back to the stale cache — when that lookup fails.
 
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 setopt err_return

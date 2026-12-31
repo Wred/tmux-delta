@@ -20,6 +20,8 @@
 # is sourced with no arguments (its dispatch prints usage and falls through,
 # leaving the functions defined).
 
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 setopt err_return

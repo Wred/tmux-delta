@@ -9,6 +9,8 @@
 #
 # Run: tests/apex-pair.test.sh
 
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 setopt err_return
@@ -575,7 +577,12 @@ jq -c --argjson s "$seq" '.seq = $s' "$MEMBERS/$WORKER.json" > "$TMPROOT/s" \
 	&& mv "$TMPROOT/s" "$MEMBERS/$WORKER.json"
 apex _settle "$WORKER" "$MGR" "$seq" >/dev/null 2>&1 &
 probe_pid=$!
-sleep 2
+# Wait for the stall itself, not a fixed time: on a loaded machine the probe
+# may take longer than any guess to get as far as ls-remote.
+for i in {1..250}; do
+	[[ -e $STUB_GIT.hang ]] && break
+	sleep 0.1
+done
 # `|| true` on both: the suite runs under err_return, and reaping a job that
 # died of a signal is a 143 that must not abort the run.
 kill -TERM $probe_pid 2>/dev/null || true

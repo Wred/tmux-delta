@@ -26,6 +26,8 @@
 #                           own conversation comes back, in its new pane;
 #                           a human `stop` is never undone
 
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 setopt err_return

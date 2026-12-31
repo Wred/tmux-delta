@@ -3,6 +3,8 @@
 # the right default, and shows the keys actually in force.
 #
 # Run: tests/help.test.sh
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 

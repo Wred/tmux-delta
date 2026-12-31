@@ -9,6 +9,8 @@
 #
 # Run: tests/apex-lock.test.sh
 
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 setopt err_return
@@ -28,6 +30,10 @@ eq() {
 }
 
 export XDG_CACHE_HOME="$TMPROOT/cache"
+# The mutex is under test, not how long a writer waits for it. On a loaded
+# machine a fan-out outlasts the 5s default, after which a writer goes ahead
+# unlocked, by design, and loses a field.
+export APEX_LOCK_WAIT=60
 source "$SCRIPTS/lib/apex-state.sh"
 
 MGR=fake-manager

@@ -1,4 +1,6 @@
 set -u
+source "${0:A:h}/lib/hermetic.zsh"
+
 emulate -L zsh
 setopt err_return
 

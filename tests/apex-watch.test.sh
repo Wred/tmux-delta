@@ -10,6 +10,8 @@
 #
 # Run: tests/apex-watch.test.sh
 
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 setopt err_return

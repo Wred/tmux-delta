@@ -2,6 +2,8 @@
 # scripts/tmux-delta-doctor.sh against stubbed tools and a stubbed tmux. PATH is
 # only the stub directory, so "missing" is real: a tool is absent unless the
 # case writes it.
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 
