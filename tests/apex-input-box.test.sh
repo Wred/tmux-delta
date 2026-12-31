@@ -53,7 +53,7 @@ for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 	both "the caret scrolled away" idle "line 15" \
 		"$(print -l -- '─── ↑ 14 more ────────' '  line 15' '  line 16' "$RULE" '  footer')"
 	both "a draft quoting an error is not an interrupt" idle "fix this:" \
-		"$(screen '● ok' "❯${N}fix this:"$'\n  API Error: 500')"
+		"$(screen $'\n● ok\n\n\n' "❯${N}fix this:"$'\n  API Error: 500')"
 	both "an error above the box is one" interrupted "" "$(screen '  ⎿  API Error: 500' "❯$N")"
 
 	print "[$loc] real captures"
@@ -64,7 +64,7 @@ for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 	cap=$(<"$FIX/claude-2.1.358-multiline.ansi")
 	both "multi-line draft" idle "first line of draft" "$cap"
 	eq "…all of it" "first line of draft second line" "$(_box_text_of "$cap")"
-	for f in permission permission-narrow permission-command question; do
+	for f in permission permission-narrow permission-command permission-stash question; do
 		eq "$f dialog" permission-prompt "$(reason_of "$(<"$FIX/claude-2.1.358-$f.txt")")"
 	done
 	r=$(_attention_reason_of "$(<"$FIX/claude-2.1.358-permission.txt")")
@@ -107,6 +107,32 @@ eq "with a left border on the command: reads the same" permission-prompt "$(reas
 r=$(_attention_reason_of "$SIDED")
 eq "…and quotes it" 'rm -rf "$HOME"/* | Dangerous rm operation on critical path | Do you want to proceed?' "${r#*$'\t'}"
 
+STASH=$(<"$FIX/claude-2.1.358-permission-stash.txt")
+print "a prompt with a draft box under it"
+eq "reads as one" permission-prompt "$(reason_of "$STASH")"
+r=$(_attention_reason_of "$STASH")
+eq "…quoting the command, not the draft" \
+	"Bash command | Touch the stash-probe file in the scratchpad path | touch /tmp/scratch/stash-probe | Do you want to proceed?" \
+	"${r#*$'\t'}"
+eq "the draft is still read" "half a thought" "$(_box_line_of "$STASH")"
+
+print "what only looks like a dialog"
+ASKED=$'1. patch the caller\n2. patch the callee\n│ Shall I go on? │'
+QUOTED=$(screen "$ASKED" "❯${N}match the footer esc to cancel")
+eq "the footer phrase typed into the box" idle "$(reason_of "$QUOTED")"
+_dialog_open "$QUOTED" && bad "…does not block a send" "read as a dialog" || ok "…does not block a send"
+CODEX=$(print -l -- '┃ 1.  │ the caller quotes it wrong   ┃' '┃ 2.  │ no test covers it ┃' \
+	'┃ Fix both now?                 ┃' '' '›')
+_dialog_open "$CODEX" && bad "a bordered list with a question does not block a send" "read as a dialog" \
+	|| ok "a bordered list with a question does not block a send"
+
+print "a table above a dialog"
+r=$(_attention_reason_of "$(print -l -- '│ # │ File │' '│ 1 │ a.sh │' '' \
+	"$(<"$FIX/claude-2.1.358-permission.txt")")")
+eq "stays out of the detail" \
+	"Bash command | Touch the permission probe file in the scratchpad | touch /tmp/scratch/perm-probe | Do you want to proceed?" \
+	"${r#*$'\t'}"
+
 print "nothing is typed into a dialog"
 typeset -a SENT
 tmux() {
@@ -120,13 +146,15 @@ send_to() {
 	SCREEN=$1; SENT=(); RC=0
 	_send_to_pane %1 "approve 1" >/dev/null 2>&1 || RC=$?
 }
-for name in BLOCKED SIDED PICKER; do
+for name in BLOCKED SIDED STASH PICKER; do
 	send_to "${(P)name}"
 	eq "$name: refused" 3 "$RC"
 	eq "$name: no key sent, Enter included" "" "$SENT"
 done
 send_to "$(<"$FIX/claude-2.1.358-permission.txt")"
 eq "the captured permission dialog: no key sent" "" "$SENT"
+send_to "$CODEX"
+eq "a bordered list with a question is typed into" "-l -- approve 1 Enter" "${SENT[(r)-l*]} ${SENT[(r)Enter]}"
 send_to "$(screen '● ok' "❯$N")"
 eq "an idle box is typed into" "-l -- approve 1 Enter" "$SENT"
 
@@ -153,6 +181,12 @@ SENT=()
 _apex_watch_tick mgr > "$TMPROOT/tick"
 eq "the watcher defers" "manager has a dialog open; deferring" "$(<"$TMPROOT/tick")"
 eq "…without typing" "" "$SENT"
+tmux() { case $1 in capture-pane) print -r -- "$STASH" ;; send-keys) SENT+=(x) ;; esac }
+_apex_watch_save() { print -r -- "$2" > "$TMPROOT/saved" }
+_apex_watch_tick mgr > "$TMPROOT/tick"
+eq "it defers with a draft under the prompt" "manager has a dialog open; deferring" "$(<"$TMPROOT/tick")"
+eq "…without typing" "" "$SENT"
+eq "…and times the draft afresh" '{"box":"","box_since":0}' "$(<"$TMPROOT/saved")"
 
 print "clearing a multi-line draft"
 # Each C-u takes one line's text or one newline, so five lines take nine.

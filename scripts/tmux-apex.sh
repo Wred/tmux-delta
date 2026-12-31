@@ -223,8 +223,8 @@ _apex_utf8_locale() {
 #
 # Claude Code's box is found by its two rules (lib/claude-box.sh), and its first
 # line with anything on it is the answer, "" for an empty box. Everything below
-# is for panes without that box. There, two things keep the heuristic from firing on ordinary agent output, which
-# is full of lines that begin with a caret (shell transcripts, markdown
+# is for panes without that box. There, two things keep the heuristic from
+# firing on ordinary agent output, which is full of lines that begin with a caret (shell transcripts, markdown
 # blockquotes, diffs):
 #
 #   - Only the bottom of the *visible* pane is read, never scrollback. The
@@ -375,8 +375,13 @@ _box_line_of() {
 # has uncommitted work behind it.
 #
 # Claude Code 2.1.358 draws its dialogs with no frame at all, under a single
-# rule and over a footer ending "esc to cancel". Lines below the rule above the
-# first choice are then read as if framed.
+# rule and over a footer ending "esc to cancel". With text in the input box it
+# draws the box below the dialog instead, with no footer and no caret on a
+# choice, only "Send or clear your message to answer" above the box. Either way,
+# lines below the rule above the first choice are read as if framed.
+#
+# Sets _apex_dialog_sure when the answer is permission-prompt on more than a
+# list and a question, which output can show too: see _dialog_open.
 #
 # Matching is on the dialog's own rendered shape rather than on any message
 # text we choose, because the text belongs to the agent, not to us. Claude
@@ -449,16 +454,43 @@ _attention_reason_of() {
 	# body means the function quietly emits "pat=..." lines into whatever is
 	# reading it (tests/apex-status.test.sh guards exactly that).
 	local cap="$1" line text pat REPLY
-	local -a lines=()
-	for line in ${(f)cap}; do
+	typeset -gi _apex_dialog_sure=0
+	# Blank lines stay, so that _claude_box's line numbers hold here.
+	local -a lines=() filled=()
+	for line in "${(@f)cap}"; do
 		_strip_escapes "$line"
 		lines+=("$REPLY")
+		[[ $REPLY == *[^[:space:]]* ]] && filled+=(${#lines})
 	done
 
-	# An unframed dialog: from the rule above its "1." down to the footer.
-	integer dialog=0 i footer=0
-	if (( ${#lines} )) && [[ ${(L)${(j: :)lines[-4,-1]}//[[:space:]]##/ } == *"esc to cancel"* ]]; then
-		for (( i = ${#lines}; i > 0; i-- )); do
+	# Claude Code's input box, whose lines are a draft rather than output.
+	integer box_first=0 box_last=0 stashed=0 cancel=0 i
+	_claude_input "$cap" && box_first=$claude_box_first box_last=$claude_box_last
+
+	# The hint over a box that has a dialog above it, wrapped or not.
+	local above="" footer=""
+	local -i seen=0
+	for (( i = box_first - 1; i > 0 && seen < 3; i-- )); do
+		[[ $lines[i] == *[^[:space:]]* ]] || continue
+		above="${lines[i]##[[:space:]]#} $above"
+		(( ++seen ))
+		[[ ${above//[[:space:]]##/ } == "Send or clear your message to answer"* ]] && stashed=1
+	done
+
+	# The key hints are looked for outside the box: a draft may quote them.
+	for i in $filled; do
+		(( i > box_last )) && footer+=" $lines[i]"
+		(( i >= ${filled[-4]:-1} && i > box_last )) || footer=""
+	done
+	[[ ${(L)footer//[[:space:]]##/ } == *"esc to cancel"* ]] && cancel=1
+	# Under two rules but over those hints is no input box.
+	(( cancel && ! stashed )) && box_first=0 box_last=0
+
+	# An unframed dialog: from the rule above its "1." down.
+	integer dialog=0 end=${#lines}
+	(( stashed )) && end=$(( box_first - 1 ))
+	if (( cancel || stashed )); then
+		for (( i = end; i > 0; i-- )); do
 			if (( ! dialog )); then
 				[[ $lines[i] == [[:space:]]#(❯[[:space:]]#|)1.[[:space:]]* ]] && dialog=i
 			elif [[ $lines[i] == ───* ]]; then
@@ -471,24 +503,18 @@ _attention_reason_of() {
 			(( i < dialog )) || i=0
 		fi
 		(( dialog )) && dialog=$(( i + 1 ))
-		footer=${#lines}
 	fi
 
-	# Claude Code's input box, whose lines are a draft rather than output.
-	integer box_first=0 box_last=0
-	if (( ! dialog )) && _claude_input "$cap"; then
-		box_first=$claude_box_first box_last=$claude_box_last
-	fi
-
-	# The bottom of the pane, or the whole of a dialog taller than that.
-	integer from=$(( ${#lines} > 30 ? ${#lines} - 29 : 1 ))
-	(( dialog && dialog < from )) && from=$dialog
+	# A dialog whole, whatever its height and nothing above it; otherwise the
+	# bottom of the pane.
+	integer from=${filled[-30]:-1}
+	(( dialog )) && from=$dialog
 
 	local -i choices=0
 	local question="" caret_seen="" sel_seen="" interrupt="" bare=""
 	local -a detail=()
 	(( box_first )) && caret_seen=1
-	for (( i = from; i <= ${#lines}; i++ )); do
+	for (( i = from; i <= end; i++ )); do
 		(( box_first && i >= box_first && i <= box_last )) && continue
 		line=$lines[i]
 		local framed=""
@@ -500,7 +526,8 @@ _attention_reason_of() {
 		if (( dialog && i >= dialog )); then
 			framed=1
 			# Its own rules and key hints say nothing about what is asked.
-			[[ $text == (─|╌)* || ${text:l} == *"esc to cancel"* ]] && continue
+			[[ $text == (─|╌)* || ${text:l} == *"esc to cancel"* \
+				|| $text == "Send or clear your"* ]] && continue
 		fi
 
 		# Every dialog signal below is gated on `framed`, because the dialog
@@ -581,10 +608,11 @@ _attention_reason_of() {
 	# stays uncaret-ed on purpose: it is the fallback for a dialog whose caret
 	# did not render, and it pays for that looseness with an explicit question
 	# line, which a table has no reason to carry.
-	# Claude Code's input box on screen means no dialog has replaced it, whatever
-	# the output above it quotes.
-	if (( ! box_first )) && { { (( choices >= 2 )) && [[ -n $sel_seen ]] } \
-	   || { (( choices >= 1 )) && [[ -n $question ]] } }; then
+	# Otherwise Claude Code's input box on screen means no dialog has replaced
+	# it, whatever the output above it quotes.
+	if (( stashed )) || { (( ! box_first )) && { { (( choices >= 2 )) && [[ -n $sel_seen ]] } \
+	   || { (( choices >= 1 )) && [[ -n $question ]] } } }; then
+		(( stashed || cancel || ${#sel_seen} )) && _apex_dialog_sure=1
 		local d
 		# Oldest-first, capped: the dialog's first lines name the tool and the
 		# operation, and a ping line has to stay a line. Capped before the
@@ -623,8 +651,10 @@ _pane_attention_reason() {
 }
 
 # _dialog_open <capture> — is a dialog on screen, where typed text picks options
-# and Enter confirms one? Wider than permission-prompt: it also takes a dialog
-# with no numbered choices, which has only its caret and footer to show.
+# and Enter confirms one? Not the same question as permission-prompt. Refusing
+# to type takes more than the label does: a bordered list with a question in a
+# codex or opencode pane would otherwise block delivery while it is on screen. A
+# dialog with no numbered choices has only its caret and footer to show.
 _dialog_open() {
 	setopt localoptions extendedglob
 	local -x LC_ALL
@@ -632,7 +662,9 @@ _dialog_open() {
 	[[ -z $LC_ALL ]] && unset LC_ALL
 	local line REPLY
 	local -a lines=()
-	[[ $(_attention_reason_of "$1") == permission-prompt* ]] && return 0
+	# Not in $(…): _apex_dialog_sure has to survive the call.
+	_attention_reason_of "$1" >/dev/null
+	(( _apex_dialog_sure )) && return 0
 	_claude_input "$1" && return 1
 	for line in ${(f)1}; do
 		_strip_escapes "$line"
@@ -5685,6 +5717,8 @@ _apex_watch_tick() {
 		return 0
 	fi
 	if _pane_dialog_open "$pane"; then
+		# A draft that sat under the dialog was not abandoned: time it afresh.
+		_apex_watch_save "$manager" '{"box":"","box_since":0}' || true
 		print -r -- "manager has a dialog open; deferring"
 		return 0
 	fi
