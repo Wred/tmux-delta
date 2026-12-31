@@ -54,11 +54,14 @@ eq "stdin is closed"                      ""     "$(got stdin)"
 [[ ! -e $(got home) ]] && ok "…and removed on exit" || bad "…and removed on exit" "$(got home)"
 
 print "\nevery suite"
+line='source "${0:A:h}/lib/hermetic.zsh"'
 missing=()
 for f in "$ROOT"/tests/*.test.sh; do
-	grep -qxF 'source "${0:A:h}/lib/hermetic.zsh"' "$f" || missing+=(${f:t})
+	grep -qxF "$line" "$f" || missing+=(tests/${f:t})
 done
-eq "sources the preamble" "" "$missing"
+if (( ! $#missing )); then ok "sources the preamble"
+else bad "sources the preamble" "add this line, on its own, below the header comment of $missing:
+       $line"; fi
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))
