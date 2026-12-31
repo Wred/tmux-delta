@@ -104,6 +104,15 @@ done_in() {
 ends()  { done_in 8 || true; eq "$1" "$2" "$RC" }
 holds() { done_in 3 || true; eq "$1" running "$RC" }
 event() { print -r -- "[apex] session=w:%5 status=idle" > "$LOG/pending"; touch "$XDG_CACHE_HOME/tmux-delta/apex/mgr/members" }
+# Wait until the waiter has advertised, by when it holds its lock and has its
+# trap. A loaded machine can take longer than `holds` to get the hook that far.
+advertised() {
+	local -i i
+	for (( i = 0; i < 100; i++ )); do
+		[[ $(<"$LOG/tmux") == *@apex_waiter* ]] && break
+		sleep 0.1
+	done
+}
 
 print "where it stays out"
 reset; event; TMUX= start;                          ends "outside tmux it does nothing" 0
@@ -121,8 +130,7 @@ eq "…which takes no events" "" "$(<"$LOG/notify")"
 
 print "\nmanager"
 reset; start; holds "it waits while nothing is pending"
-# A loaded machine may take longer than that to get the hook as far as this.
-for i in {1..100}; do [[ $(<"$LOG/tmux") == *@apex_waiter* ]] && break; sleep 0.1; done
+advertised
 contains "it advertises Claude's pid" "set-option -p -t %1 @apex_native_delivery $(<"$LOG/claude.pid")" "$(<"$LOG/tmux")"
 contains "and its own" "@apex_waiter" "$(<"$LOG/tmux")"
 event; ends "an event ends it with exit 2, which wakes Claude" 2
@@ -142,9 +150,11 @@ reset; event; print -r -- "${MANAGER}eager" > "$LOG/ident"; print -r -- "$(box "
 start; ends "eager does not wait for a draft" 2
 reset; event; print -r -- "${MANAGER}quiet" > "$LOG/ident"
 start; holds "quiet never wakes"
+advertised
 contains "…but still keeps keystrokes out" @apex_native_delivery "$(<"$LOG/tmux")"
 
 reset; start; holds "a waiter whose pane leaves apex"
+advertised
 print -r -- $'mgr\t%1\t\t\t\t' > "$LOG/ident"; ends "…exits" 0
 contains "…and takes its advertisement back" "set-option -p -u -t %1 @apex_native_delivery" "$(<"$LOG/tmux")"
 
@@ -165,7 +175,8 @@ contains "and reports how far it got" "event injected 4" "$(<"$LOG/apex")"
 print "\none per Claude, for as long as Claude lives"
 reset
 print -r -- 'zsh -f "$T/scripts/apex-claude-wait.sh" stop </dev/null 2>/dev/null &
-sleep 2; zsh -f "$T/scripts/apex-claude-wait.sh" stop </dev/null 2>/dev/null; print $? > "$LOG/rc"; wait' > "$T/two.zsh"
+for i in {1..100}; do [[ $(<"$LOG/tmux") == *@apex_waiter* ]] && break; sleep 0.1; done
+zsh -f "$T/scripts/apex-claude-wait.sh" stop</dev/null 2>/dev/null; print $? > "$LOG/rc"; wait' > "$T/two.zsh"
 ( claude -f "$T/two.zsh" & )
 ends "a second waiter leaves at once" 0
 reset; start; holds "a waiter"
@@ -173,6 +184,7 @@ kill -9 "$(<"$LOG/claude.pid")"
 for (( i = 0; i < 40; i++ )); do pgrep -f "$T/scripts/apex-claude-wait" >/dev/null || break; sleep 0.1; done
 eq "…does not outlive its Claude" "" "$(pgrep -f "$T/scripts/apex-claude-wait" || true)"
 reset; start; holds "a waiter"
+advertised
 pkill -TERM -f "^zsh -f $T/scripts/apex-claude-wait"; ends "…stopped by a signal is not reported as a failure" 0
 
 print "\nreading the draft"

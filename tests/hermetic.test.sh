@@ -31,12 +31,20 @@ ln -s "$(command -v zsh)" "$T/claude"
 cat > "$T/suite.zsh" <<EOF
 source "$ROOT/tests/lib/hermetic.zsh"
 source "$ROOT/scripts/lib/agent-session.sh"
+# Every kind of subshell that calls exit. None may take the isolation with it.
+x=\$(exit 0); (exit 0); exit 0 | :; { exit 0 } & wait
+sleep 0.5
 print -r -- "agent=\$(delta_agent_self || print none)"
 print -r -- "session=\$(delta_agent_session_id || print none)"
 print -r -- "below=\$("$T/claude" -f -c 'source "$ROOT/scripts/lib/agent-session.sh"; delta_agent_self; :')"
 print -r -- "vars=\${TMUX-}\${TMUX_PANE-}\${APEX_ROOT-}\${XDG_CACHE_HOME-}"
 print -r -- "home=\$HOME"
+[[ -d \$HOME ]] && print "kept=yes"
 print -r -- "stdin=\$(cat)"
+# With the directory gone, tmux must still not fall back to the caller's server.
+# The label is one nothing uses, so a fallback would find no server either.
+[[ \$_hermetic == */dh.* ]] && rm -rf "\$_hermetic"
+print -r -- "tmux=\$(tmux -L dh-probe-\$\$ list-sessions 2>&1)"
 EOF
 
 out=$(print leaked | HOME="$T/real" TMUX=sock TMUX_PANE=%9 APEX_ROOT=/real \
@@ -51,7 +59,25 @@ eq "an agent the suite starts still is"   claude "$(got below)"
 eq "tmux and apex variables are cleared"  ""     "$(got vars)"
 eq "stdin is closed"                      ""     "$(got stdin)"
 [[ $(got home) != "$T/real" ]] && ok "HOME is replaced" || bad "HOME is replaced" "$(got home)"
-[[ ! -e $(got home) ]] && ok "…and removed on exit" || bad "…and removed on exit" "$(got home)"
+eq "a subshell's exit leaves it in place"  yes    "$(got kept)"
+[[ $(got tmux) == */dev/null/* ]] && ok "an unstubbed tmux fails, directory or not" \
+	|| bad "an unstubbed tmux fails, directory or not" "$(got tmux)"
+
+# The ways a suite ends that skip a zshexit hook. Each prints its directory.
+print "\nthe directory is removed however the suite ends"
+# removed <name> <suite body>
+removed() {
+	print -r -- "source \"$ROOT/tests/lib/hermetic.zsh\""$'\n''print -r -- ${HOME:h}'$'\n'"$2" > "$T/end.zsh"
+	local dir i
+	dir=$(zsh -f "$T/end.zsh" 2>/dev/null) || true
+	for i in {1..50}; do [[ -e $dir ]] || break; sleep 0.1; done
+	if [[ $dir == */dh.* && ! -e $dir ]]; then ok "$1"; else bad "$1" "left: $dir"; fi
+}
+removed "a passing suite"                  ':'
+removed "err_return, failing last command" 'setopt err_return; (( 0 ))'
+removed "err_return, aborting midway"      'setopt err_return; false; :'
+removed "a failing command in its trap"    'setopt err_return; trap "false; :" EXIT'
+removed "killed by TERM"                   'kill -TERM $$'
 
 print "\nevery suite"
 line='source "${0:A:h}/lib/hermetic.zsh"'

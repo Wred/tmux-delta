@@ -8,12 +8,18 @@
 # whatever reads it.
 exec </dev/null
 
-# Short name: tmux socket paths have a length limit.
 _hermetic=$(mktemp -d "${TMPDIR:-/tmp}/dh.XXXXXX") || exit 1
-mkdir -p "$_hermetic/home" "$_hermetic/tmux" "$_hermetic/bin"
-_hermetic_cleanup() { rm -rf "$_hermetic" }
-# A hook and not a trap, which the suite's own EXIT trap would replace.
-zshexit_functions+=(_hermetic_cleanup)
+mkdir -p "$_hermetic/home" "$_hermetic/bin"
+# Removed by a watcher, not by this shell. An EXIT trap would be replaced by the
+# suite's own. A zshexit hook is skipped when err_return ends the suite, and
+# runs when a subshell calls `exit`, deleting the directory mid-suite.
+# Disowned, so a suite's bare `wait` does not wait for it, and with no stdout,
+# so nothing reading the suite's output does either.
+{
+	trap '' HUP INT TERM
+	while kill -0 $$; do sleep 0.2; done
+	rm -rf "$_hermetic"
+} >/dev/null 2>&1 &!
 
 # The calling tmux client, agent, apex session and user preferences.
 unset -m 'TMUX*' 'PI_*' 'DELTA_*' 'CLAUDE*' 'CODEX*' 'OPENCODE*' 'APEX_*' \
@@ -24,8 +30,11 @@ unset -m 'TMUX*' 'PI_*' 'DELTA_*' 'CLAUDE*' 'CODEX*' 'OPENCODE*' 'APEX_*' \
 # may put real binaries ahead of the stubs on PATH.
 export HOME="$_hermetic/home"
 
-# A real tmux that a suite does not stub finds no server, not the caller's.
-export TMUX_TMPDIR="$_hermetic/tmux"
+# A real tmux that a suite does not stub fails: no socket can be made under
+# /dev/null. Not a temp dir, because tmux silently falls back to the default
+# socket, the caller's server, when TMUX_TMPDIR does not exist. A suite that
+# wants a server of its own passes -S.
+export TMUX_TMPDIR=/dev/null
 
 # scripts/lib/agent-session.sh names the running agent by walking the process
 # tree, which no variable can override. End that walk above this suite, so the
