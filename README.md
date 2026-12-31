@@ -301,8 +301,8 @@ claude plugin marketplace add ~/.tmux/plugins/tmux-delta/claude-plugin
 claude plugin install tmux-delta-claude@tmux-delta
 ```
 
-That's what the installer runs. All six hooks (`PreToolUse`, `Notification`,
-`Stop` ×2, `UserPromptSubmit`, `SessionStart`, `PostToolBatch`) live in
+That's what the installer runs. All the hooks (`PreToolUse`, `Notification`,
+`Stop`, `UserPromptSubmit`, `SessionStart`, `PostToolBatch`) live in
 [`claude-plugin/hooks/hooks.json`](claude-plugin/hooks/hooks.json), addressed
 via `${CLAUDE_PLUGIN_ROOT}` rather than a path this installer has to keep
 correct by hand — for a directory-sourced marketplace like this one,
@@ -310,7 +310,11 @@ correct by hand — for a directory-sourced marketplace like this one,
 a cached copy, so a moved or updated clone is picked up automatically. `Stop`
 carries both scripts — `agent-tmux-status.sh clear` for this session's own
 pill and idle record, `apex-manager-notify.sh stop` for pings from members it
-manages. A session can be both a manager and somebody's worker.
+manages. A session can be both a manager and somebody's worker. `SessionStart`,
+`UserPromptSubmit` and `Stop` also start `apex-claude-wait.sh` in the background
+(`asyncRewake`), which is what lets apex wake the session without typing into it
+(see *In-process delivery* under apex mode). Claude Code reads its hooks at
+startup, so restart a running session to pick up a change to them.
 
 `apex-manager-notify.sh`'s argument is required and must match the event: it
 picks the output channel, and the channels are not interchangeable (plain
@@ -353,7 +357,7 @@ next model request (`experimental.chat.system.transform`), which opencode builds
 for every step of a turn. Its `shell.env` hook exports `OPENCODE_SESSION_ID`,
 which opencode itself does not. Apex member: while the pane is a member the
 plugin advertises `@apex_native_delivery` and injects its inbox messages with
-`client.session.promptAsync` (see *pi delivers in-process* under apex mode).
+`client.session.promptAsync` (see *In-process delivery* under apex mode).
 
 **codex** — tmux-delta's entries are merged into `~/.codex/hooks.json` (entries
 running tmux-delta's scripts are replaced, anyone else's are kept). Pill:
@@ -870,9 +874,10 @@ would have reported it correctly the whole time (issue #14). `tmux-apex.sh
 watch` closes that gap. It is a plain background process, not an agent turn:
 one tick reads the member state files and nothing else (no `git`, no `gh`), so
 it runs at ~1s, and it costs the manager nothing until there is something to
-deliver. When there is, it types one short nudge into the manager's pane, which
-fires `UserPromptSubmit`, which attaches the real `pending` output as context —
-so the watcher never formats or dedupes a ping itself.
+deliver. When there is, and the manager takes no in-process delivery (Claude
+Code and pi do, see below), it types one short nudge into the manager's pane,
+which fires `UserPromptSubmit`, which attaches the real `pending` output as
+context — so the watcher never formats or dedupes a ping itself.
 
 The tick's one job is to answer the same question `pending` answers, cheaply.
 That predicate is not just "went idle": a pair escalation is reported on its own
@@ -927,23 +932,48 @@ line, since it executes in the *tmux server's* environment rather than the
 caller's, and the daemon records the values it actually started with so
 `watch --status` and `doctor` report those rather than the reader's own defaults.
 
-**pi delivers in-process instead** (issue #78). The pi extension sets the pane
-option `@apex_native_delivery` to its pid at session start, and `watch` never
-types into a manager pane that advertises it. The extension watches the member
-records itself and injects pending pings with `pi.sendMessage`, by the tmux
-option `@apex_wake_mode` (manager session, falling back to global; **default
-`polite`**):
+#### In-process delivery
+
+All of that guarding is for a pane that has to be typed into. Claude Code, pi and
+opencode do not: their integration sets the pane option `@apex_native_delivery`
+to the agent's pid, `watch` and `send` never type into a pane that advertises it,
+and messages enter the conversation without going through the input box. For a
+manager, the tmux option `@apex_wake_mode` (manager session, falling back to
+global; **default `polite`**) decides when pending pings may start a turn:
 
 | `@apex_wake_mode` | Starts a turn |
 |-------|-----|
-| `quiet` | never — a footer count, delivered with the next human message |
-| `polite` (default) | only when the agent is idle **and** the editor is empty; otherwise as `quiet` until both hold |
-| `eager` | as soon as the agent is idle |
+| `quiet` | never — they arrive with the next human message, or during a turn that is running anyway |
+| `polite` (default) | only while there is no draft in the input box |
+| `eager` | as soon as there is something to say |
 
-`send`, pair relays and `recover` nudges to an advertising pi *member* go into
+**Claude Code** has no API for this, so `apex-claude-wait.sh` uses a hook marked
+`asyncRewake`: it waits in the background and exits 2 when apex has something for
+the pane, and Claude Code puts its stderr into the conversation, waking an idle
+session. A draft in the box is neither submitted nor cleared, and an open dialog
+is not answered. The same hook delivers a Claude *member's* inbox. Things to know:
+
+- It needs Claude Code 2.1.287 or later, and a session started after the hook was
+  installed. Anything else is typed into as before; `tmux-apex.sh doctor` says
+  which one a manager gets.
+- Claude Code labels the message "Stop hook feedback". It is not an error.
+- `polite` reads the draft off the rendered pane, so it can misjudge. That only
+  moves the wake, never the draft. A draft left unchanged for `APEX_POLITE_STALE`
+  seconds (600, read from Claude's environment) stops holding wakes back.
+- A wake can still start a turn while you are typing, in `eager` or right as you
+  begin. Your text stays in the box and is queued like any message sent mid-turn.
+- Claude Code stops honouring a background hook that exits quickly 8 times in a
+  row, so each waiter lives at least 3 seconds.
+
+**pi** (issue #78) advertises at session start. The extension watches the member
+records itself and injects pending pings with `pi.sendMessage`. It knows whether
+the agent is idle and what is in the editor, so there `polite` means exactly
+that, and what is waiting shows as a footer count.
+
+`send`, pair relays and `recover` nudges to an advertising *member* go into
 its inbox (`$XDG_CACHE_HOME/tmux-delta/apex/<manager>/inbox/<member>.jsonl`,
-format in the `tmux-apex.sh` header), which the extension drains and injects as
-follow-ups. `tmux-apex.sh check [--peek] <member>` prints the unread messages.
+format in the `tmux-apex.sh` header), which its integration drains and injects.
+`tmux-apex.sh check [--peek] <member>` prints the unread messages.
 
 **opencode members get the same inbox delivery** (issue #86). While its pane is
 an apex member, the opencode plugin advertises `@apex_native_delivery`, drains
@@ -981,9 +1011,10 @@ server restart. The on-disk state does; re-run `init` to re-adopt it.
 
 ### Sending into a member's pane
 
-The manager's own pane is never typed into, but `send` still delivers into a
-*member's* pane with `send-keys`, so it has to cope with whatever is already in
-that pane's input box:
+A member without in-process delivery (codex when it has no thread to queue to, or
+a Claude, pi or opencode that does not advertise it) gets `send` typed into its
+pane with `send-keys`, so it has to cope with whatever is already in that pane's
+input box:
 
 - **It tries to clear the box first.** An idle Claude Code box is not reliably
   empty — it paints predictive autosuggestion text into it — and appending to

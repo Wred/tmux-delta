@@ -1,8 +1,7 @@
 #!/usr/bin/env zsh
-# Tests for in-process delivery to pi (issue #78) and opencode (issue #86): the
-# member inbox that `send` and pair relays write for a pi or opencode member
-# whose extension advertises
-# @apex_native_delivery, `tmux-apex.sh check`, and the `watch` skip for an
+# Tests for in-process delivery to claude, pi (issue #78) and opencode (issue
+# #86): the member inbox that `send` and pair relays write for a member whose
+# integration advertises @apex_native_delivery, `tmux-apex.sh check`, and the `watch` skip for an
 # advertising manager.
 #
 # A fake tmux on PATH answers the handful of calls involved; the member state
@@ -38,11 +37,13 @@ case "$1" in
 	display-message)
 		case "$*" in
 			*'#S'*) print -r -- "mgr" ;;
+			*@apex_wake_mode*) ;;
 			*)      print -r -- node ;;
 		esac ;;
 	show-option)
 		case "$*" in
 			*@apex_native_delivery*) print -r -- "${NATIVE_PID:-}" ;;
+			*@apex_waiter*)          print -r -- "${WAITER_PID:-}" ;;
 			*@apex_session*)         print -r -- mgr ;;
 			*"-t %5 "*@apex_role*)   print -r -- worker ;;
 			*@apex_role*)            print -r -- manager ;;
@@ -99,11 +100,31 @@ sleep 30 & dead=$!; kill $dead; wait $dead 2>/dev/null || true
 NATIVE_PID=$dead _deliver "$M" mgr "hello" || true
 contains "a dead advertiser's leftover option is ignored" "typed into %5" "$(keys)"
 
-for agent in claude codex; do
-	reset "$agent"
-	_deliver "$M" mgr "hello" || true
-	[[ ! -e $INBOX ]] && ok "$agent is not sent to the inbox" || bad "$agent is not sent to the inbox" "inbox exists"
-done
+reset codex
+_deliver "$M" mgr "hello" || true
+[[ ! -e $INBOX ]] && ok "codex is not sent to the inbox" || bad "codex is not sent to the inbox" "inbox exists"
+
+# ── send to a claude member ──────────────────────────────────────────
+# Advertised by apex-claude-wait.sh, which has its own suite.
+print "\nsend to a claude member"
+
+reset claude
+out=$(WAITER_PID=$$ _cmd_send "$M" "fix the tests" 2>&1)
+eq "nothing is typed into an advertising claude member" "" "$(keys)"
+eq "the message lands in its inbox" "[apex from:mgr] fix the tests" "$(jq -r .text "$INBOX")"
+contains "…and the channel is the inbox" "inbox: claude" "$out"
+[[ $out != *NOTE* ]] && ok "with a waiter running there is nothing to note" || bad "with a waiter running there is nothing to note" "$out"
+contains "with none, send says when it will be read" "NOTE: nothing in its pane is waiting" "$(WAITER_PID= _cmd_send "$M" "x" 2>&1)"
+
+reset claude
+NATIVE_PID= _deliver "$M" mgr "hello" || true
+contains "a claude that does not advertise is typed into as before" "typed into %5" "$(keys)"
+[[ ! -e $INBOX ]] && ok "…and gets no inbox" || bad "…and gets no inbox" "inbox exists"
+
+reset claude
+_pair_relay "$MGR" "$M" "PAIRED REVIEW round 1"
+eq "a pair relay to a claude member lands in its inbox" "[apex from:apex-pair] PAIRED REVIEW round 1" "$(_cmd_check "$M")"
+eq "…and is never typed" "" "$(keys)"
 
 # ── send to an opencode member ───────────────────────────────────────
 print "\nsend to an opencode member"
@@ -182,6 +203,32 @@ chmod 700 "${INBOX:h}"
 eq "a relay that could not be stored is undelivered" 1 "$rc"
 eq "…logged as failed" pair-relay-failed "$(tail -n 1 "$(apex_events_file "$MGR")" | jq -r .event)"
 eq "…and not typed either" "" "$(keys)"
+
+# ── one consumer of pending at a time ────────────────────────────────
+print "\npending"
+
+reset claude
+apex_member_merge "$MGR" "$M" '{"seq":2}'
+eq "_pending-sig answers for the waiter" "w:%5#2" "$("$SCRIPTS/tmux-apex.sh" _pending-sig "$MGR")"
+lock="$(apex_dir "$MGR")/pending.lock"
+apex_lock_acquire "$lock"
+eq "while one consumer is delivering, another gets nothing" "" "$(APEX_LOCK_WAIT=1 "$SCRIPTS/tmux-apex.sh" pending --mark-delivered 2>/dev/null)"
+contains "…though a plain look is never blocked" "session=w:%5" "$("$SCRIPTS/tmux-apex.sh" pending 2>/dev/null)"
+apex_lock_release "$lock"
+# Eight at once: each event is handed over once, whoever gets it.
+for i in {1..8}; do "$SCRIPTS/tmux-apex.sh" pending --mark-delivered > "$TMPROOT/p$i" 2>/dev/null & done; wait
+eq "concurrent consumers hand an event over once" 1 "$(cat "$TMPROOT"/p<1-8> | grep -c 'session=w:%5')"
+eq "…and it is then delivered" "" "$("$SCRIPTS/tmux-apex.sh" _pending-sig "$MGR")"
+
+# ── doctor ───────────────────────────────────────────────────────────
+print "\ndoctor"
+
+# An agent running this suite would answer for the manager's own.
+delta_agent_self() { print -r -- claude }
+contains "doctor says when nothing is typed into the manager" \
+	"Wakes: in-process, nothing is typed into %1 (mode polite, waiter pid $$)" "$(WAITER_PID=$$ _cmd_doctor 2>&1)"
+contains "…when no waiter is up" "no waiter right now" "$(WAITER_PID= _cmd_doctor 2>&1)"
+contains "…and when the session still needs a restart" "Wakes: TYPED into %1" "$(NATIVE_PID= _cmd_doctor 2>&1)"
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

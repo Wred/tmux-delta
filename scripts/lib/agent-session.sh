@@ -36,21 +36,35 @@ _delta_agent_name() {
 	esac
 }
 
-# delta_agent_self [pid] — the nearest ancestor of <pid> (default: this shell)
-# that is a coding agent, or nothing. Both the command name and argv[0] are
-# checked: pi is a node script, so ps reports its command as `node`, but it sets
-# process.title, which is what argv[0] shows.
-delta_agent_self() {
+# _delta_agent_ancestor [pid] — "<agent> <pid>" of the nearest ancestor of <pid>
+# (default: this shell) that is a coding agent, or nothing. Both the command
+# name and argv[0] are checked: pi is a node script, so ps reports its command
+# as `node`, but it sets process.title, which is what argv[0] shows.
+_delta_agent_ancestor() {
 	_das_pid="${1:-$$}" _das_n=0
 	while [ -n "$_das_pid" ] && [ "$_das_pid" -gt 1 ] 2>/dev/null && [ "$_das_n" -lt 32 ]; do
 		_das_comm=$(ps -o comm= -p "$_das_pid" 2>/dev/null) || return 1
 		_das_args=$(ps -o args= -p "$_das_pid" 2>/dev/null)
-		_delta_agent_name "$_das_comm" && return 0
-		_delta_agent_name "${_das_args%% *}" && return 0
+		if _das_name=$(_delta_agent_name "$_das_comm") || _das_name=$(_delta_agent_name "${_das_args%% *}"); then
+			printf '%s %s' "$_das_name" "$_das_pid"
+			return 0
+		fi
 		_das_pid=$(ps -o ppid= -p "$_das_pid" 2>/dev/null | tr -d ' ')
 		_das_n=$((_das_n + 1))
 	done
 	return 1
+}
+
+# delta_agent_self [pid] — that agent's name.
+delta_agent_self() {
+	_das_found=$(_delta_agent_ancestor "$@") || return 1
+	printf '%s' "${_das_found%% *}"
+}
+
+# delta_agent_pid [pid] — that agent's process id.
+delta_agent_pid() {
+	_das_found=$(_delta_agent_ancestor "$@") || return 1
+	printf '%s' "${_das_found##* }"
 }
 
 # _delta_agent_session_var <agent> — that agent's variable's value.

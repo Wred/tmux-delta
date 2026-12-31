@@ -283,13 +283,16 @@ invisible until the human types. `doctor` reports whether it is running, and
 agent turn and costs you nothing until something actually happens, so leave it
 alone; you do not need a `/loop` heartbeat on top of it.
 
-A pi manager is never typed into: its extension delivers pings in-process. When
-it may start a turn for them is the tmux option `@apex_wake_mode` (manager
-session, else global): `quiet` never does, `polite` (the default) only when you
-are idle and the human's editor is empty, `eager` as soon as you are idle. A pi
-or opencode member's messages go to its inbox instead of its pane (the plugin or
-extension injects them in-process, so the TUI shows them); `tmux-apex.sh check
---peek <member>` shows what it has not read yet.
+A claude or pi manager is not typed into: pings are delivered in-process. In
+Claude Code they arrive as "Stop hook feedback", worded as a hook error, opening
+with `[tmux-delta] Apex events for you`. That is a ping like any other, so act on
+it; do not report it to the human as a notice or a fault. When pings may start a
+turn is the tmux option `@apex_wake_mode` (manager session, else global): `quiet`
+never does, `polite` (the default) only while the human has no draft in the input
+box, `eager` at once. If the human says pings interrupt them, offer
+`tmux set-option @apex_wake_mode quiet`. A claude, pi or opencode member's
+messages go to its inbox instead of its pane and are injected from there;
+`tmux-apex.sh check --peek <member>` shows what it has not read yet.
 
 `tmux-apex.sh watch` returns as soon as the poller is up, so it is safe to run
 in a tool call. Never run `watch --daemon` yourself — that is the blocking loop
@@ -813,11 +816,11 @@ on stderr and the default is used instead.
 If pings arrive only when the human writes to you, the poller is not running:
 check `tmux-apex.sh watch --status` and start it with `tmux-apex.sh watch`.
 
-A ping that is late rather than missing is usually the poller deferring to
-unsent text in your own input box — it will not type over something a human
-looks to be working on. It clears and delivers once the box has been quiet for
-a while, and there is a hard cap on how long that can take, so this costs
-latency and never the event.
+A ping that is late rather than missing is usually being held back for a draft in
+your own input box, so as not to start a turn while the human is writing. It is
+delivered when the box empties, or once the draft has sat unchanged for a while
+(10 minutes in-process, 1–2 where the poller has to type), so this costs latency
+and never the event.
 
 The other reason to hear nothing is that delivery was never wired up on your
 side. Run `tmux-apex.sh doctor` — it names the missing hooks and prints the

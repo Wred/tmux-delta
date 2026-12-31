@@ -19,15 +19,16 @@
 # poller, not an agent turn, that watches durable state at ~1s and nudges the
 # manager's pane only when `pending` has something — see `watch`.
 #
-# In-process delivery (issue #78). An agent extension that can inject messages
-# into its own conversation (tmux-delta's pi extension) advertises that by
-# setting the pane option @apex_native_delivery to its own pid; it is trusted
-# only while that pid is alive. For such a pane nothing is ever typed:
-#   - `watch` does not nudge an advertising manager; the extension pulls
+# In-process delivery (issue #78). An agent integration that can inject messages
+# into its own conversation (tmux-delta's pi extension and opencode plugin, and
+# for Claude Code the background hook apex-claude-wait.sh) advertises that by
+# setting the pane option @apex_native_delivery to the agent's pid; it is
+# trusted only while that pid is alive. For such a pane nothing is ever typed:
+#   - `watch` does not nudge an advertising manager; the integration pulls
 #     `pending` itself (wake mode: tmux option @apex_wake_mode, default polite).
-#   - `send`, pair relays and `recover` nudges to an advertising pi or opencode
-#     member (the opencode plugin advertises only while its pane is a member) are
-#     stored in that member's inbox, which the extension drains with `check`.
+#   - `send`, pair relays and `recover` nudges to an advertising claude, pi or
+#     opencode member (opencode advertises only while its pane is a member) are
+#     stored in that member's inbox, which the integration drains with `check`.
 #
 # Inbox format, shared by any adapter that consumes it:
 #   path     $APEX_ROOT/<manager>/inbox/<member>.jsonl  (<member> = session:%pane)
@@ -2285,10 +2286,12 @@ _opencode_session_for() {
 # was acted on, no keystrokes involved. Runs synchronously with a short
 # timeout and reports failure honestly on a non-zero exit.
 #
-# pi, opencode: stored in the member's inbox (see the header) when its pane
-# advertises in-process delivery; the extension/plugin injects it (opencode via
-# client.session.promptAsync, which the open TUI renders and which queues while
-# the agent is busy). Returns 2, not 1, when the store itself fails: that pane
+# claude, pi, opencode: stored in the member's inbox (see the header) when its
+# pane advertises in-process delivery; the integration injects it (claude via
+# apex-claude-wait.sh, opencode via client.session.promptAsync, which the open
+# TUI renders and which queues while the agent is busy). A claude that does not
+# advertise — started before the hook was installed, or too old for it — is
+# typed into. Returns 2, not 1, when the store itself fails: that pane
 # must never be typed into, so the caller reports a failed delivery instead of
 # falling back to send-keys.
 #
@@ -2304,7 +2307,7 @@ _send_native() {
 	local agent="$1" wt="$2" text="$3" manager="${4:-}" target="${5:-}" from="${6:-}" id rc
 	_NATIVE_INBOX=""
 	case "$agent" in
-		pi)
+		claude|pi)
 			_send_inbox "$manager" "$target" "$from" "$text" || return $?
 			_NATIVE_INBOX=1
 			;;
@@ -2341,6 +2344,15 @@ _pane_native_delivery() {
 	[[ -n ${1:-} ]] || return 1
 	pid=$(tmux show-option -p -t "$1" -qv @apex_native_delivery 2>/dev/null)
 	[[ $pid == <-> ]] && kill -0 "$pid" 2>/dev/null
+}
+
+# _claude_waiter <pane> — pid of the live apex-claude-wait.sh serving <pane>,
+# or nothing. Normally absent only for the moment between one firing and the
+# next hook starting another.
+_claude_waiter() {
+	local pid
+	pid=$(tmux show-option -p -t "$1" -qv @apex_waiter 2>/dev/null)
+	[[ $pid == <-> ]] && kill -0 "$pid" 2>/dev/null && print -r -- "$pid"
 }
 
 # _inbox_put <manager> <member> <from> <text> — append one message to the
@@ -2533,6 +2545,8 @@ _cmd_send() {
 
 	if [[ $_DELIVER_VIA == inbox:* ]]; then
 		print "Stored in $target's inbox (${_DELIVER_VIA}); its extension injects it in-process. Not yet confirmed read."
+		[[ $_DELIVER_VIA == *claude ]] && ! _claude_waiter "$(_agent_pane "$target")" >/dev/null \
+			&& print "NOTE: nothing in its pane is waiting for messages right now; it reads this when its next turn starts or ends."
 	else
 		print "Delivered to $target (${_DELIVER_VIA})."
 	fi
@@ -4469,6 +4483,14 @@ _cmd_pending() {
 	manager=$(_require_manager) || exit 1
 	APEX_SESSION="$manager"
 
+	# One consumer at a time. A Claude manager has several that can run at once
+	# (a turn's own hooks and the background waiter), and marking happens after
+	# printing, so two of them would both hand over the same events. Losing the
+	# wait prints nothing: whoever holds the lock is delivering, and anything it
+	# leaves stays pending.
+	local lock="$(apex_dir "$manager")/pending.lock"
+	if $mark; then apex_lock_acquire "$lock" || return 0; fi
+
 	local s st seq rawseq role task facts summary pair_msg spawned age
 	local attn_reason attn_detail attn_note esc since
 	for s in ${(f)"$(apex_members "$manager")"}; do
@@ -4578,6 +4600,7 @@ _cmd_pending() {
 				seq "$rawseq" || true
 		fi
 	done
+	if $mark; then apex_lock_release "$lock"; fi
 }
 
 # ─── reap ────────────────────────────────────────────────────────────
@@ -6062,6 +6085,22 @@ _cmd_doctor() {
   (init does this automatically, and relink restarts it on every manager hook)."
 	fi
 
+	# How pings reach a Claude manager's pane between its turns. Only said for a
+	# known pane, and advisory like the poller: typing still delivers.
+	local mpane mwake wpid
+	if [[ -n $mgr && ( -z $mgr_agent || $mgr_agent == claude ) ]] && mpane=$(_agent_pane "$mgr") && [[ -n $mpane ]]; then
+		if _pane_native_delivery "$mpane"; then
+			mwake=$(tmux display-message -p -t "$mpane" '#{@apex_wake_mode}' 2>/dev/null)
+			wpid=$(_claude_waiter "$mpane") && wpid="waiter pid $wpid" \
+				|| wpid="no waiter right now; the next turn starts one"
+			watch_line+=$'\n'"Wakes: in-process, nothing is typed into $mpane (mode ${mwake:-polite}, $wpid)."
+		else
+			watch_line+=$'\n'"Wakes: TYPED into $mpane by the poller, which can collide with a draft there.
+  The background hook that replaces this is not running in that session. It is
+  picked up when Claude Code restarts (needs 2.1.287 or later)."
+		fi
+	fi
+
 	# Authority is advisory here too, and for the same reason as the poller: not
 	# having it is a correct state, not a broken one, so it never moves the exit
 	# code. It is reported because an authority the agent cannot see is one it
@@ -6161,6 +6200,7 @@ case "${1:-}" in
 	recover)  shift; _cmd_recover "$@" ;;
 	profiles) shift; _cmd_profiles "$@" ;;
 	_settle)  shift; _cmd_settle "$@" ;;
+	_pending-sig) shift; _apex_pending_sig "$@" ;;
 	_pair-defer-check) shift; _cmd_pair_defer_check "$@" ;;
 	_register-member) shift; _cmd_register_member "$@" ;;
 	*)

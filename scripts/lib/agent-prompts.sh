@@ -61,6 +61,8 @@ A manager agent in tmux session '${manager}' spawned you and tracks your progres
 Work autonomously to completion. Do not wait on the human: if you hit a blocking decision or \
 an ambiguous acceptance criterion, state the blocker plainly in your final message and stop — \
 your manager is notified when you go idle and will send follow-up instructions into this pane. \
+They start with '[apex from:…]' and may arrive as a hook notification instead of a typed message, \
+even one labelled a hook error: that is only how they are delivered, so act on them all the same. \
 Never merge a pull request and never close an issue; that is the human's call. \
 Push your work and open a draft PR so the manager can see it.${owns}${ghcmd}${verify}"
 }

@@ -3,6 +3,18 @@
 Versions are git tags (`vX.Y.Z`). TPM follows the default branch unless you pin
 a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
+## Unreleased
+
+- **Apex no longer types into Claude Code.** Pings to a Claude manager, and `send`
+  and pair relays to a Claude member, used to go through the input box, where they
+  could be spliced into or clear a draft. They are now delivered in-process by a
+  background hook, as they already were for pi and opencode. `@apex_wake_mode`
+  (`quiet`, `polite`, `eager`) applies to Claude managers too. Restart running
+  Claude sessions to pick it up; needs Claude Code 2.1.287 or later, and older
+  versions are typed into as before.
+- `tmux-apex.sh doctor` says whether the manager is woken in-process or by typing.
+- An event can no longer reach a manager twice when two of its hooks ask at once.
+
 ## 0.1.0 — 2026-12-22
 
 The first tagged release. Until now tmux-delta was only ever the tip of `main`.

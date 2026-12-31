@@ -1,5 +1,9 @@
 # Spike: Claude Code channels as apex delivery (issue #79)
 
+**Superseded.** Claude Code's `asyncRewake` hooks wake an idle session without
+touching the input box and need no consent prompt or organization policy, so
+apex uses those instead: see `scripts/apex-claude-wait.sh`.
+
 **Status: partial.** The prototype works and Claude Code accepts it as a
 channel server. But the only login on the test machine is a **Claude Enterprise**
 org without `channelsEnabled`, so Claude Code drops every channel event. That
