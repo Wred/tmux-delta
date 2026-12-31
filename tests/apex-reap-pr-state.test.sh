@@ -13,6 +13,8 @@
 # With no PR number cached, it looks the PR up by branch (issue #107). That part
 # runs the real `reap` (dry run only) against a stubbed tmux and gh.
 
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 setopt err_return

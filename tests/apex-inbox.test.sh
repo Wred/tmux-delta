@@ -9,6 +9,8 @@
 #
 # Run: tests/apex-inbox.test.sh
 
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 setopt err_return
@@ -59,7 +61,6 @@ chmod +x "$BIN/tmux"
 print -r -- '#!/usr/bin/env zsh
 print -r -- "$*" >> "$RUN_LOG"' > "$BIN/opencode"
 chmod +x "$BIN/opencode"
-export RUN_LOG="$TMPROOT/run"
 export PATH="$BIN:$PATH" KEYS_LOG="$TMPROOT/keys" XDG_CACHE_HOME="$TMPROOT/cache"
 export NATIVE_PID=$$
 
@@ -67,7 +68,11 @@ source "$SCRIPTS/tmux-apex.sh" >/dev/null 2>&1
 
 MGR=mgr M='w:%5'
 INBOX=$(apex_inbox_file "$MGR" "$M")
+typeset -i cases=0
 reset() {
+	# Its own run log: `opencode run` is backgrounded, so a case's line may
+	# arrive during the next one.
+	export RUN_LOG="$TMPROOT/run.$(( ++cases ))"
 	rm -rf "$(apex_dir "$MGR")"; apex_init_dirs "$MGR"; : > "$KEYS_LOG"
 	: > "$RUN_LOG"
 	jq -nc --arg a "${1:-pi}" --arg wt "$TMPROOT" '{agent:$a, worktree:$wt, status:"idle", seq:1, pinged_seq:1}' \
@@ -131,6 +136,12 @@ print "\nsend to an opencode member"
 _opencode_session_for() { print -r -- ses_1 }
 # `run -s` is backgrounded; give it a moment to log.
 run_log() { sleep 0.3; cat "$RUN_LOG" }
+# For a line that must appear: wait for it, however loaded the machine is.
+run_log_line() {
+	local i
+	for i in {1..100}; do [[ -s $RUN_LOG ]] && break; sleep 0.1; done
+	cat "$RUN_LOG"
+}
 
 reset opencode
 out=$(_cmd_send "$M" "fix the tests" 2>&1)
@@ -141,7 +152,7 @@ contains "…and the channel is the inbox" "inbox: opencode" "$out"
 
 reset opencode
 NATIVE_PID= _deliver "$M" mgr "hello" || true
-eq "a non-advertising opencode member still uses run -s" "run -s ses_1 -c [apex from:mgr] hello" "$(run_log)"
+eq "a non-advertising opencode member still uses run -s" "run -s ses_1 -c [apex from:mgr] hello" "$(run_log_line)"
 [[ ! -e $INBOX ]] && ok "…and gets no inbox" || bad "…and gets no inbox" "inbox exists"
 eq "…and is not typed into" "" "$(keys)"
 contains "…whose channel is still native, not inbox" "native: opencode" "$(NATIVE_PID= _cmd_send "$M" "x" 2>&1)"

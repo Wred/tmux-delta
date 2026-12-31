@@ -22,6 +22,8 @@
 # tmux, git, gh and the agent binary are all stubbed; nothing here attaches to a
 # server or starts an agent.
 
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 setopt err_return

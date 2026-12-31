@@ -17,6 +17,8 @@
 # that.
 #
 # Run: tests/apex-spawn-mode.test.sh
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 setopt extended_glob

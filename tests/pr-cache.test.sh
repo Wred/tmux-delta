@@ -5,6 +5,8 @@
 #
 # Run: tests/pr-cache.test.sh
 
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 

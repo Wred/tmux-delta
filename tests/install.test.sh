@@ -1,6 +1,8 @@
 #!/usr/bin/env zsh
 # Installer smoke tests: fake packages/downloads, real files in a throwaway HOME.
 # No network, root operations, or real tmux server.
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -eu
 REPO=${0:A:h:h}
 TMPROOT=$(mktemp -d)

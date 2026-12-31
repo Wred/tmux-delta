@@ -10,6 +10,8 @@
 # (leave it). All run against a throwaway HOME with stub agents on PATH.
 #
 # Run: tests/install-agent-hooks.test.sh
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 

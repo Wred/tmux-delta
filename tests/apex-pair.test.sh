@@ -9,6 +9,8 @@
 #
 # Run: tests/apex-pair.test.sh
 
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 setopt err_return
@@ -575,11 +577,26 @@ jq -c --argjson s "$seq" '.seq = $s' "$MEMBERS/$WORKER.json" > "$TMPROOT/s" \
 	&& mv "$TMPROOT/s" "$MEMBERS/$WORKER.json"
 apex _settle "$WORKER" "$MGR" "$seq" >/dev/null 2>&1 &
 probe_pid=$!
-sleep 2
+# Wait for the stall itself, not a fixed time: on a loaded machine the probe
+# may take longer than any guess to get as far as ls-remote.
+for i in {1..250}; do
+	[[ -e $STUB_GIT.hang ]] && break
+	sleep 0.1
+done
+# The whole tree. `$!` is only the shell running apex(): killing that alone
+# leaves tmux-apex.sh waiting out its git timeout, after which it relays into
+# the member records that later cases are using.
+tree=($probe_pid)
+for (( i = 1; i <= ${#tree}; i++ )); do
+	tree+=(${(f)"$(pgrep -P $tree[i] || true)"})
+done
 # `|| true` on both: the suite runs under err_return, and reaping a job that
 # died of a signal is a 143 that must not abort the run.
-kill -TERM $probe_pid 2>/dev/null || true
+kill -TERM $tree 2>/dev/null || true
 wait $probe_pid 2>/dev/null || true
+survivors() { local p; for p in $tree; do kill -0 $p 2>/dev/null && print $p; done; true }
+for i in {1..50}; do [[ -z $(survivors) ]] && break; sleep 0.1; done
+eq "nothing of the killed probe survives it" "" "$(survivors)"
 unset STUB_GIT_HANG APEX_PAIR_HEAD_TIMEOUT
 # Without this the assertion below could pass by killing before the probe
 # ever opened anything.

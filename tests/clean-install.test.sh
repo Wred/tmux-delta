@@ -14,6 +14,8 @@
 # into a real home and no daemon outlives the test.
 #
 # Run: tests/clean-install.test.sh
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 

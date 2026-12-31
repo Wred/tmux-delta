@@ -4,6 +4,8 @@
 # put the human's sign-off back in as a step.
 #
 # Run: tests/apex-skill-reap.test.sh
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 ROOT="${0:A:h:h}"

@@ -3,6 +3,8 @@
 # does not (issue #75). The skill must also list the "never" items.
 #
 # Run: tests/apex-worker-ownership.test.sh
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 ROOT="${0:A:h:h}"

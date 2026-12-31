@@ -1285,6 +1285,21 @@ their thread ids are recorded but not yet wired to a resume flag.
 
 ## Tests
 
+Each suite is a zsh script; run one, or all of them a few at a time:
+
+```bash
+zsh tests/apex-lock.test.sh
+ls tests/*.test.sh | xargs -P4 -I{} zsh -c 'zsh {} >/dev/null 2>&1 || print FAIL {}'
+```
+
+They give the same result from a plain shell, a tmux pane or a coding agent's
+session. Every suite first sources `tests/lib/hermetic.zsh`, which replaces
+`HOME`, clears the tmux, agent and apex variables, closes stdin, and hides the
+processes above the suite from the agent detection. A new suite must do the
+same; `tests/hermetic.test.sh` fails otherwise.
+
+Some of the suites:
+
 ```bash
 tests/apex-delivery.test.sh
 tests/apex-send.test.sh

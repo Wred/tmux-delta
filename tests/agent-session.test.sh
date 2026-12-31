@@ -9,6 +9,8 @@
 # rather than letting it exec into its only child.
 #
 # Run: tests/agent-session.test.sh
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 

@@ -10,6 +10,8 @@
 # installed.
 #
 # Run: tests/keys.test.sh
+source "${0:A:h}/lib/hermetic.zsh"
+
 set -u
 emulate -L zsh
 
