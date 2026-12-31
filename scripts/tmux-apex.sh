@@ -52,6 +52,7 @@ source "${SCRIPTS}/lib/apex-profiles.sh"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/agent-default.sh"
 source "${SCRIPTS}/lib/agent-session.sh"
+source "${SCRIPTS}/lib/claude-box.sh"
 
 APEX_QUIET_SECS=${APEX_QUIET_SECS:-30}
 
@@ -220,9 +221,11 @@ _apex_utf8_locale() {
 # looks identical here (issue #10). Callers must phrase what they report
 # accordingly: "unsent input", never "someone typed this".
 #
-# Two things keep the heuristic from firing on ordinary agent output, which
-# is full of lines that begin with a caret (shell transcripts, markdown
-# blockquotes, diffs):
+# Claude Code's box is found by its two rules (lib/claude-box.sh), and its first
+# line with anything on it is the answer, "" for an empty box. Everything below
+# is for panes without that box. There, two things keep the heuristic from
+# firing on ordinary agent output, which is full of lines that begin with a
+# caret (shell transcripts, markdown blockquotes, diffs):
 #
 #   - Only the bottom of the *visible* pane is read, never scrollback. The
 #     input box lives there; a wider window is all false-positive surface.
@@ -233,8 +236,54 @@ _apex_utf8_locale() {
 _pane_input_line() {
 	local pane="$1" cap
 	[[ -n $pane ]] || return 1
-	cap=$(tmux capture-pane -p -t "$pane" 2>/dev/null) || return 1
+	cap=$(tmux capture-pane -e -p -t "$pane" 2>/dev/null) || return 1
 	_box_line_of "$cap"
+}
+
+# _pane_input_text <pane> — the whole draft on one line, for telling whether it
+# changed and for reporting what was cleared. _pane_input_line's one line is
+# what a sent message is matched against.
+_pane_input_text() {
+	local pane="$1" cap
+	[[ -n $pane ]] || return 1
+	cap=$(tmux capture-pane -e -p -t "$pane" 2>/dev/null) || return 1
+	_box_text_of "$cap"
+}
+
+_box_text_of() {
+	setopt localoptions extendedglob
+	local -x LC_ALL
+	LC_ALL=$(_apex_utf8_locale)
+	[[ -z $LC_ALL ]] && unset LC_ALL
+	if ! _claude_input "$1"; then
+		_box_line_of "$1"
+		return
+	fi
+	local line
+	local -a out=()
+	for line in "${reply[@]}"; do
+		line=${${line##[[:space:]]##}%%[[:space:]]##}
+		[[ -n $line ]] && out+=("$line")
+	done
+	print -r -- "${(j: :)out}"
+}
+
+# _claude_input <capture> — sets `reply` to the lines of Claude Code's input box
+# with the caret removed. 1 when the pane does not show one. Two rules are not
+# enough to say so (a question dialog draws them too): the box starts with a
+# caret, or has scrolled it away and says so on its top rule.
+_claude_input() {
+	setopt localoptions extendedglob
+	_claude_box "$1" || return 1
+	local first=${reply[1]:-} REPLY
+	if [[ $first == [[:space:]]#(❯|\>|\!)([[:space:]]*|) ]]; then
+		first=${first##[[:space:]]#}
+		reply[1]=${first#(❯|\>|\!)}
+		return 0
+	fi
+	local -a lines=("${(@f)1}")
+	_strip_escapes "$lines[claude_box_first]"
+	[[ $REPLY == *↑*more* ]]
 }
 
 # _box_line_of <capture> — _pane_input_line's parsing half, against a capture
@@ -251,11 +300,21 @@ _box_line_of() {
 	local -x LC_ALL
 	LC_ALL=$(_apex_utf8_locale)
 	[[ -z $LC_ALL ]] && unset LC_ALL
-	local cap="$1" line text
+	local cap="$1" line text REPLY
+	if _claude_input "$cap"; then
+		for line in "${reply[@]}"; do
+			line=${${line##[[:space:]]##}%%[[:space:]]##}
+			[[ -n $line ]] && break
+		done
+		print -r -- "$line"
+		return 0
+	fi
 	local boxed="" boxed_seen="" bare=""
 	local -a lines=(${(f)cap})
 	(( ${#lines} > 12 )) && lines=(${lines[-12,-1]})
 	for line in $lines; do
+		_strip_escapes "$line"
+		line=$REPLY
 		local edge=""
 		[[ $line == [[:space:]]#[│┃\|]* ]] && edge=1
 		# Strip a leading box edge, then require a prompt caret. Note "$" is
@@ -314,6 +373,17 @@ _box_line_of() {
 # ping. It is a distinct reason because the manager's read of it differs:
 # clean idle is self-resolving, an interrupted turn needs a send, and often
 # has uncommitted work behind it.
+#
+# Claude Code 2.1.358 draws its dialogs with no frame at all, under a single
+# rule and over a footer ending "esc to cancel". With text in the input box it
+# draws the box below the dialog instead, with no footer and no caret on a
+# choice, only "Send or clear your message to answer" above the box. Either way,
+# lines below the rule above the first choice are read as if framed. Plan
+# approval is instead hidden altogether while there is text in the box, leaving
+# only a notice that there is a question, which is then all there is to quote.
+#
+# Sets _apex_dialog_sure when the answer is permission-prompt on more than a
+# list and a question, which output can show too: see _dialog_open.
 #
 # Matching is on the dialog's own rendered shape rather than on any message
 # text we choose, because the text belongs to the agent, not to us. Claude
@@ -385,20 +455,91 @@ _attention_reason_of() {
 	# a name already local to the frame *prints* it in zsh, which on a loop
 	# body means the function quietly emits "pat=..." lines into whatever is
 	# reading it (tests/apex-status.test.sh guards exactly that).
-	local cap="$1" line text pat
-	local -a lines=(${(f)cap})
-	(( ${#lines} > 30 )) && lines=(${lines[-30,-1]})
+	local cap="$1" line text pat REPLY
+	typeset -gi _apex_dialog_sure=0
+	# Blank lines stay, so that _claude_box's line numbers hold here.
+	local -a lines=() filled=()
+	for line in "${(@f)cap}"; do
+		_strip_escapes "$line"
+		lines+=("$REPLY")
+		[[ $REPLY == *[^[:space:]]* ]] && filled+=(${#lines})
+	done
+
+	# Claude Code's input box, whose lines are a draft rather than output.
+	integer box_first=0 box_last=0 stashed=0 cancel=0 i
+	_claude_input "$cap" && box_first=$claude_box_first box_last=$claude_box_last
+
+	# The hint or notice over a box that has a dialog waiting, wrapped or not.
+	local above="" footer="" notice=""
+	local -i seen=0
+	for (( i = box_first - 1; i > 0 && seen < 5; i-- )); do
+		[[ $lines[i] == *[^[:space:]]* ]] || continue
+		above="${lines[i]##[[:space:]]#} $above"
+		(( ++seen ))
+		text=${above//[[:space:]]##/ }
+		[[ $text == "Send or clear your message to answer"* ]] && stashed=1
+		if [[ $text == "Claude has a question for you. It shows once you send or clear"* ]]; then
+			stashed=1 notice=${text%% }
+			# Without any tip drawn between it and the box.
+			[[ $notice == *"typing."* ]] && notice="${notice%%typing.*}typing."
+		fi
+	done
+
+	# The key hints are looked for outside the box: a draft may quote them.
+	for i in $filled; do
+		(( i > box_last )) && footer+=" $lines[i]"
+		(( i >= ${filled[-4]:-1} && i > box_last )) || footer=""
+	done
+	[[ ${(L)footer//[[:space:]]##/ } == *"esc to cancel"* ]] && cancel=1
+	# Under two rules but over those hints is no input box.
+	(( cancel && ! stashed )) && box_first=0 box_last=0
+
+	# An unframed dialog: from the rule above its "1." down.
+	integer dialog=0 end=${#lines}
+	(( stashed )) && end=$(( box_first - 1 ))
+	# With the notice, any "1." on screen is output.
+	if (( cancel || stashed )) && [[ -z $notice ]]; then
+		for (( i = end; i > 0; i-- )); do
+			if (( ! dialog )); then
+				[[ $lines[i] == [[:space:]]#(❯[[:space:]]#|)1.[[:space:]]* ]] && dialog=i
+			elif [[ $lines[i] == (───|▔▔▔)* ]]; then
+				break
+			fi
+		done
+		# With the top rule off screen, the dashed one under the title will do.
+		if (( dialog && i == 0 )); then
+			for (( i = 1; i < dialog; i++ )); do [[ $lines[i] == ╌* ]] && break; done
+			(( i < dialog )) || i=0
+		fi
+		(( dialog )) && dialog=$(( i + 1 ))
+	fi
+
+	# A dialog whole, whatever its height and nothing above it; otherwise the
+	# bottom of the pane.
+	integer from=${filled[-30]:-1}
+	(( dialog )) && from=$dialog
+	# Nothing of a hidden dialog is on screen to read.
+	[[ -n $notice ]] && from=$(( end + 1 ))
 
 	local -i choices=0
 	local question="" caret_seen="" sel_seen="" interrupt="" bare=""
 	local -a detail=()
-	for line in $lines; do
+	(( box_first )) && caret_seen=1
+	for (( i = from; i <= end; i++ )); do
+		(( box_first && i >= box_first && i <= box_last )) && continue
+		line=$lines[i]
 		local framed=""
 		[[ $line == [[:space:]]#[│┃\|]* ]] && framed=1
 		text=${line##[[:space:]]#[│┃|]}
 		text=${text%[│┃|]}
 		text=${${text##[[:space:]]##}%%[[:space:]]##}
 		[[ -z $text ]] && continue
+		if (( dialog && i >= dialog )); then
+			framed=1
+			# Its own rules and key hints say nothing about what is asked.
+			[[ $text == (─|╌)* || ${text:l} == *"esc to cancel"* \
+				|| $text == "Send or clear your"* || $text == "shift+tab "* ]] && continue
+		fi
 
 		# Every dialog signal below is gated on `framed`, because the dialog
 		# is drawn inside the box and agent *output* is not. Ungated, an
@@ -478,8 +619,11 @@ _attention_reason_of() {
 	# stays uncaret-ed on purpose: it is the fallback for a dialog whose caret
 	# did not render, and it pays for that looseness with an explicit question
 	# line, which a table has no reason to carry.
-	if { (( choices >= 2 )) && [[ -n $sel_seen ]] } \
-	   || { (( choices >= 1 )) && [[ -n $question ]] }; then
+	# Otherwise Claude Code's input box on screen means no dialog has replaced
+	# it, whatever the output above it quotes.
+	if (( stashed )) || { (( ! box_first )) && { { (( choices >= 2 )) && [[ -n $sel_seen ]] } \
+	   || { (( choices >= 1 )) && [[ -n $question ]] } } }; then
+		(( stashed || cancel || ${#sel_seen} )) && _apex_dialog_sure=1
 		local d
 		# Oldest-first, capped: the dialog's first lines name the tool and the
 		# operation, and a ping line has to stay a line. Capped before the
@@ -487,6 +631,7 @@ _attention_reason_of() {
 		# dropped — it is the part that says what is being asked.
 		(( ${#detail} > 3 )) && detail=(${detail[1,3]})
 		[[ -n $question ]] && detail+=("$question")
+		[[ -n $notice ]] && detail=("$notice")
 		d=${(pj: | :)detail}
 		(( ${#d} > 220 )) && d="${d[1,217]}..."
 		print -r -- "permission-prompt	${d}"
@@ -517,6 +662,37 @@ _pane_attention_reason() {
 	_attention_reason_of "$cap"
 }
 
+# _dialog_open <capture> — is a dialog on screen, where typed text picks options
+# and Enter confirms one? Not the same question as permission-prompt. Refusing
+# to type takes more than the label does: a bordered list with a question in a
+# codex or opencode pane would otherwise block delivery while it is on screen. A
+# dialog with no numbered choices has only its caret and footer to show.
+_dialog_open() {
+	setopt localoptions extendedglob
+	local -x LC_ALL
+	LC_ALL=$(_apex_utf8_locale)
+	[[ -z $LC_ALL ]] && unset LC_ALL
+	local line REPLY
+	local -a lines=()
+	# Not in $(…): _apex_dialog_sure has to survive the call.
+	_attention_reason_of "$1" >/dev/null
+	(( _apex_dialog_sure )) && return 0
+	_claude_input "$1" && return 1
+	for line in ${(f)1}; do
+		_strip_escapes "$line"
+		[[ $REPLY == *[^[:space:]]* ]] && lines+=("$REPLY")
+	done
+	(( ${#lines} )) || return 1
+	[[ ${(L)${(j: :)lines[-4,-1]}//[[:space:]]##/ } == *"esc to cancel"* ]] \
+		&& (( ${lines[(I)[[:space:]]#❯[[:space:]]*]} ))
+}
+
+_pane_dialog_open() {
+	local cap
+	cap=$(tmux capture-pane -p -t "$1" 2>/dev/null) || return 1
+	_dialog_open "$cap"
+}
+
 # _clear_pane_input <pane> — empty the agent's input box, best effort.
 # Echoes whatever is still in the box afterwards ("" on success).
 #
@@ -524,16 +700,25 @@ _pane_attention_reason() {
 # anything to the right of the cursor — and an autosuggestion is painted
 # *ahead* of a cursor sitting at column 0, which is exactly the case this
 # needs to handle, where C-u on its own is a no-op. C-e first, then C-u,
-# kills a whole line; repeat for a multi-line draft, and verify.
+# kills a whole line. A multi-line draft takes two rounds per line (the text,
+# then the newline), so carry on past three for as long as the box is changing.
 _clear_pane_input() {
-	local pane="$1" still i
-	for i in 1 2 3; do
+	local pane="$1" cap still="" sig="" before i
+	for (( i = 1; i <= 50; i++ )); do
+		before=$sig
 		tmux send-keys -t "$pane" C-e
 		tmux send-keys -t "$pane" C-u
 		sleep 0.1
-		still=$(_pane_input_line "$pane" 2>/dev/null)
+		cap=$(tmux capture-pane -e -p -t "$pane" 2>/dev/null)
+		still=$(_box_text_of "$cap")
 		[[ -z $still ]] && break
+		# The raw lines: a round that removes only a newline leaves the text as
+		# it was.
+		_claude_box "$cap" || reply=()
+		sig="$still"$'\n'"${(F)reply}"$'\n'"${#reply}"
+		(( i >= 3 )) && [[ $sig == "$before" ]] && break
 	done
+	[[ -z $still ]] || still=$(_box_line_of "$cap")
 	print -r -- "$still"
 }
 
@@ -595,7 +780,7 @@ _box_pending() {
 _pane_activity_sig() {
 	local pane="$1" cap
 	[[ -n $pane ]] || return 1
-	cap=$(tmux capture-pane -p -t "$pane" 2>/dev/null) || return 1
+	cap=$(tmux capture-pane -e -p -t "$pane" 2>/dev/null) || return 1
 	print -r -- "$cap"
 }
 
@@ -624,7 +809,11 @@ _pane_activity_sig() {
 # and APEX_SEND_UNCONFIRMED=1 when it returned 0 without ever seeing the box
 # drain (a busy pane held our text past the ceiling; retrying would risk a
 # duplicate turn, so it did not).
-# Returns 0 delivered, 1 refused/tmux failure, 2 typed but never submitted.
+# Nothing is typed into an open dialog, where it would choose an option and the
+# Enter would confirm it: a permission prompt would be approved unread.
+#
+# Returns 0 delivered, 1 refused/tmux failure, 2 typed but never submitted,
+# 3 a dialog is open and nothing was typed.
 _send_to_pane() {
 	local pane="$1" text="$2"
 	text=${text//$'\n'/ }
@@ -637,9 +826,14 @@ _send_to_pane() {
 	# APEX_SEND_CLEARED must log this too — "we discarded a draft" and "we
 	# garbled our own instruction onto one" are opposite outcomes, and on the
 	# relay path the stderr line that distinguishes them is unread by design.
-	APEX_SEND_CLEARED=$(_pane_input_line "$pane" 2>/dev/null)
+	APEX_SEND_CLEARED=""
 	APEX_SEND_SPLICED=""
 	APEX_SEND_UNCONFIRMED=""
+	if _pane_dialog_open "$pane"; then
+		print -u2 "tmux-apex: pane $pane has a dialog open; not typing into it"
+		return 3
+	fi
+	APEX_SEND_CLEARED=$(_pane_input_text "$pane" 2>/dev/null)
 	if [[ -n $APEX_SEND_CLEARED ]] && [[ ${APEX_SEND_CLEAR:-1} == 1 ]]; then
 		print -u2 "tmux-apex: pane $pane had unsent input; clearing it before delivery:"
 		print -u2 "  ${APEX_SEND_CLEARED}"
@@ -655,13 +849,15 @@ _send_to_pane() {
 	elif [[ -n $APEX_SEND_CLEARED ]]; then
 		# APEX_SEND_CLEAR=0: report, but leave the box alone and let the
 		# splice happen rather than destroying input the operator may want.
-		APEX_SEND_SPLICED="$APEX_SEND_CLEARED"
+		APEX_SEND_SPLICED=$(_pane_input_line "$pane" 2>/dev/null)
 		print -u2 "tmux-apex: pane $pane has unsent input and APEX_SEND_CLEAR=0;"
 		print -u2 "  delivering anyway — it will be appended to: ${APEX_SEND_CLEARED}"
 	fi
 
 	tmux send-keys -t "$pane" -l -- "$text" || return 1
 	sleep 0.2
+	# A working agent can raise a dialog at any moment, this one included.
+	_pane_dialog_open "$pane" && return 2
 	tmux send-keys -t "$pane" Enter || return 1
 
 	# Submitted means our own line is no longer pending in the box.
@@ -750,6 +946,7 @@ _send_to_pane() {
 		# #22 straight back for exactly the long relay messages that provoked
 		# it. So keep the residue recorded before we ever typed, and let
 		# _box_pending's collapse loop see past the copies stacked on it.
+		_pane_dialog_open "$pane" && return 2
 		if [[ -z $(_clear_pane_input "$pane") ]]; then
 			residue=""
 		fi
@@ -759,6 +956,7 @@ _send_to_pane() {
 		# the retry loop is systematically less likely to land than the
 		# attempt it is retrying.
 		sleep 0.2
+		_pane_dialog_open "$pane" && return 2
 		tmux send-keys -t "$pane" Enter || return 1
 	done
 	# The Enter above has had no time to land yet — wait before the verdict,
@@ -2428,7 +2626,8 @@ _cmd_check() {
 #
 # Return codes: 0 delivered; 1 target dead or empty text; 2 no agent pane;
 # 3 pane is not running a coding agent; 4 the send itself failed; 5 the text
-# was typed into the pane but never confirmed submitted (see _send_to_pane).
+# was typed into the pane but never confirmed submitted (see _send_to_pane);
+# 6 the pane has a dialog open, so nothing was typed.
 # 5 is deliberately distinct from 4: the message *is* sitting in the member's
 # input box, so an operator has something to act on, and `send` reports that
 # rather than a flat failure. Non-interactive callers (the pair loop) still
@@ -2486,6 +2685,7 @@ _deliver() {
 	_send_to_pane "$pane" "$full" || src=$?
 	(( src == 1 )) && return 4
 	(( src == 2 )) && return 5
+	(( src == 3 )) && return 6
 	_DELIVER_VIA="$pane"
 	return 0
 }
@@ -2508,9 +2708,10 @@ _cmd_send() {
 		0) ;;
 		2) _die "send: session '$target' has no @agent_pane (no coding agent split?)" ;;
 		3) _die "send: pane $(_agent_pane "$target") of '$target' is not running a coding agent — refusing to send" ;;
+		6) _die "send: pane $(_agent_pane "$target") of '$target' has a dialog open — nothing was typed; answer it, then send again" ;;
 		5)
 			print -u2 "tmux-apex: send: text was typed into $(_agent_pane "$target") but never submitted"
-			print -u2 "  (re-typed and Enter re-sent 3x; still in the input box)"
+			print -u2 "  (still in the input box after 3 tries, or a dialog opened before Enter)"
 			# Record the text: it *is* in the member's pane now and may yet be
 			# submitted by a stray Enter. Without it the log says a send failed
 			# but not what is sitting there, which is the one thing an operator
@@ -2770,6 +2971,7 @@ _pair_relay() {
 	if (( rc )); then
 		if [[ -z $_PAIR_RELAY_WHY ]]; then
 			case $rc in
+				6) _PAIR_RELAY_WHY="that pane has a dialog open, so nothing was typed" ;;
 				5) _PAIR_RELAY_WHY="the relay was typed into that pane but never submitted; it is sitting unsent in the input box" ;;
 				2|3) _PAIR_RELAY_WHY="no reachable coding agent in that pane" ;;
 				*) _PAIR_RELAY_WHY="delivery to that pane failed" ;;
@@ -5586,9 +5788,15 @@ _apex_watch_tick() {
 		print -r -- "no agent pane for $manager; not delivering"
 		return 0
 	fi
+	if _pane_dialog_open "$pane"; then
+		# A draft that sat under the dialog was not abandoned: time it afresh.
+		_apex_watch_save "$manager" '{"box":"","box_since":0}' || true
+		print -r -- "manager has a dialog open; deferring"
+		return 0
+	fi
 
 	local box last_box box_since
-	box=$(_pane_input_line "$pane" 2>/dev/null)
+	box=$(_pane_input_text "$pane" 2>/dev/null)
 	last_box=$(_apex_watch_state "$manager" box)
 	box_since=$(_apex_watch_state "$manager" box_since); [[ -z $box_since ]] && box_since=0
 
