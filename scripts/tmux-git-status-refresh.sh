@@ -114,14 +114,16 @@ pr_number=""
 pr_title=""
 pr_author=""
 if [[ -n "$branch" ]] && command -v gh >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
-  age=$(pr_cache_age "$pane_path" "$branch")
-  if [[ $age -lt 60 ]]; then
+  # An existing entry is used however old it is: refreshing it is
+  # tmux-pr-status-refresh.sh's job, and a rewrite from here would drop the
+  # state and icons and make the entry look fresh to that script.
+  if [[ -f $(pr_cache_file "$pane_path" "$branch") ]]; then
     cached=$(pr_cache_read "$pane_path" "$branch")
     pr_number=$(printf '%s' "$cached" | jq -r '.pr_number // empty')
     pr_title=$(printf '%s' "$cached" | jq -r '.title // empty')
     pr_author=$(printf '%s' "$cached" | jq -r '.author // empty')
   else
-    # Cache miss/stale: tmux-pr-status-refresh.sh is the primary writer, but
+    # Cache miss: tmux-pr-status-refresh.sh is the primary writer, but
     # do a minimal one-off fetch so a brand-new session isn't left blank.
     # It will normally be overwritten with the full record within the same
     # refresh cycle (both scripts are triggered by the same hook).

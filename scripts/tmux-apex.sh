@@ -4382,8 +4382,8 @@ _APEX_REPORTABLE_JQ='def stale_after:
 def stalled_start:
 	.status == "starting"
 	and (.seq // 0) == 0
-	and (.spawned_at != null)
-	and (now - .spawned_at) >= stale_after;
+	and (([.spawned_at // 0, .recovered_at // 0] | max) as $since
+	     | $since > 0 and (now - $since) >= stale_after);
 def attn_stale_after:
 	(env.APEX_ATTENTION_STALE | tonumber?)
 	// (env._APEX_ATTENTION_STALE_DEFAULT | tonumber?)
@@ -4563,7 +4563,8 @@ _cmd_pending() {
 			# facts line describes a worktree nobody has touched, and the actual
 			# question is whether the agent is even running. Say that, and say the
 			# two things that fix it.
-			spawned=$(apex_member_get "$manager" "$s" spawned_at)
+			spawned=$(apex_member_get "$manager" "$s" recovered_at)
+			[[ -n $spawned ]] || spawned=$(apex_member_get "$manager" "$s" spawned_at)
 			age=""
 			[[ $spawned == <-> ]] && age=" for $(( $(date +%s) - spawned ))s"
 			print "[apex] session=${s} role=${role} ${task:+task=${task} }status=starting${age} — it has never taken a turn. Its agent may have failed to launch, its hooks may not be wired (${SELF} doctor), or it was recovered and is waiting at an empty prompt. Look at the pane, then either '${SELF} send ${s} <continue where you left off>' or recover/respawn it. Not reported again unless it changes."
@@ -4761,20 +4762,65 @@ _reap_risk() {
 # the failure mode from "network hiccup" to "network hiccup, indefinitely".
 # Marking it unknown lets the caller hold the member and say so, rather than
 # quietly treating a member that might already be mergeable as not-yet-ready.
+#
+# With no PR number cached — the entry is usually written before the PR exists —
+# the PR is looked up by branch (issue #107). `pr list` rather than `pr view`,
+# so that "no PR" (`[]`) and a failed call stay distinct. A finished PR found
+# that way counts only if its head is this worktree's HEAD.
+#
+# On both paths, a PR that closed before the member was spawned belongs to an
+# earlier use of the branch name, and taking it would reap a live worker: a
+# reused branch starts at that PR's head, and `gh pr view` returns it until the
+# new PR is opened. If either time cannot be read, the state is unknown.
 _reap_live_pr_state() {
-	local facts="$1" wt pr_number live
+	local facts="$1" wt pr_number spawned live branch head verdict
+	# "open", "mine", "old" or "unknown" for one PR object.
+	local defs='def verdict:
+		if .state == "OPEN" then "open"
+		elif ($spawned | test("^[0-9]+$") | not) then "unknown"
+		else try (if (.closedAt | fromdateiso8601) < ($spawned | tonumber)
+		          then "old" else "mine" end) catch "unknown"
+		end;'
 	wt=$(printf '%s' "$facts" | jq -r '.worktree')
 	pr_number=$(printf '%s' "$facts" | jq -r '.pr_number // ""')
-	if [[ -z $pr_number ]]; then
+	spawned=$(printf '%s' "$facts" | jq -r '.spawned_at // ""')
+
+	if [[ -n $pr_number ]]; then
+		live=""
+		if [[ -n $wt && -d $wt ]]; then
+			live=$(cd "$wt" && gh pr view "$pr_number" --json state,closedAt 2>/dev/null) || live=""
+		fi
+		verdict=$(printf '%s' "$live" | jq -r --arg spawned "$spawned" "$defs verdict" 2>/dev/null) || verdict=""
+		case "$verdict" in
+			open|mine)
+				printf '%s' "$facts" | jq --argjson pr "$live" '.pr_state = $pr.state'
+				return 0 ;;
+			# Not this member's PR: forget it, and look for one that is.
+			old)     facts=$(printf '%s' "$facts" | jq -c '.pr_number = "" | .pr_state = ""') ;;
+			unknown) printf '%s' "$facts" | jq '.pr_state = "" | .pr_state_unknown = true'
+			         return 0 ;;
+			*)       printf '%s' "$facts" | jq '.pr_state_unknown = true'
+			         return 0 ;;
+		esac
+	fi
+
+	branch=$(printf '%s' "$facts" | jq -r '.branch // ""')
+	if [[ -z $wt || ! -d $wt || -z $branch ]]; then
 		print -r -- "$facts"
 		return 0
 	fi
-	live=""
-	if [[ -n $wt && -d $wt ]]; then
-		live=$(cd "$wt" && gh pr view "$pr_number" --json state -q .state 2>/dev/null) || live=""
-	fi
+	head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || head=""
+	live=$(cd "$wt" && gh pr list --head "$branch" --state all --json number,state,headRefOid,closedAt 2>/dev/null) || live=""
+	live=$(printf '%s' "$live" | jq -c --arg head "$head" --arg spawned "$spawned" \
+		"$defs"'(map(select(.state == "OPEN"))
+		 + map(select(.headRefOid == $head and verdict != "old")))
+		| first // {} | if .number then .verdict = verdict else . end' 2>/dev/null) || live=""
 	if [[ -n $live ]]; then
-		printf '%s' "$facts" | jq --arg s "$live" '.pr_state = $s'
+		printf '%s' "$facts" | jq --argjson pr "$live" \
+			'if $pr.number == null then .
+			 elif $pr.verdict == "unknown" then .pr_state_unknown = true
+			 else .pr_number = ($pr.number | tostring) | .pr_state = $pr.state
+			 end'
 	else
 		printf '%s' "$facts" | jq '.pr_state_unknown = true'
 	fi
@@ -4826,11 +4872,16 @@ _cmd_reap() {
 	for s in ${(f)"$(apex_members "$manager")"}; do
 		[[ -z $s ]] && continue
 		facts=$(_member_facts "$s")
+		facts=$(printf '%s' "$facts" | jq -c --arg t "$(apex_member_get "$manager" "$s" spawned_at)" '.spawned_at = $t')
 		facts=$(_reap_live_pr_state "$facts")
 		alive=$(printf '%s' "$facts" | jq -r '.alive')
 		pr_state=$(printf '%s' "$facts" | jq -r '.pr_state')
 		pr_unknown=$(printf '%s' "$facts" | jq -r '.pr_state_unknown // false')
-		if [[ $alive == false || $pr_state == MERGED || $pr_state == CLOSED ]]; then
+		# Unknown first: a cached MERGED that could not be confirmed must not
+		# offer a live member.
+		if [[ $alive == true && $pr_unknown == true ]]; then
+			unknown+=("$s")
+		elif [[ $alive == false || $pr_state == MERGED || $pr_state == CLOSED ]]; then
 			risk=$(_reap_risk "$facts")
 			if [[ -n $risk ]] && ! $force; then
 				held+=("$s")
@@ -4839,8 +4890,6 @@ _cmd_reap() {
 				done_members+=("$s")
 				print "  $s  — $(_facts_line "$facts")"
 			fi
-		elif [[ $alive == true && $pr_unknown == true ]]; then
-			unknown+=("$s")
 		fi
 	done
 
@@ -4857,6 +4906,8 @@ _cmd_reap() {
 		print "\n${#unknown} member(s) skipped: could not reach \`gh\` to confirm PR"
 		print "state for ${(j:, :)unknown} — not the same as confirmed still open,"
 		print "so re-run reap once \`gh\` is reachable rather than trusting this pass."
+		print "If it is reachable, the PR's close time or the member's spawn time"
+		print "could not be read: check that member by hand."
 	fi
 
 	if (( ${#done_members} == 0 )); then
@@ -5219,6 +5270,12 @@ _cmd_recover() {
 		fi
 		tmux set-option -t "$session" @agent_pane "$pane" 2>/dev/null
 
+		# `reap` compares spawned_at with when the member's PR closed, so it
+		# stays the original one: a PR that merged while the member was down is
+		# still its own. Read before registering, which overwrites it.
+		local born
+		born=$(apex_member_get "$manager" "$old_key" spawned_at)
+
 		# New pane, new member key. Registration writes the fresh record (and
 		# drops any stale one recycled onto this pane id); then retire the old
 		# key so the member isn't counted twice.
@@ -5226,6 +5283,9 @@ _cmd_recover() {
 			"$model" "$perm" "$mode" "$agent" "$profile" "$issue" "$pr" "$sid" >/dev/null
 
 		local new_key="${session}:${pane}"
+		# recovered_at restarts the stalled-start clock for the new pane.
+		apex_member_merge "$manager" "$new_key" "$(jq -nc --arg born "$born" --argjson now "$(date +%s)" \
+			'{spawned_at: (if $born == "" then null else ($born | tonumber) end), recovered_at: $now}')"
 		if [[ $old_key != $new_key ]]; then
 			rm -f "$(apex_member_file "$manager" "$old_key")"
 			apex_member_lock_forget "$manager" "$old_key"

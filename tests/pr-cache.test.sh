@@ -1,0 +1,131 @@
+#!/usr/bin/env zsh
+
+# The PR cache must expire on GNU and BSD alike (github issue #107). `stat` and
+# `gh` are stubbed, HOME is a temp dir, and nothing touches a real tmux server.
+#
+# Run: tests/pr-cache.test.sh
+
+set -u
+emulate -L zsh
+
+SCRIPTS="${0:A:h:h}/scripts"
+TMPROOT=$(mktemp -d "${TMPDIR:-/tmp}/pr-cache-test.XXXXXX")
+trap 'rm -rf "$TMPROOT"' EXIT
+
+typeset -i PASS=0 FAIL=0
+ok()  { print -- "  ok   $1"; PASS=$(( PASS + 1 )) }
+bad() { print -u2 -- "  FAIL $1"; print -u2 -- "       $2"; FAIL=$(( FAIL + 1 )) }
+eq() {
+	if [[ $2 == $3 ]]; then ok "$1"
+	else bad "$1" "expected: ${(qqq)2}
+       actual  : ${(qqq)3}"; fi
+}
+
+export HOME="$TMPROOT/home"; mkdir -p "$HOME"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+BIN="$TMPROOT/bin"; mkdir -p "$BIN"
+STATBIN="$TMPROOT/statbin"; mkdir -p "$STATBIN"
+REPO="$TMPROOT/repo"
+git init -q "$REPO"
+git -C "$REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$REPO" checkout -qb topic
+
+source "$SCRIPTS/lib/pr-cache.sh"
+pr_cache_write "$REPO" topic '{"pr_number":null,"icons":"","title":""}'
+ENTRY=$(pr_cache_file "$REPO" topic)
+
+# The scripts run under bash with `set -u`, so the age is read the same way.
+age() {
+	PATH="$STATBIN:$PATH" bash -c 'set -u; source "$1"; pr_cache_age "$2" topic' \
+		_ "$SCRIPTS/lib/pr-cache.sh" "$REPO" 2>&1
+}
+stub_stat() { print -r -- "#!/bin/sh"$'\n'"$1" > "$STATBIN/stat"; chmod +x "$STATBIN/stat" }
+# An mtime 500s in the past; a few seconds of slack for a slow runner.
+aged() {
+	local got=$(age)
+	if [[ $got == <500-560> ]]; then ok "$1"
+	else bad "$1" "expected about 500, got ${(qqq)got}"; fi
+}
+THEN=$(( $(date +%s) - 500 ))
+
+print "\npr_cache_age"
+
+stub_stat 'case "$1" in
+-c) echo '$THEN' ;;
+-f) echo "  File: \"$3\""; echo "    ID: 0 Namelen: 255"; exit 1 ;;
+esac'
+aged "GNU stat"
+
+stub_stat 'case "$1" in
+-f) echo '$THEN' ;;
+*) echo "stat: illegal option -- c" >&2; exit 1 ;;
+esac'
+aged "BSD stat"
+
+stub_stat 'echo "  File: nonsense"; exit 1'
+eq "an unreadable age is stale" 999999 "$(age)"
+stub_stat 'echo "not a number"'
+eq "so is one that is not a number" 999999 "$(age)"
+
+print "\nrefresh"
+
+cat > "$BIN/tmux" <<'EOF'
+#!/bin/sh
+case "$*" in
+	list-sessions*) echo team ;;
+	*pane_current_path*) echo "$STUB_REPO" ;;
+esac
+exit 0
+EOF
+cat > "$BIN/gh" <<'EOF'
+#!/bin/sh
+case "$*" in
+	"pr view --json"*) echo '{"number":108,"state":"OPEN","isDraft":true,"title":"t"}' ;;
+	"pr checks"*) echo '[]' ;;
+	*) exit 1 ;;
+esac
+EOF
+chmod +x "$BIN/tmux" "$BIN/gh"
+export STUB_REPO="$REPO"
+
+# Real `stat` from here on: backdate the entry past the 60s TTL.
+touch -t 202001010000 "$ENTRY"
+before=$(<"$ENTRY")
+PATH="$BIN:$PATH" bash "$SCRIPTS/tmux-git-status-refresh.sh" >/dev/null 2>&1
+eq "the git status script leaves an expired entry to the PR script" \
+	"$before" "$(<"$ENTRY")"
+
+PATH="$BIN:$PATH" bash "$SCRIPTS/tmux-pr-status-refresh.sh" >/dev/null 2>&1
+eq "an expired entry is fetched again" 108 "$(jq -r '.pr_number' "$ENTRY")"
+
+# What tmux-git-status-refresh.sh writes on a miss: new, but with no icons.
+pr_cache_write "$REPO" topic '{"pr_number":108,"title":"t"}'
+PATH="$BIN:$PATH" bash "$SCRIPTS/tmux-pr-status-refresh.sh" >/dev/null 2>&1
+eq "a new entry without icons is replaced" true "$(jq 'has("icons")' "$ENTRY")"
+
+# tmux now records what the pill is set to.
+cat > "$BIN/tmux" <<'EOF'
+#!/bin/sh
+case "$*" in
+	list-sessions*) echo team ;;
+	*pane_current_path*) echo "$STUB_REPO" ;;
+	"set-option -t team @pr_icons "*) printf '%s' "$5" > "$PILL" ;;
+esac
+exit 0
+EOF
+export PILL="$TMPROOT/pill"
+stub_gh_fail() { print -r -- "#!/bin/sh"$'\n'"echo '$1' >&2"$'\n'"exit 1" > "$BIN/gh" }
+
+touch -t 202001010000 "$ENTRY"
+before=$(<"$ENTRY")
+stub_gh_fail 'error connecting to api.github.com'
+PATH="$BIN:$PATH" bash "$SCRIPTS/tmux-pr-status-refresh.sh" >/dev/null 2>&1
+eq "a failed gh call keeps an expired entry" "$before" "$(<"$ENTRY")"
+eq "…and its pill" "$(jq -r '.icons' "$ENTRY")" "$(cat "$PILL" 2>/dev/null)"
+
+stub_gh_fail 'no pull requests found for branch "topic"'
+PATH="$BIN:$PATH" bash "$SCRIPTS/tmux-pr-status-refresh.sh" >/dev/null 2>&1
+eq "gh saying there is no PR does replace it" null "$(jq '.pr_number' "$ENTRY")"
+
+print "\n$PASS passed, $FAIL failed"
+(( FAIL == 0 ))

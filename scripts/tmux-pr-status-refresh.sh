@@ -73,7 +73,9 @@ compute_pr_icons() {
   if [[ $age -lt $CACHE_TTL ]]; then
     local cached
     cached=$(pr_cache_read "$pane_path" "$branch")
-    if [[ -n "$cached" ]]; then
+    # An entry without icons is tmux-git-status-refresh.sh's minimal one:
+    # replace it however new it is.
+    if printf '%s' "$cached" | jq -e 'has("icons")' >/dev/null 2>&1; then
       printf '%s|%s' \
         "$(printf '%s' "$cached" | jq -r '.pr_number // ""')" \
         "$(printf '%s' "$cached" | jq -r '.icons // ""')"
@@ -82,20 +84,29 @@ compute_pr_icons() {
   fi
 
   # ── Fetch PR state + CI checks in parallel (two independent API calls) ─────
-  local tmp_pr tmp_checks
-  tmp_pr=$(mktemp) tmp_checks=$(mktemp)
-  ( cd "$pane_path" && gh pr view --json isDraft,reviewDecision,number,title,url,state,author 2>/dev/null > "$tmp_pr" ) &
+  local tmp_pr tmp_checks tmp_err
+  tmp_pr=$(mktemp) tmp_checks=$(mktemp) tmp_err=$(mktemp)
+  ( cd "$pane_path" && gh pr view --json isDraft,reviewDecision,number,title,url,state,author 2>"$tmp_err" > "$tmp_pr" ) &
   local pid_pr=$!
   ( cd "$pane_path" && gh pr checks --json bucket 2>/dev/null > "$tmp_checks" ) &
   local pid_checks=$!
   wait "$pid_pr" "$pid_checks" 2>/dev/null
 
-  local pr_json checks_json
+  local pr_json checks_json pr_err
   pr_json=$(cat "$tmp_pr" 2>/dev/null || true)
   checks_json=$(cat "$tmp_checks" 2>/dev/null || true)
-  rm -f "$tmp_pr" "$tmp_checks"
+  pr_err=$(cat "$tmp_err" 2>/dev/null || true)
+  rm -f "$tmp_pr" "$tmp_checks" "$tmp_err"
 
   if [[ -z "$pr_json" ]]; then
+    # Offline and rate-limited give the same empty output as "no PR". Only
+    # gh saying so may replace the entry; otherwise keep what we had.
+    if [[ "$pr_err" != *"no pull requests found"* ]]; then
+      local kept
+      kept=$(pr_cache_read "$pane_path" "$branch")
+      printf '%s' "$kept" | jq -j '"\(.pr_number // "")|\(.icons // "")"' 2>/dev/null
+      return
+    fi
     pr_cache_write "$pane_path" "$branch" "$(jq -n --argjson updated_at "$(date +%s)" \
       '{pr_number: null, title: "", url: "", is_draft: false, author: "",
         review_decision: "", ci_status: "none", icons: "", updated_at: $updated_at}')"
