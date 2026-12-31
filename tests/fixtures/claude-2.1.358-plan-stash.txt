@@ -1,0 +1,36 @@
+● Updated plan
+  ⎿  /plan to preview
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Claude has a question for you. It shows once you send or clear what you're typing.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ hold on
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ plan mode on (shift+tab to cycle)

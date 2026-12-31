@@ -116,6 +116,23 @@ eq "…quoting the command, not the draft" \
 	"${r#*$'\t'}"
 eq "the draft is still read" "half a thought" "$(_box_line_of "$STASH")"
 
+PLANSTASH=$(<"$FIX/claude-2.1.358-plan-stash.txt")
+NOTICE="Claude has a question for you. It shows once you send or clear what you're typing."
+print "plan approval hidden behind a draft"
+eq "reads as a dialog" permission-prompt "$(reason_of "$PLANSTASH")"
+r=$(_attention_reason_of "$PLANSTASH")
+eq "…with the notice as the detail" "$NOTICE" "${r#*$'\t'}"
+# A tip can sit under the notice, a numbered list above it, and it can wrap.
+r=$(_attention_reason_of "$(screen $'1. one\n│ 2. two │\nClaude has a question for you. It shows once\nyou send or clear what you\'re typing.\n   tmux focus-events off' "❯${N}hold on")")
+eq "wrapped, under a list and over a tip" "permission-prompt	$NOTICE" "$r"
+
+print "plan approval"
+r=$(_attention_reason_of "$(print -l -- '● Bash(npm test)' '  ⎿  12 passed' '● All green, moving on.' '' \
+	"$(<"$FIX/claude-2.1.358-plan.txt")")")
+eq "reads as a dialog" permission-prompt "${r%%$'\t'*}"
+eq "…quoting the plan, not the output above" \
+	"Here is Claude's plan: | touch a file | Would you like to proceed?" "${r#*$'\t'}"
+
 print "what only looks like a dialog"
 ASKED=$'1. patch the caller\n2. patch the callee\n│ Shall I go on? │'
 QUOTED=$(screen "$ASKED" "❯${N}match the footer esc to cancel")
@@ -146,7 +163,7 @@ send_to() {
 	SCREEN=$1; SENT=(); RC=0
 	_send_to_pane %1 "approve 1" >/dev/null 2>&1 || RC=$?
 }
-for name in BLOCKED SIDED STASH PICKER; do
+for name in BLOCKED SIDED STASH PLANSTASH PICKER; do
 	send_to "${(P)name}"
 	eq "$name: refused" 3 "$RC"
 	eq "$name: no key sent, Enter included" "" "$SENT"
@@ -187,6 +204,10 @@ _apex_watch_tick mgr > "$TMPROOT/tick"
 eq "it defers with a draft under the prompt" "manager has a dialog open; deferring" "$(<"$TMPROOT/tick")"
 eq "…without typing" "" "$SENT"
 eq "…and times the draft afresh" '{"box":"","box_since":0}' "$(<"$TMPROOT/saved")"
+tmux() { case $1 in capture-pane) print -r -- "$PLANSTASH" ;; send-keys) SENT+=(x) ;; esac }
+_apex_watch_tick mgr > "$TMPROOT/tick"
+eq "it defers on a hidden plan approval" "manager has a dialog open; deferring" "$(<"$TMPROOT/tick")"
+eq "…without typing" "" "$SENT"
 
 print "clearing a multi-line draft"
 # Each C-u takes one line's text or one newline, so five lines take nine.

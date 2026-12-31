@@ -224,8 +224,8 @@ _apex_utf8_locale() {
 # Claude Code's box is found by its two rules (lib/claude-box.sh), and its first
 # line with anything on it is the answer, "" for an empty box. Everything below
 # is for panes without that box. There, two things keep the heuristic from
-# firing on ordinary agent output, which is full of lines that begin with a caret (shell transcripts, markdown
-# blockquotes, diffs):
+# firing on ordinary agent output, which is full of lines that begin with a
+# caret (shell transcripts, markdown blockquotes, diffs):
 #
 #   - Only the bottom of the *visible* pane is read, never scrollback. The
 #     input box lives there; a wider window is all false-positive surface.
@@ -378,7 +378,9 @@ _box_line_of() {
 # rule and over a footer ending "esc to cancel". With text in the input box it
 # draws the box below the dialog instead, with no footer and no caret on a
 # choice, only "Send or clear your message to answer" above the box. Either way,
-# lines below the rule above the first choice are read as if framed.
+# lines below the rule above the first choice are read as if framed. Plan
+# approval is instead hidden altogether while there is text in the box, leaving
+# only a notice that there is a question, which is then all there is to quote.
 #
 # Sets _apex_dialog_sure when the answer is permission-prompt on more than a
 # list and a question, which output can show too: see _dialog_open.
@@ -467,14 +469,20 @@ _attention_reason_of() {
 	integer box_first=0 box_last=0 stashed=0 cancel=0 i
 	_claude_input "$cap" && box_first=$claude_box_first box_last=$claude_box_last
 
-	# The hint over a box that has a dialog above it, wrapped or not.
-	local above="" footer=""
+	# The hint or notice over a box that has a dialog waiting, wrapped or not.
+	local above="" footer="" notice=""
 	local -i seen=0
-	for (( i = box_first - 1; i > 0 && seen < 3; i-- )); do
+	for (( i = box_first - 1; i > 0 && seen < 5; i-- )); do
 		[[ $lines[i] == *[^[:space:]]* ]] || continue
 		above="${lines[i]##[[:space:]]#} $above"
 		(( ++seen ))
-		[[ ${above//[[:space:]]##/ } == "Send or clear your message to answer"* ]] && stashed=1
+		text=${above//[[:space:]]##/ }
+		[[ $text == "Send or clear your message to answer"* ]] && stashed=1
+		if [[ $text == "Claude has a question for you. It shows once you send or clear"* ]]; then
+			stashed=1 notice=${text%% }
+			# Without any tip drawn between it and the box.
+			[[ $notice == *"typing."* ]] && notice="${notice%%typing.*}typing."
+		fi
 	done
 
 	# The key hints are looked for outside the box: a draft may quote them.
@@ -489,11 +497,12 @@ _attention_reason_of() {
 	# An unframed dialog: from the rule above its "1." down.
 	integer dialog=0 end=${#lines}
 	(( stashed )) && end=$(( box_first - 1 ))
-	if (( cancel || stashed )); then
+	# With the notice, any "1." on screen is output.
+	if (( cancel || stashed )) && [[ -z $notice ]]; then
 		for (( i = end; i > 0; i-- )); do
 			if (( ! dialog )); then
 				[[ $lines[i] == [[:space:]]#(❯[[:space:]]#|)1.[[:space:]]* ]] && dialog=i
-			elif [[ $lines[i] == ───* ]]; then
+			elif [[ $lines[i] == (───|▔▔▔)* ]]; then
 				break
 			fi
 		done
@@ -509,6 +518,8 @@ _attention_reason_of() {
 	# bottom of the pane.
 	integer from=${filled[-30]:-1}
 	(( dialog )) && from=$dialog
+	# Nothing of a hidden dialog is on screen to read.
+	[[ -n $notice ]] && from=$(( end + 1 ))
 
 	local -i choices=0
 	local question="" caret_seen="" sel_seen="" interrupt="" bare=""
@@ -527,7 +538,7 @@ _attention_reason_of() {
 			framed=1
 			# Its own rules and key hints say nothing about what is asked.
 			[[ $text == (─|╌)* || ${text:l} == *"esc to cancel"* \
-				|| $text == "Send or clear your"* ]] && continue
+				|| $text == "Send or clear your"* || $text == "shift+tab "* ]] && continue
 		fi
 
 		# Every dialog signal below is gated on `framed`, because the dialog
@@ -620,6 +631,7 @@ _attention_reason_of() {
 		# dropped — it is the part that says what is being asked.
 		(( ${#detail} > 3 )) && detail=(${detail[1,3]})
 		[[ -n $question ]] && detail+=("$question")
+		[[ -n $notice ]] && detail=("$notice")
 		d=${(pj: | :)detail}
 		(( ${#d} > 220 )) && d="${d[1,217]}..."
 		print -r -- "permission-prompt	${d}"
