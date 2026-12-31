@@ -71,6 +71,7 @@ exec 3>&2 2>/dev/null
 SCRIPTS="${0:A:h}"
 source "$SCRIPTS/lib/apex-state.sh"
 source "$SCRIPTS/lib/agent-session.sh"
+source "$SCRIPTS/lib/claude-box.sh"
 
 # _identify — role, manager, member and wake mode of this pane; 1 when it is
 # not one apex delivers to. #{@opt} resolves pane, then session, then global,
@@ -153,49 +154,6 @@ _changed() {
 	(( m[1] != 0 && m[1] >= EPOCHSECONDS - 1 )) || [[ $m[1] != "$seen" ]] \
 		|| (( EPOCHSECONDS - scanned >= RESCAN )) || return 1
 	seen=$m[1] scanned=EPOCHSECONDS
-}
-
-# _draft_of <capture with escapes> — the text in Claude Code's input box, or ""
-# when it is empty or no box is on screen.
-#
-# The box is whatever sits between the last two horizontal rules:
-#
-#     ─── ↑ 14 more ──────────────      (the count only on a long draft)
-#     ❯ first line
-#       second line
-#     ────────────────────────────
-#       ⏵⏵ auto mode on
-#
-# Every line counts, not only the caret's: a long draft scrolls the caret line
-# out of the box. Suggestions and the placeholder are painted dim, which is all
-# that tells them from typed text.
-#
-# No [❯…] character classes and no $'\u…': a hook can run under LC_ALL=C, where
-# the first matches single bytes and the second is an error. Literals work in
-# any locale.
-_draft_of() {
-	setopt localoptions extendedglob
-	local esc=$'\e' line plain
-	local -a lines=("${(@f)1}") box=()
-	integer i last=0 first=0
-	for (( i = ${#lines}; i > 0; i-- )); do
-		plain=${lines[i]//$esc\[[0-9;]#m/}
-		[[ $plain == ───*─[[:space:]]# ]] || continue
-		if (( ! last )); then last=i; else first=i; break; fi
-	done
-	(( first )) || return 0
-	for line in "${(@)lines[first+1,last-1]}"; do
-		# Colours first, so that a dim run is one run whatever its colour.
-		line=${line//$esc\[[34][0-9;]#m/}
-		line=${line//$esc\[([0-9;]#\;|)2(\;[0-9;]#|)m[^$esc]#/}
-		line=${line//$esc\[[0-9;]#m/}
-		# Claude Code puts a no-break space after the caret.
-		box+=("${line//$'\xc2\xa0'/ }")
-	done
-	plain=${(F)box}
-	plain=${plain##[[:space:]]#}
-	plain=${plain#(❯|\>|\!)}
-	print -r -- "${${plain##[[:space:]]#}%%[[:space:]]#}"
 }
 
 # _draft_holds — is there a draft in the box that a wake should wait for?
