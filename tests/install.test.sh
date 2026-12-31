@@ -17,6 +17,9 @@ installer=${installer//tool_path=\/usr\/bin/tool_path=$TMPROOT\/bin}
 installer=${installer//EUID/INSTALL_TEST_EUID}
 print -r -- "$installer" > "$TMPROOT/install.sh"
 
+# Stubs run under `env bash`, which is 3.2 on macOS: there `set -e` ignores a
+# failing `[[ ]]`, so any check that is not a case arm's last command needs
+# an explicit `|| exit 1`.
 cat > "$TMPROOT/bin/stub" <<'EOF'
 #!/usr/bin/env bash
 set -eu
@@ -30,10 +33,10 @@ case $name in
         if [[ $1 == --prefix ]]; then
             echo "$BREW_PREFIX"
         else
-            [[ $1 == install && ${FAIL_PACKAGES:-0} == 0 ]]
+            [[ $1 == install && ${FAIL_PACKAGES:-0} == 0 ]] || exit 1
             [[ $* != *--cask* || ${FAIL_FONT_PACKAGE:-0} == 0 ]]
         fi ;;
-    dpkg) [[ $1 == --print-architecture ]]; echo "${ARCH:-amd64}" ;;
+    dpkg) [[ $1 == --print-architecture ]] || exit 1; echo "${ARCH:-amd64}" ;;
     nproc) echo 2 ;;
     fc-match)
         if [[ ${FONT_PRESENT:-0} == 1 || -e $HOME/font-ready ]]; then
@@ -43,7 +46,7 @@ case $name in
         fi ;;
     fc-cache)
         [[ ${FAIL_FONT_CACHE:-0} == 0 ]] || exit 1
-        [[ -f ${@: -1}/JetBrainsMonoNerdFontMono-Regular.ttf ]]
+        [[ -f ${@: -1}/JetBrainsMonoNerdFontMono-Regular.ttf ]] || exit 1
         touch "$HOME/font-ready" ;;
     zsh) exit 0 ;;
     tmux) printf 'tmux %s\n' "$(<"$FIXTURE/tmux-version")" ;;
@@ -124,7 +127,7 @@ no_calls() {
     fi
 }
 expect_failure() {
-    if run; then print -u2 'installer unexpectedly succeeded'; exit 1; fi
+    if run; then print -u2 "installer unexpectedly succeeded${1:+ ($1)}"; exit 1; fi
 }
 
 fresh
@@ -286,8 +289,8 @@ for platform in arch macos; do
     if [[ $platform == macos ]]; then export KERNEL=Darwin
     else printf 'ID=arch\n' > "$TMPROOT/os-release"; fi
     export FAIL_PACKAGES=1
-    expect_failure
-    [[ ! -e $HOME/.tmux.conf ]]
+    expect_failure "platform: $platform"
+    [[ ! -e $HOME/.tmux.conf ]] || { print -u2 "config written (platform: $platform)"; exit 1; }
 done
 ok 'Homebrew and pacman failures are fatal'
 
