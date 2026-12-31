@@ -301,8 +301,9 @@ claude plugin marketplace add ~/.tmux/plugins/tmux-delta/claude-plugin
 claude plugin install tmux-delta-claude@tmux-delta
 ```
 
-That's what the installer runs. All the hooks (`PreToolUse`, `Notification`,
-`Stop`, `UserPromptSubmit`, `SessionStart`, `PostToolBatch`) live in
+That's what the installer runs. All the hooks (`PreToolUse`,
+`PermissionRequest`, `Notification`, `Stop`, `Interrupt`, `UserPromptSubmit`,
+`SessionStart`, `PostToolBatch`) live in
 [`claude-plugin/hooks/hooks.json`](claude-plugin/hooks/hooks.json), addressed
 via `${CLAUDE_PLUGIN_ROOT}` rather than a path this installer has to keep
 correct by hand — for a directory-sourced marketplace like this one,
@@ -816,7 +817,10 @@ updates the pill *and*, for apex-mode members, records the transition to disk:
 | Hook | State | Recorded |
 |------|-------|----------|
 | `PreToolUse` → `set` | `working` | nothing to report yet |
+| `PermissionRequest` → `permission` | unchanged | what is being asked, for the report |
 | `Notification` → `notify` | `attention` | immediate — the worker wants input |
+| `PostToolBatch` → `batch` | `working`, if a prompt was open | the prompt is settled |
+| `Interrupt` → `interrupt` | `idle`, if a prompt was open | declining a prompt ends the turn |
 | `Stop` → `clear` | `idle` | after `APEX_QUIET_SECS` of quiet |
 
 `Stop` fires at the end of every assistant turn, so the idle record is debounced
@@ -835,6 +839,18 @@ alongside the state: `attention(permission-prompt)`, `attention(interrupted)`,
 own text is reported too, since deciding needs the command, not just the fact
 that something is being asked. `unknown` is a real answer and never collapses
 into `idle`.
+
+A Claude Code worker's prompts and idling come from its hooks, not its pane
+(issue #111), so they do not depend on how a release draws its dialogs. Questions
+and plan approval count as prompts. The pane is still read for what no hook
+reports: a turn that died, other notifications, and Claude Code before 2.0.36.
+Nothing reports that a prompt was *answered*, only what follows:
+
+- Approved, and the tool still running: the worker's transcript shows it (seen
+  from Claude Code 2.1.352, and not documented). In a subagent, or without that
+  entry, the prompt is reported until the tool finishes.
+- Declined or dismissed: `Interrupt`, from 2.1.335. Before that, the transcript.
+- A subagent's prompt stays reported while the main conversation works or stops.
 
 A blocked worker also has no transitions left to make, so it generates no
 further pings — the state most in need of reporting is the one that stops
@@ -1189,6 +1205,7 @@ them when launching the agent:
 | `@agent_pane` | any dev-layout session | pane id of the coding-agent split |
 | `@agent_present` | agent panes (pane-scoped) | `1` once a hook has fired there |
 | `@agent_working` / `@agent_needs_attention` | agent panes + session aggregate | `1` |
+| `@agent_prompt` | apex Claude Code panes | `1` while a permission prompt may be on record |
 | `@agent_icons` | any session | rendered per-agent icon string |
 | `@agent_icons_outline` | any session | same, styled to read on the selected (mauve) pill |
 

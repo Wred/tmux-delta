@@ -53,6 +53,7 @@ source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/agent-default.sh"
 source "${SCRIPTS}/lib/agent-session.sh"
 source "${SCRIPTS}/lib/claude-box.sh"
+source "${SCRIPTS}/lib/claude-waiting.sh"
 
 APEX_QUIET_SECS=${APEX_QUIET_SECS:-30}
 
@@ -687,8 +688,19 @@ _dialog_open() {
 		&& (( ${lines[(I)[[:space:]]#❯[[:space:]]*]} ))
 }
 
+# _pane_prompt_recorded <pane> — do its hooks say a prompt is open? An extra
+# reason not to type, next to what is on screen. "No" is not a reason to type.
+_pane_prompt_recorded() {
+	local manager session
+	manager=$(tmux show-option -p -t "$1" -qv @apex_session 2>/dev/null)
+	[[ -n $manager ]] || return 1
+	session=$(tmux display-message -p -t "$1" '#{session_name}' 2>/dev/null)
+	[[ $(_claude_waiting "$manager" "${session}:$1") == permission-* ]]
+}
+
 _pane_dialog_open() {
 	local cap
+	_pane_prompt_recorded "$1" && return 0
 	cap=$(tmux capture-pane -p -t "$1" 2>/dev/null) || return 1
 	_dialog_open "$cap"
 }
@@ -1220,9 +1232,28 @@ _member_facts() {
 	#
 	# A pi member reports its dialog as a fact (DELTA_AGENT_EVENT, issue #87):
 	# when one is recorded, that is the reason, and the pane is not read.
-	local attn_reason="" attn_detail="" attn_pair=""
-	if [[ -n $attention ]] && $alive; then
-		[[ $(apex_member_get "$APEX_SESSION" "$session" agent 2>/dev/null) == pi ]] \
+	#
+	# Claude Code's hooks report prompts and idling (lib/claude-waiting.sh, issue
+	# #111). That does not hang on the flag, which is set six seconds into a
+	# prompt and cleared when the human looks at the session.
+	local attn_reason="" attn_detail="" attn_pair="" onscreen=""
+	$alive && attn_pair=$(_claude_waiting "$APEX_SESSION" "$session" 2>/dev/null)
+	case $attn_pair in
+		permission-*) attention=1 ;;
+		answered*)    attention="" working=1 attn_pair="" ;;
+	esac
+	if [[ $attn_pair == (permission-notice|idle)$'\t'* ]]; then
+		# The pane can add to these but not contradict them: which prompt it is,
+		# or that the turn died, after which Claude Code reports idling like
+		# after any other.
+		onscreen=$(_pane_attention_reason "$(_agent_pane "$session" 2>/dev/null)" 2>/dev/null)
+		case "${attn_pair%%$'\t'*}:${onscreen%%$'\t'*}" in
+			permission-notice:permission-prompt|idle:interrupted) attn_pair=$onscreen ;;
+			permission-notice:*) attn_pair="permission-prompt	${attn_pair#*$'\t'}" ;;
+		esac
+	fi
+	if [[ -n $attention || -n $attn_pair ]] && $alive; then
+		[[ -z $attn_pair && $(apex_member_get "$APEX_SESSION" "$session" agent 2>/dev/null) == pi ]] \
 			&& attn_pair=$(jq -r '.dialog // empty
 				| [.title // "", (if (.kind // "") != "" then "(\(.kind))" else empty end)]
 				| "dialog\t" + (map(select(. != "")) | join(" "))' \
@@ -4221,7 +4252,58 @@ _APEX_AGENT_EVENT_JQ='
 	  elif .event == "dialog_end" then {log:{event:"dialog_end"}, rec:{dialog:null}}
 	  else empty end'
 
+# _claude_event <manager> <member> <verb> <event> — record what a Claude Code
+# hook reported (lib/claude-waiting.sh) and work out what it means. Sets REPLY to
+# the verb to carry on with, "" for none. Prints "state=<verb>" when the pill
+# should show something other than what <verb> alone says, for
+# agent-tmux-status.sh: `notify` while a reported prompt is still open, `keep`
+# while one is that has not been reported yet. 1 for a member that is not Claude
+# Code: codex hooks send the same payloads, but not the events that clear them.
+_claude_event() {
+	local manager="$1" session="$2" verb="$3" ev="$4"
+	local -a had
+	# status, open prompts, those of the main conversation
+	had=(${=$(jq -r '(.claude.prompts // []) as $p
+		| select((.agent // "") == "" or .agent == "claude")
+		| "\(.status // "-") \($p | length) \([$p[] | select(.agent == "")] | length)"' \
+		"$(apex_member_file "$manager" "$session")" 2>/dev/null)})
+	(( ${#had} )) || return 1
+	REPLY=$verb
+	# Nothing to settle: the caller records the event along with the status.
+	[[ $verb == (set|notify|clear) ]] && (( ! ${had[2]:-0} )) && return 0
+
+	apex_member_merge "$manager" "$session" "{\"_event\":$ev}" "$_APEX_CLAUDE_EVENT_JQ"
+	case $verb in
+		notify)             return 0 ;;
+		permission|session) REPLY=""; return 0 ;;
+	esac
+	# A subagent's prompt outlives what the main conversation does meanwhile.
+	if [[ $(_claude_waiting "$manager" "$session") == permission-prompt* ]]; then
+		if [[ ${had[1]:-} == attention ]]; then
+			REPLY=""
+			print state=notify
+		else
+			[[ $verb == (set|clear) ]] || REPLY=""
+			print state=keep
+		fi
+		return 0
+	fi
+	case $verb in
+		batch)
+			REPLY=""
+			[[ ${had[1]:-} == attention ]] && REPLY=set ;;
+		interrupt)
+			# Declining ends the turn, and no Stop follows.
+			REPLY=""
+			[[ ${had[1]:-} == attention ]] || (( ${had[3]:-0} )) && REPLY=clear ;;
+	esac
+	[[ -n $REPLY && $REPLY != "$verb" ]] && print state=$REPLY
+	return 0
+}
+
 # event <set|notify|clear> — invoked in the member session's own context.
+# event <permission|batch|interrupt|session> — Claude Code's PermissionRequest,
+# PostToolBatch, Interrupt and SessionStart; see _claude_event.
 # event injected <line> — the agent put its inbox up to <line> into its
 # conversation (pi). Recorded only; not a status transition.
 _cmd_event() {
@@ -4246,7 +4328,11 @@ _cmd_event() {
 		return 0
 	fi
 
-	local seq st
+	local seq st claude_ev="" filter=. REPLY
+	if [[ ${DELTA_AGENT_EVENT:-} == *'"from":"claude"'* ]] \
+		&& _claude_event "$manager" "$session" "$verb" "$DELTA_AGENT_EVENT"; then
+		claude_ev=$DELTA_AGENT_EVENT verb=$REPLY
+	fi
 	case "$verb" in
 		set)    st=working ;;
 		notify) st=attention ;;
@@ -4258,6 +4344,12 @@ _cmd_event() {
 	[[ -n ${DELTA_AGENT_EVENT:-} ]] && fact=$(printf '%s' "$DELTA_AGENT_EVENT" \
 		| jq -c --argjson t "$(date +%s)" "$_APEX_AGENT_EVENT_JQ" 2>/dev/null | head -n 1)
 	[[ -n $fact ]] && rec=$(printf '%s' "$fact" | jq -c .rec)
+	if [[ -n $claude_ev ]]; then
+		# Applying an event a second time changes nothing.
+		filter=$_APEX_CLAUDE_EVENT_JQ
+		rec="{\"_event\":$claude_ev}"
+		[[ $verb == notify ]] || rec="{\"_event\":$claude_ev,\"claude\":{\"notice\":null}}"
+	fi
 
 	# Increment and claim seq in the same critical section as the status write:
 	# reading it first, then merging, let two concurrent hook processes claim the
@@ -4265,7 +4357,7 @@ _cmd_event() {
 	# record patch rides in the same write, so _record_status below sees it.
 	seq=$(apex_member_merge_bump "$manager" "$session" "$(jq -nc \
 		--arg st "$st" --argjson t "$(date +%s)" --argjson rec "$rec" \
-		'{status:$st, updated_at:$t} + $rec')") || seq=""
+		'{status:$st, updated_at:$t} + $rec')" "$filter") || seq=""
 	[[ -n $fact ]] && apex_event "$manager" "$(printf '%s' "$fact" \
 		| jq -c --arg s "$session" '.log + {session:$s}')"
 
@@ -4373,7 +4465,8 @@ _cmd_status() {
 				"$(printf '%s' "$stored" | jq -r '.agent_session_id // ""')") || eff=""
 		fi
 		merged=$(printf '%s\n%s\n' "$stored" "$facts" \
-			| jq -s --arg eff "$eff" '.[0] * .[1] + {effective_permission_mode:$eff}')
+			| jq -s --arg eff "$eff" '.[0] * .[1] + {effective_permission_mode:$eff}
+				| if .claude then .claude |= {prompts, notice} else . end')
 		rows+=("$merged")
 	done
 
@@ -4727,14 +4820,27 @@ _cmd_pending() {
 		summary=$(_facts_line "$facts")
 
 		# Why this member wants attention, and whether it is being reported
-		# only because it has been wanting it for a while (issue #63). The
-		# reason is read live off the pane, not out of the record: the record
-		# is written by the member's hook at the moment the flag flips, and
-		# the dialog can render a beat after that.
+		# only because it has been wanting it for a while (issue #63). See
+		# _member_facts for where the reason comes from. It is worked out now,
+		# not when the flag flipped: a dialog can render a beat after that, and
+		# be answered before this.
 		attn_reason=""; attn_detail=""; attn_note=""; esc=false
 		if [[ $st == attention ]]; then
 			attn_reason=$(printf '%s' "$facts" | jq -r '.attention_reason // ""')
 			attn_detail=$(printf '%s' "$facts" | jq -r '.attention_detail // ""')
+			# Approved since, with the tool still running: no hook says so, and
+			# there is nothing left to answer. Corrected here, because until
+			# the next hook it would be reported on every pull.
+			if [[ -z $pair_msg && $(printf '%s' "$facts" | jq -r .agent) == working ]]; then
+				if $mark; then
+					apex_member_merge_cas "$manager" "$s" "$(jq -nc --argjson seq "$seq" --argjson t "$(date +%s)" \
+						'{status:"working", updated_at:$t, pinged_seq:$seq}')" seq "$rawseq" \
+						&& { _sset "$s" @agent_working 1
+							tmux set-option -u -p -t "$(_member_pane "$s")" @agent_needs_attention
+							"${SCRIPTS}/agent-icons-refresh.sh" "$(_member_session "$s")" } >/dev/null 2>&1 || true
+				fi
+				continue
+			fi
 			[[ -z $attn_reason ]] && attn_reason=unknown
 			jq -e "$_APEX_REPORTABLE_JQ"'stalled_attention' \
 				"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 && esc=true

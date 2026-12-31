@@ -4,6 +4,9 @@
     "PreToolUse": [
       { "matcher": "", "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/../scripts/agent-tmux-status.sh set" }] }
     ],
+    "PermissionRequest": [
+      { "matcher": "", "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/../scripts/agent-tmux-status.sh permission", "async": true, "timeout": 10 }] }
+    ],
     "Notification": [
       { "matcher": "", "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/../scripts/agent-tmux-status.sh notify" }] }
     ],
@@ -16,11 +19,16 @@
       { "matcher": "", "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/../scripts/apex-manager-notify.sh prompt", "timeout": 10 }] },
       { "matcher": "", "hooks": [{ "type": "command", "command": "zsh -f \"${CLAUDE_PLUGIN_ROOT}/../scripts/apex-claude-wait.sh\" prompt", "asyncRewake": true, "timeout": 604800 }] }
     ],
+    "Interrupt": [
+      { "matcher": "", "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/../scripts/agent-tmux-status.sh interrupt", "timeout": 10 }] }
+    ],
     "SessionStart": [
+      { "matcher": "startup|resume|clear", "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/../scripts/agent-tmux-status.sh session", "timeout": 10 }] },
       { "matcher": "startup|resume", "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/../scripts/apex-manager-notify.sh session-start", "timeout": 10 }] },
       { "matcher": "", "hooks": [{ "type": "command", "command": "zsh -f \"${CLAUDE_PLUGIN_ROOT}/../scripts/apex-claude-wait.sh\" start", "asyncRewake": true, "timeout": 604800 }] }
     ],
     "PostToolBatch": [
+      { "matcher": "", "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/../scripts/agent-tmux-status.sh batch", "timeout": 10 }] },
       { "matcher": "", "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/../scripts/apex-manager-notify.sh post-tools", "timeout": 10 }] }
     ]
   }

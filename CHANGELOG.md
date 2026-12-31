@@ -12,6 +12,12 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   (`quiet`, `polite`, `eager`) applies to Claude managers too. Restart running
   Claude sessions to pick it up; needs Claude Code 2.1.287 or later, and older
   versions are typed into as before.
+- **A blocked Claude Code worker is recognised by its hooks, not its screen**, so
+  a release that draws dialogs differently no longer hides one. The ping quotes
+  the command or question, and says which subagent asks. The report clears when
+  the prompt is approved, declined, dismissed or blocked by its countdown, and
+  nothing is typed into a worker with a prompt open. Restart running Claude
+  sessions to pick it up; older versions fall back to reading the pane.
 - `tmux-apex.sh doctor` says whether the manager is woken in-process or by typing.
 - An event can no longer reach a manager twice when two of its hooks ask at once.
 

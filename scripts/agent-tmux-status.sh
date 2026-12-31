@@ -6,6 +6,14 @@
 #   Notification -> notify  (agent is blocked, wants input)
 #   Stop         -> clear   (agent finished its turn)
 #
+# and, for apex members only, to follow a permission prompt (issue #111):
+#   PermissionRequest -> permission  (what is being asked)
+#   PostToolBatch     -> batch       (its tool calls are all settled)
+#   Interrupt         -> interrupt   (the turn ended, e.g. by declining)
+#   SessionStart      -> session     (nothing from before is still open)
+# PermissionRequest only observes: it is wired `async`, so that it can neither
+# answer the prompt nor hold it up. Nothing here may print to a hook's stdout.
+#
 # State is recorded twice: pane-scoped (per agent — this is what the session
 # pill's per-agent icons are built from) and session-scoped (an "any agent
 # busy" aggregate, kept for the fallback path in agent-icons-refresh.sh).
@@ -20,38 +28,55 @@
 # the caller sets it (the pi extension), passes through to `tmux-apex.sh event`.
 
 [ -z "$TMUX" ] && exit 0
+pane="$TMUX_PANE"
+dir=$(dirname "$(readlink -f "$0")")
+case "$1" in
+  set | notify | clear) ;;
+  permission | batch | interrupt | session)
+    [ -n "$pane" ] || exit 0
+    [ -n "$(tmux show-option -p -t "$pane" -qv @apex_role 2>/dev/null)" ] || exit 0
+    # @agent_prompt: a prompt may be on record. PostToolBatch fires all the time,
+    # and without one there is nothing for it to settle.
+    case "$1" in
+      permission) tmux set-option -p -t "$pane" @agent_prompt 1 ;;
+      batch | interrupt)
+        [ -n "$(tmux show-option -p -t "$pane" -qv @agent_prompt 2>/dev/null)" ] \
+          || [ -n "$(tmux show-option -p -t "$pane" -qv @agent_needs_attention 2>/dev/null)" ] || exit 0 ;;
+    esac
+    ;;
+  *) exit 0 ;;
+esac
 session=$(tmux display-message -p '#S' 2>/dev/null) || exit 0
 
-# Session-scoped write, unconditionally, exactly as before this pane may or
-# may not be an apex member: this is what the status-bar pill reads, and
-# with more than one agent pane per session "session-level = any pane busy"
-# is a reasonable aggregate — it's the only thing keeping that indicator
-# working for apex-managed sessions at all.
-case "$1" in
-  set)
-    tmux set-option -t "$session" @agent_working 1
-    tmux set-option -u -t "$session" @agent_needs_attention 2>/dev/null || true
-    ;;
-  notify)
-    tmux set-option -u -t "$session" @agent_working 2>/dev/null || true
-    tmux set-option -t "$session" @agent_needs_attention 1
-    ;;
-  clear)
-    tmux set-option -u -t "$session" @agent_working 2>/dev/null || true
-    tmux set-option -u -t "$session" @agent_needs_attention 2>/dev/null || true
-    ;;
-  *)
-    exit 0
-    ;;
-esac
-tmux list-clients -F '#{client_name}' | xargs -n1 tmux refresh-client -S -t
+# show <set|notify|clear> — write the state to the session and the pane.
+show() {
+  # Session-scoped write, unconditionally, exactly as before this pane may or
+  # may not be an apex member: this is what the status-bar pill reads, and
+  # with more than one agent pane per session "session-level = any pane busy"
+  # is a reasonable aggregate — it's the only thing keeping that indicator
+  # working for apex-managed sessions at all.
+  case "$1" in
+    set)
+      tmux set-option -t "$session" @agent_working 1
+      tmux set-option -u -t "$session" @agent_needs_attention 2>/dev/null || true
+      ;;
+    notify)
+      tmux set-option -u -t "$session" @agent_working 2>/dev/null || true
+      tmux set-option -t "$session" @agent_needs_attention 1
+      ;;
+    clear)
+      tmux set-option -u -t "$session" @agent_working 2>/dev/null || true
+      tmux set-option -u -t "$session" @agent_needs_attention 2>/dev/null || true
+      ;;
+    *) return ;;
+  esac
+  tmux list-clients -F '#{client_name}' | xargs -n1 tmux refresh-client -S -t
 
-# Pane-scoped reporting, for every agent pane — not just apex members: the
-# session pill now draws one icon per agent pane, so a plain (non-apex) agent
-# needs its own pane state too. Forwarding to the manager stays apex-only, and
-# is still keyed off this pane's own @apex_role.
-pane="$TMUX_PANE"
-if [ -n "$pane" ]; then
+  # Pane-scoped reporting, for every agent pane — not just apex members: the
+  # session pill now draws one icon per agent pane, so a plain (non-apex) agent
+  # needs its own pane state too. Forwarding to the manager stays apex-only, and
+  # is still keyed off this pane's own @apex_role.
+  [ -n "$pane" ] || return
   # Presence is sticky for the life of the pane: an agent that has finished its
   # turn is still an agent, and the pill shows it as idle rather than vanishing.
   tmux set-option -p -t "$pane" @agent_present 1 2>/dev/null || true
@@ -69,25 +94,42 @@ if [ -n "$pane" ]; then
       tmux set-option -u -p -t "$pane" @agent_needs_attention 2>/dev/null || true
       ;;
   esac
+}
+show "$1"
+
+if [ -n "$pane" ]; then
   if [ -n "$(tmux show-option -p -t "$pane" -qv @apex_role 2>/dev/null)" ]; then
     # Tell apex which conversation this member is in (lib/agent-session.sh).
     # pi and opencode hand it over as DELTA_AGENT_SESSION_ID already. Codex's
     # notify passes its payload as the last argument, and Claude Code's hooks
     # pass theirs on stdin — read with a cap, because a caller that leaves
-    # stdin open and silent must not stall the hook.
+    # stdin open and silent must not stall the hook. Claude Code closes it, so
+    # its payload can be read without one where `timeout` is missing (macOS).
     if [ -z "${DELTA_AGENT_SESSION_ID:-}" ] && command -v jq >/dev/null 2>&1; then
       case "${2:-}" in
         '{'*) DELTA_AGENT_SESSION_ID=$(printf '%s' "$2" \
                 | jq -r '."thread-id" // .thread_id // .session_id // empty' 2>/dev/null) ;;
       esac
-      if [ -z "${DELTA_AGENT_SESSION_ID:-}" ] && [ ! -t 0 ] && command -v timeout >/dev/null 2>&1; then
-        DELTA_AGENT_SESSION_ID=$(timeout 1 cat 2>/dev/null | jq -r '.session_id // empty' 2>/dev/null)
+      reader=
+      if command -v timeout >/dev/null 2>&1; then reader='timeout 1'
+      elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ]; then reader=command; fi
+      if [ -z "${DELTA_AGENT_SESSION_ID:-}" ] && [ ! -t 0 ] && [ -n "$reader" ]; then
+        { read -r DELTA_AGENT_SESSION_ID; read -r DELTA_AGENT_EVENT; } \
+          < <($reader cat 2>/dev/null | jq -rf "$dir/lib/claude-event.jq" 2>/dev/null)
+        export DELTA_AGENT_EVENT
       fi
       export DELTA_AGENT_SESSION_ID
     fi
-    "$(dirname "$(readlink -f "$0")")/tmux-apex.sh" event "$1" >/dev/null 2>&1 || true
+    # What it prints says when the pill is to show something else, such as a
+    # subagent's prompt that is still open while the main conversation goes on.
+    state=$("$dir/tmux-apex.sh" event "$1" 2>/dev/null | sed -n 's/^state=//p')
+    show "$state"
+    case "$1:$state" in
+      *:notify | *:keep) ;;
+      batch:* | interrupt:* | session:* | clear:*) tmux set-option -u -p -t "$pane" @agent_prompt 2>/dev/null || true ;;
+    esac
   fi
 fi
 
 # Rebuild the session's per-agent icon string from the pane state written above.
-"$(dirname "$(readlink -f "$0")")/agent-icons-refresh.sh" "$session" >/dev/null 2>&1 || true
+"$dir/agent-icons-refresh.sh" "$session" >/dev/null 2>&1 || true
