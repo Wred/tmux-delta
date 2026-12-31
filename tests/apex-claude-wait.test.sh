@@ -121,6 +121,8 @@ eq "…which takes no events" "" "$(<"$LOG/notify")"
 
 print "\nmanager"
 reset; start; holds "it waits while nothing is pending"
+# A loaded machine may take longer than that to get the hook as far as this.
+for i in {1..100}; do [[ $(<"$LOG/tmux") == *@apex_waiter* ]] && break; sleep 0.1; done
 contains "it advertises Claude's pid" "set-option -p -t %1 @apex_native_delivery $(<"$LOG/claude.pid")" "$(<"$LOG/tmux")"
 contains "and its own" "@apex_waiter" "$(<"$LOG/tmux")"
 event; ends "an event ends it with exit 2, which wakes Claude" 2
