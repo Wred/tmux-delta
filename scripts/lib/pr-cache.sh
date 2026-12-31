@@ -25,7 +25,8 @@ pr_cache_read() {
 	[[ -f "$file" ]] && cat "$file"
 }
 
-# Seconds since the cache entry was last written, or a large number if absent.
+# Seconds since the cache entry was last written, or a large number if absent or
+# unreadable, so callers treat it as stale.
 pr_cache_age() {
 	local pane_path="$1" branch="$2" file now mtime
 	file=$(pr_cache_file "$pane_path" "$branch")
@@ -34,7 +35,14 @@ pr_cache_age() {
 		return
 	fi
 	now=$(date +%s)
-	mtime=$(stat -f %m "$file" 2>/dev/null || stat -c %Y "$file" 2>/dev/null || echo 0)
+	# GNU first, each in its own substitution: GNU reads `stat -f` as "show the
+	# file system" and prints that to stdout before failing on `%m`. BSD rejects
+	# `-c` without printing anything.
+	mtime=$(stat -c %Y "$file" 2>/dev/null) || mtime=$(stat -f %m "$file" 2>/dev/null) || mtime=""
+	if [[ ! "$mtime" =~ ^[0-9]+$ ]]; then
+		printf '%s' 999999
+		return
+	fi
 	printf '%s' $(( now - mtime ))
 }
 

@@ -4761,12 +4761,32 @@ _reap_risk() {
 # the failure mode from "network hiccup" to "network hiccup, indefinitely".
 # Marking it unknown lets the caller hold the member and say so, rather than
 # quietly treating a member that might already be mergeable as not-yet-ready.
+#
+# With no PR number cached — the entry is usually written before the PR exists —
+# the PR is looked up by branch (issue #107). `pr list` rather than `pr view`,
+# so that "no PR" (`[]`) and a failed call stay distinct. A finished PR counts
+# only if its head is this worktree's HEAD: an earlier PR that used the same
+# branch name is not this member's, and taking it would reap a live worker.
 _reap_live_pr_state() {
-	local facts="$1" wt pr_number live
+	local facts="$1" wt pr_number live branch head
 	wt=$(printf '%s' "$facts" | jq -r '.worktree')
 	pr_number=$(printf '%s' "$facts" | jq -r '.pr_number // ""')
 	if [[ -z $pr_number ]]; then
-		print -r -- "$facts"
+		branch=$(printf '%s' "$facts" | jq -r '.branch // ""')
+		if [[ -z $wt || ! -d $wt || -z $branch ]]; then
+			print -r -- "$facts"
+			return 0
+		fi
+		head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || head=""
+		live=$(cd "$wt" && gh pr list --head "$branch" --state all --json number,state,headRefOid 2>/dev/null) || live=""
+		live=$(printf '%s' "$live" | jq -c --arg head "$head" \
+			'(map(select(.state == "OPEN")) + map(select(.headRefOid == $head))) | first // {}' 2>/dev/null) || live=""
+		if [[ -n $live ]]; then
+			printf '%s' "$facts" | jq --argjson pr "$live" \
+				'if $pr.number then .pr_number = ($pr.number | tostring) | .pr_state = $pr.state else . end'
+		else
+			printf '%s' "$facts" | jq '.pr_state_unknown = true'
+		fi
 		return 0
 	fi
 	live=""

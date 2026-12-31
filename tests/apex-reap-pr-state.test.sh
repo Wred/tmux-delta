@@ -9,6 +9,9 @@
 # _reap_live_pr_state is the fix: reap re-reads PR state live for any
 # candidate with a known PR number, and marks the state unknown — not
 # silently falls back to the stale cache — when that lookup fails.
+#
+# With no PR number cached, it looks the PR up by branch (issue #107). That part
+# runs the real `reap` (dry run only) against a stubbed tmux and gh.
 
 set -u
 emulate -L zsh
@@ -44,7 +47,7 @@ facts_for() {  # facts_for <pr-number> <cached-pr-state>
 
 print "\n_reap_live_pr_state"
 
-# No PR number at all: nothing to refresh, and no gh call should even happen —
+# No PR number and no branch: nothing to look up, and no gh call should even happen —
 # a stub that errors on any invocation proves that.
 cat > "$BIN/gh" <<'EOF'
 #!/bin/sh
@@ -85,6 +88,82 @@ eq "an unreachable gh does not fall back to the cached state" OPEN \
 	"$(print -r -- "$out" | jq -r '.pr_state')"
 eq "…and is marked unknown instead" true \
 	"$(print -r -- "$out" | jq -r '.pr_state_unknown // false')"
+
+# ─── no cached PR number (issue #107) ────────────────────────────────
+
+print "\nreap with no PR number cached"
+
+has() {
+	if [[ $3 == *$2* ]]; then ok "$1"
+	else bad "$1" "expected to contain: ${(qqq)2}
+       actual             : ${(qqq)3}"; fi
+}
+
+# HOME holds the PR cache, XDG_CACHE_HOME the apex state; both are throwaway.
+export HOME="$TMPROOT/home" XDG_CACHE_HOME="$TMPROOT/cache" TMUX=fake-socket
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+MEMBERS="$XDG_CACHE_HOME/tmux-delta/apex/manager/members"
+mkdir -p "$HOME" "$MEMBERS"
+
+cat > "$BIN/tmux" <<'EOF'
+#!/bin/sh
+case "$1" in
+display-message) echo manager ;;
+show-option) [ "$5" = @apex_role ] && echo manager ;;
+list-panes) printf 'team:%%1\nteam:%%2\n' ;;
+esac
+exit 0
+EOF
+# GH_PRS is what `pr list` answers; empty means the call fails.
+cat > "$BIN/gh" <<'EOF'
+#!/bin/sh
+case "$*" in
+	"pr list --head fix-107 --state all"*) [ -n "$GH_PRS" ] && printf '%s\n' "$GH_PRS" ;;
+	*) exit 1 ;;
+esac
+EOF
+chmod +x "$BIN/tmux" "$BIN/gh"
+
+# A worker on a pushed branch, and a reviewer sharing its worktree.
+REPO="$TMPROOT/repo"
+git init -q --bare "$TMPROOT/remote.git"
+git init -q "$REPO"
+git -C "$REPO" config user.email t@t
+git -C "$REPO" config user.name t
+git -C "$REPO" checkout -qb fix-107
+git -C "$REPO" commit -q --allow-empty -m work
+git -C "$REPO" remote add origin "$TMPROOT/remote.git"
+git -C "$REPO" push -q origin fix-107
+HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+
+for pane role in %1 worker %2 reviewer; do
+	jq -n --arg wt "$REPO" --arg role "$role" '{role:$role, worktree:$wt}' \
+		> "$MEMBERS/team:${pane}.json"
+done
+
+# The entry written at session start, before the PR existed.
+source "$SCRIPTS/lib/pr-cache.sh"
+pr_cache_write "$REPO" fix-107 '{"pr_number":null,"icons":""}'
+
+reap() { GH_PRS="$1" PATH="$BIN:$PATH" "$SCRIPTS/tmux-apex.sh" reap 2>&1 }
+pr() { print -r -- "{\"number\":$1,\"state\":\"$2\",\"headRefOid\":\"$3\"}" }
+
+out=$(reap "[$(pr 108 MERGED "$HEAD_SHA")]")
+has "a merged worker with no cached PR number is found" "team:%1  — " "$out"
+has "…as is the reviewer sharing its worktree" "team:%2  — " "$out"
+has "…with the PR number looked up" "pr=#108" "$out"
+has "…and both are offered" "2 member(s) finished" "$out"
+
+out=$(reap "")
+has "a failed lookup is reported as unknown" \
+	"could not reach \`gh\` to confirm PR" "$out"
+has "…for worker and reviewer alike" "Could not determine PR state for 2 member(s)" "$out"
+
+eq "a member with no PR is left alone" "Nothing to reap." "$(reap "[]")"
+eq "so is one with an open PR" "Nothing to reap." \
+	"$(reap "[$(pr 108 OPEN "$HEAD_SHA")]")"
+eq "an earlier merged PR on the same branch name is not this member's" \
+	"Nothing to reap." "$(reap "[$(pr 50 MERGED 0000000000000000000000000000000000000000)]")"
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))
