@@ -465,6 +465,11 @@ _attention_reason_of() {
 				break
 			fi
 		done
+		# With the top rule off screen, the dashed one under the title will do.
+		if (( dialog && i == 0 )); then
+			for (( i = 1; i < dialog; i++ )); do [[ $lines[i] == ╌* ]] && break; done
+			(( i < dialog )) || i=0
+		fi
 		(( dialog )) && dialog=$(( i + 1 ))
 		footer=${#lines}
 	fi
@@ -576,8 +581,10 @@ _attention_reason_of() {
 	# stays uncaret-ed on purpose: it is the fallback for a dialog whose caret
 	# did not render, and it pays for that looseness with an explicit question
 	# line, which a table has no reason to carry.
-	if { (( choices >= 2 )) && [[ -n $sel_seen ]] } \
-	   || { (( choices >= 1 )) && [[ -n $question ]] }; then
+	# Claude Code's input box on screen means no dialog has replaced it, whatever
+	# the output above it quotes.
+	if (( ! box_first )) && { { (( choices >= 2 )) && [[ -n $sel_seen ]] } \
+	   || { (( choices >= 1 )) && [[ -n $question ]] } }; then
 		local d
 		# Oldest-first, capped: the dialog's first lines name the tool and the
 		# operation, and a ping line has to stay a line. Capped before the
@@ -613,6 +620,33 @@ _pane_attention_reason() {
 	[[ -n $pane ]] || { print -r -- "unknown	"; return 0 }
 	cap=$(tmux capture-pane -p -t "$pane" 2>/dev/null) || { print -r -- "unknown	"; return 0 }
 	_attention_reason_of "$cap"
+}
+
+# _dialog_open <capture> — is a dialog on screen, where typed text picks options
+# and Enter confirms one? Wider than permission-prompt: it also takes a dialog
+# with no numbered choices, which has only its caret and footer to show.
+_dialog_open() {
+	setopt localoptions extendedglob
+	local -x LC_ALL
+	LC_ALL=$(_apex_utf8_locale)
+	[[ -z $LC_ALL ]] && unset LC_ALL
+	local line REPLY
+	local -a lines=()
+	[[ $(_attention_reason_of "$1") == permission-prompt* ]] && return 0
+	_claude_input "$1" && return 1
+	for line in ${(f)1}; do
+		_strip_escapes "$line"
+		[[ $REPLY == *[^[:space:]]* ]] && lines+=("$REPLY")
+	done
+	(( ${#lines} )) || return 1
+	[[ ${(L)${(j: :)lines[-4,-1]}//[[:space:]]##/ } == *"esc to cancel"* ]] \
+		&& (( ${lines[(I)[[:space:]]#❯[[:space:]]*]} ))
+}
+
+_pane_dialog_open() {
+	local cap
+	cap=$(tmux capture-pane -p -t "$1" 2>/dev/null) || return 1
+	_dialog_open "$cap"
 }
 
 # _clear_pane_input <pane> — empty the agent's input box, best effort.
@@ -731,7 +765,11 @@ _pane_activity_sig() {
 # and APEX_SEND_UNCONFIRMED=1 when it returned 0 without ever seeing the box
 # drain (a busy pane held our text past the ceiling; retrying would risk a
 # duplicate turn, so it did not).
-# Returns 0 delivered, 1 refused/tmux failure, 2 typed but never submitted.
+# Nothing is typed into an open dialog, where it would choose an option and the
+# Enter would confirm it: a permission prompt would be approved unread.
+#
+# Returns 0 delivered, 1 refused/tmux failure, 2 typed but never submitted,
+# 3 a dialog is open and nothing was typed.
 _send_to_pane() {
 	local pane="$1" text="$2"
 	text=${text//$'\n'/ }
@@ -744,9 +782,14 @@ _send_to_pane() {
 	# APEX_SEND_CLEARED must log this too — "we discarded a draft" and "we
 	# garbled our own instruction onto one" are opposite outcomes, and on the
 	# relay path the stderr line that distinguishes them is unread by design.
-	APEX_SEND_CLEARED=$(_pane_input_text "$pane" 2>/dev/null)
+	APEX_SEND_CLEARED=""
 	APEX_SEND_SPLICED=""
 	APEX_SEND_UNCONFIRMED=""
+	if _pane_dialog_open "$pane"; then
+		print -u2 "tmux-apex: pane $pane has a dialog open; not typing into it"
+		return 3
+	fi
+	APEX_SEND_CLEARED=$(_pane_input_text "$pane" 2>/dev/null)
 	if [[ -n $APEX_SEND_CLEARED ]] && [[ ${APEX_SEND_CLEAR:-1} == 1 ]]; then
 		print -u2 "tmux-apex: pane $pane had unsent input; clearing it before delivery:"
 		print -u2 "  ${APEX_SEND_CLEARED}"
@@ -769,6 +812,8 @@ _send_to_pane() {
 
 	tmux send-keys -t "$pane" -l -- "$text" || return 1
 	sleep 0.2
+	# A working agent can raise a dialog at any moment, this one included.
+	_pane_dialog_open "$pane" && return 2
 	tmux send-keys -t "$pane" Enter || return 1
 
 	# Submitted means our own line is no longer pending in the box.
@@ -857,6 +902,7 @@ _send_to_pane() {
 		# #22 straight back for exactly the long relay messages that provoked
 		# it. So keep the residue recorded before we ever typed, and let
 		# _box_pending's collapse loop see past the copies stacked on it.
+		_pane_dialog_open "$pane" && return 2
 		if [[ -z $(_clear_pane_input "$pane") ]]; then
 			residue=""
 		fi
@@ -866,6 +912,7 @@ _send_to_pane() {
 		# the retry loop is systematically less likely to land than the
 		# attempt it is retrying.
 		sleep 0.2
+		_pane_dialog_open "$pane" && return 2
 		tmux send-keys -t "$pane" Enter || return 1
 	done
 	# The Enter above has had no time to land yet — wait before the verdict,
@@ -2535,7 +2582,8 @@ _cmd_check() {
 #
 # Return codes: 0 delivered; 1 target dead or empty text; 2 no agent pane;
 # 3 pane is not running a coding agent; 4 the send itself failed; 5 the text
-# was typed into the pane but never confirmed submitted (see _send_to_pane).
+# was typed into the pane but never confirmed submitted (see _send_to_pane);
+# 6 the pane has a dialog open, so nothing was typed.
 # 5 is deliberately distinct from 4: the message *is* sitting in the member's
 # input box, so an operator has something to act on, and `send` reports that
 # rather than a flat failure. Non-interactive callers (the pair loop) still
@@ -2593,6 +2641,7 @@ _deliver() {
 	_send_to_pane "$pane" "$full" || src=$?
 	(( src == 1 )) && return 4
 	(( src == 2 )) && return 5
+	(( src == 3 )) && return 6
 	_DELIVER_VIA="$pane"
 	return 0
 }
@@ -2615,9 +2664,10 @@ _cmd_send() {
 		0) ;;
 		2) _die "send: session '$target' has no @agent_pane (no coding agent split?)" ;;
 		3) _die "send: pane $(_agent_pane "$target") of '$target' is not running a coding agent — refusing to send" ;;
+		6) _die "send: pane $(_agent_pane "$target") of '$target' has a dialog open — nothing was typed; answer it, then send again" ;;
 		5)
 			print -u2 "tmux-apex: send: text was typed into $(_agent_pane "$target") but never submitted"
-			print -u2 "  (re-typed and Enter re-sent 3x; still in the input box)"
+			print -u2 "  (still in the input box after 3 tries, or a dialog opened before Enter)"
 			# Record the text: it *is* in the member's pane now and may yet be
 			# submitted by a stray Enter. Without it the log says a send failed
 			# but not what is sitting there, which is the one thing an operator
@@ -2877,6 +2927,7 @@ _pair_relay() {
 	if (( rc )); then
 		if [[ -z $_PAIR_RELAY_WHY ]]; then
 			case $rc in
+				6) _PAIR_RELAY_WHY="that pane has a dialog open, so nothing was typed" ;;
 				5) _PAIR_RELAY_WHY="the relay was typed into that pane but never submitted; it is sitting unsent in the input box" ;;
 				2|3) _PAIR_RELAY_WHY="no reachable coding agent in that pane" ;;
 				*) _PAIR_RELAY_WHY="delivery to that pane failed" ;;
@@ -5631,6 +5682,10 @@ _apex_watch_tick() {
 	fi
 	if ! _pane_is_agent "$pane"; then
 		print -r -- "no agent pane for $manager; not delivering"
+		return 0
+	fi
+	if _pane_dialog_open "$pane"; then
+		print -r -- "manager has a dialog open; deferring"
 		return 0
 	fi
 

@@ -64,7 +64,7 @@ for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 	cap=$(<"$FIX/claude-2.1.358-multiline.ansi")
 	both "multi-line draft" idle "first line of draft" "$cap"
 	eq "…all of it" "first line of draft second line" "$(_box_text_of "$cap")"
-	for f in permission permission-narrow question; do
+	for f in permission permission-narrow permission-command question; do
 		eq "$f dialog" permission-prompt "$(reason_of "$(<"$FIX/claude-2.1.358-$f.txt")")"
 	done
 	r=$(_attention_reason_of "$(<"$FIX/claude-2.1.358-permission.txt")")
@@ -78,6 +78,81 @@ for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 		"$(reason_of "$(screen '● ok' "❯${N}1. first"$'\n  2. second')")"
 done
 unset LC_ALL
+
+# The capture in the issue: no rule above it at all, only a dashed one.
+DASH=╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+BLOCKED=$(print -l -- $DASH ' Dangerous rm operation on critical' ' path: /home/user' \
+	' ⚠ Claude Code will automatically block' ' this request in 1:06, to avoid' \
+	' holding up an unattended session' '' '' ' Do you want to proceed?' \
+	' ❯ 1. Yes' '   2. No' ' ↑ 9 more lines' ' tab to amend · esc to cancel')
+# A dialog with nothing numbered in it.
+PICKER=$(print -l -- "$RULE" ' Resume a session' ' ❯ fix the tests' '   add a feature' '' ' enter to select · esc to cancel')
+
+print "a permission prompt with no side border"
+eq "reads as one" permission-prompt "$(reason_of "$BLOCKED")"
+r=$(_attention_reason_of "$BLOCKED")
+[[ ${r#*$'\t'} == *'Do you want to proceed?' ]] && ok "the detail has the question" || bad "the detail has the question" "$r"
+[[ ${r#*$'\t'} == 'Dangerous rm operation on critical | path: /home/user'* ]] \
+	&& ok "and what it is about" || bad "and what it is about" "$r"
+eq "an agent's numbered list above the box is not one" idle \
+	"$(reason_of "$(screen $' ❯ 1. Yes\n   2. No\n esc to cancel' "❯$N")")"
+eq "nor is a framed one quoted above the box" idle \
+	"$(reason_of "$(screen $'│ Proceed?    │\n│ ❯ 1. Yes    │\n│   2. No     │' "❯$N")")"
+
+# The other layout: the command and its warning carry a left border, the
+# question and the choices do not.
+SIDED=$(print -l -- $DASH ' │ rm -rf "$HOME"/*' $DASH ' │ Dangerous rm operation on critical path' \
+	' Do you want to proceed?' ' ❯ 1. Yes' '   2. No' '' ' tab to amend · esc to cancel')
+eq "with a left border on the command: reads the same" permission-prompt "$(reason_of "$SIDED")"
+r=$(_attention_reason_of "$SIDED")
+eq "…and quotes it" 'rm -rf "$HOME"/* | Dangerous rm operation on critical path | Do you want to proceed?' "${r#*$'\t'}"
+
+print "nothing is typed into a dialog"
+typeset -a SENT
+tmux() {
+	case $1 in
+		capture-pane) print -r -- "$SCREEN" ;;
+		send-keys) SENT+=("${(j: :)@[4,-1]}") ;;
+	esac
+}
+# send_to <screen> — sets RC and SENT, without a subshell to lose them in.
+send_to() {
+	SCREEN=$1; SENT=(); RC=0
+	_send_to_pane %1 "approve 1" >/dev/null 2>&1 || RC=$?
+}
+for name in BLOCKED SIDED PICKER; do
+	send_to "${(P)name}"
+	eq "$name: refused" 3 "$RC"
+	eq "$name: no key sent, Enter included" "" "$SENT"
+done
+send_to "$(<"$FIX/claude-2.1.358-permission.txt")"
+eq "the captured permission dialog: no key sent" "" "$SENT"
+send_to "$(screen '● ok' "❯$N")"
+eq "an idle box is typed into" "-l -- approve 1 Enter" "$SENT"
+
+# The dialog can open between the text and its Enter.
+tmux() {
+	case $1 in
+		capture-pane) (( ${#SENT} )) && print -r -- "$BLOCKED" || screen '● ok' "❯$N" ;;
+		send-keys) SENT+=("${(j: :)@[4,-1]}") ;;
+	esac
+}
+SENT=(); RC=0
+_send_to_pane %1 "approve 1" >/dev/null 2>&1 || RC=$?
+eq "a dialog raised mid-send: reported unsubmitted" 2 "$RC"
+eq "…and gets no Enter" "-l -- approve 1" "$SENT"
+
+# The manager's watcher waits instead, and keeps the event for later.
+_apex_watch_repair() { true }
+_apex_pending_sig() { print -r -- pending }
+_agent_pane() { print -r -- %1 }
+_pane_native_delivery() { false }
+_pane_is_agent() { true }
+tmux() { case $1 in capture-pane) print -r -- "$BLOCKED" ;; send-keys) SENT+=(x) ;; esac }
+SENT=()
+_apex_watch_tick mgr > "$TMPROOT/tick"
+eq "the watcher defers" "manager has a dialog open; deferring" "$(<"$TMPROOT/tick")"
+eq "…without typing" "" "$SENT"
 
 print "clearing a multi-line draft"
 # Each C-u takes one line's text or one newline, so five lines take nine.
