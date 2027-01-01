@@ -6250,29 +6250,42 @@ _pane_busy() {
 	# of a line.
 	local pid ppid pgid tpgid stat args own_pgid="" own_tpgid="" own_args=""
 	local -i stopped=0 editor=0
+	local -A parent=() layout=()
 	if [[ $dead == 0 && $pane_pid == <-> && $tty == /dev/* && -n $cmd ]]; then
 		ps -ww -o pid=,ppid=,pgid=,tpgid=,stat=,args= -t "${tty#/dev/}" 2>/dev/null \
 			| while read -r pid ppid pgid tpgid stat args; do
 				[[ $pid != "$pane_pid" ]] || own_pgid=$pgid own_tpgid=$tpgid own_args=$args
 				[[ $stat != [Tt]* ]] || stopped=1
-				# The script tmux-dev-layout.sh waits for its editor: while it has the
-				# terminal, that editor is what runs.
-				[[ $pgid != "$tpgid" || $args != (|*/)zsh\ (|*/)tmux-dev-layout.sh ]] || editor=1
+				parent[$pid]=$ppid
+				[[ $args != (|*/)zsh\ (|*/)tmux-dev-layout.sh ]] || layout[$pid]=1
 			done
 	fi
+	# The script tmux-dev-layout.sh waits for its editor. So the editor is what
+	# runs when the script has the terminal, or started what has it: Emacs takes it
+	# for a process group of its own. A program started beside a suspended editor
+	# is the shell's.
+	pid=$own_tpgid
+	while [[ $pid == <2-> ]]; do
+		[[ -z ${layout[$pid]:-} ]] || { editor=1; break }
+		pid=${parent[$pid]:-}
+	done
 	if [[ $own_pgid != <1-> || $own_tpgid != <1-> || -z $own_args ]]; then
 		print -r -- "could not be checked for what runs in it"
 		return
 	fi
+	shell=$(tmux show-option -gqv default-shell 2>/dev/null)
+	local -i at_shell=0
+	(( ! ${_APEX_SHELLS[(Ie)$cmd]} )) && [[ $cmd != "${shell:t}" ]] || at_shell=1
 	# Of whatever name, as for _pane_agent_exited.
 	if (( stopped )); then
-		print -r -- "has a suspended program"
+		local front=""
+		(( at_shell )) || front=", and runs $cmd"
+		print -r -- "has a suspended program$front"
 		return
 	fi
 	(( ! editor )) || return 0
 
-	shell=$(tmux show-option -gqv default-shell 2>/dev/null)
-	if (( ! ${_APEX_SHELLS[(Ie)$cmd]} )) && [[ $cmd != "${shell:t}" ]]; then
+	if (( ! at_shell )); then
 		print -r -- "runs $cmd"
 		return
 	fi

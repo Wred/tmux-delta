@@ -50,7 +50,7 @@ case \"\$*\" in *'worktree remove'*)
   [ ! -f '$TMPROOT/hook' ] || { mv '$TMPROOT/hook' '$TMPROOT/hook.ran'; . '$TMPROOT/hook.ran'; } ;;
 esac
 exec '$REAL_GIT' \"\$@\"" > "$BIN/git"
-for name in claude nvim codex; do cp "$(whence -p perl)" "$BIN/$name"; done
+for name in claude nvim codex emacs; do cp "$(whence -p perl)" "$BIN/$name"; done
 # dev-layout asks which agent the pane will run, then launches it.
 print -r -- "#!/bin/sh
 case \"\$*\" in *__delta_agent__*) echo __delta_agent__=claude; exit 0 ;; esac
@@ -144,7 +144,8 @@ register() {
 # spawn <name> [old] — what a spawn leaves: a session in a worktree of that name,
 # the editor beside a registered agent. "old": one from before sessions were
 # marked. Sets S, ED (the editor's pane) and WP (the member's). VIA, if set, is
-# another path to the worktree, for the session to be made with.
+# another path to the worktree, for the session to be made with, and EDITOR_AS
+# another editor, as arguments of $BIN/emacs.
 spawn() {
 	worktree "$1"; S=$1
 	if [[ ${2:-} == old ]]; then
@@ -156,13 +157,15 @@ spawn() {
 	tmux set-environment -t "$S" CODING_AGENT_ISSUE 1
 	tmux set-environment -t "$S" CODING_AGENT_APEX_SESSION mgr
 	ED=$(first_pane "=$S:")
-	tmux send-keys -t "$ED" "$SCRIPTS/tmux-dev-layout.sh" Enter
+	local editor="$BIN/nvim" set=""
+	[[ -z ${EDITOR_AS:-} ]] || { editor="$BIN/emacs"; set="DEV_EDITOR=${(qq):-$editor $EDITOR_AS} " }
+	tmux send-keys -t "$ED" "$set$SCRIPTS/tmux-dev-layout.sh" Enter
 	wait_for "[[ -f \$MEMBERS/$S:\$(other_pane '=$S:' $ED).json ]]"
 	WP=$(other_pane "=$S:" "$ED")
 	# The picker records the path git has, not the one it came by.
 	local record="$MEMBERS/$S:$WP.json"
 	jq -c --arg wt "$TREE" '.worktree = $wt' "$record" > "$TMPROOT/record" && command mv "$TMPROOT/record" "$record"
-	wait_for "pgrep -f '$BIN/nvim' >/dev/null"
+	wait_for "pgrep -f '^$editor' >/dev/null"
 }
 # reviewer — a second member in the same session. Sets RP.
 reviewer() {
@@ -282,6 +285,16 @@ reap --yes >/dev/null
 eq "the session goes" "" "$(sessions prompt)"
 clean prompt
 
+# As Emacs does in a terminal: a process group of its own, in the foreground.
+print -r -- 'use POSIX; $SIG{TTOU} = "IGNORE"; setpgid(0, 0); tcsetpgrp(0, getpgrp()); sleep 600' \
+	> "$TMPROOT/takes-tty.pl"
+print "\nan editor that takes the terminal for itself"
+EDITOR_AS="$TMPROOT/takes-tty.pl" spawn own-group
+wait_for "[[ \$(cmd_of $ED) == emacs ]]"
+reap --yes >/dev/null
+eq "is known too, and the session goes" "" "$(sessions own-group)"
+clean own-group
+
 print "\nan old session that was spawned for another task"
 spawn other old
 tmux set-environment -t "$S" CODING_AGENT_ISSUE 99
@@ -320,7 +333,7 @@ print "\na program started beside the suspended editor"
 spawn beside
 suspend_editor
 run_in "$ED" "$BIN/codex -e 'sleep 600'" codex
-stays "it" beside "pane $ED has a suspended program"
+stays "it" beside "pane $ED has a suspended program, and runs codex"
 clean beside
 
 print "\nthe suspended editor at a prompt"
