@@ -118,6 +118,12 @@ reset() {
 	record '{"session":"mgr","agent":"codex","agent_session":"thread-1"}'
 	settled 3
 }
+# freeze — from here to `unfunction date` the clock stands still, for checks whose
+# limit is too short for a slow machine (issue #132).
+freeze() {
+	frozen=$(date +%s)
+	date() { [[ "$*" == +%s ]] && print -r -- $frozen || command date "$@" }
+}
 tick()  { _apex_watch_tick $MGR 2>/dev/null }
 sent()  { grep -c -- '^--end--$' "$LOG/codex" || true }
 degraded() { grep -c watch-degraded "$(apex_events_file $MGR)" 2>/dev/null || true }
@@ -153,10 +159,7 @@ for s in working-empty shaded-working; do
 	reset; screen $s; tick >/dev/null; later turn_since 700
 	sed 's/([0-9]*s/(11m 40s/' "$LOG/screen" > "$LOG/s"; mv "$LOG/s" "$LOG/screen"; tick >/dev/null
 	eq "$s: holds for as long as its clock runs" 0 "$(sent)"
-	# The limit is 10s, too short for a margin: the clock stands still instead
-	# (issue #132).
-	frozen=$(date +%s)
-	date() { [[ "$*" == +%s ]] && print -r -- $frozen || command date "$@" }
+	freeze
 	later turn_since 9; tick >/dev/null; eq "$s: …which may hang for a moment" 0 "$(sent)"
 	later turn_since 10; tick >/dev/null; eq "$s: …but not longer" 1 "$(sent)"
 	unfunction date
@@ -222,6 +225,8 @@ screen idle; tick >/dev/null
 eq "…and typed once the box is empty" 1 "$(grep -c typed: "$LOG/keys")"
 
 print "\ntyping, when it comes to that"
+# A turn's clock that stood still for 10s between two ticks would no longer count.
+freeze
 for why in "a failed call" "no conversation"; do
 	for s in draft tall working working-empty dialog unknown idle \
 		shaded-draft shaded-tall shaded-ultra shaded-shell shaded-working shaded-working-draft shaded-dialog covered shaded-idle; do
@@ -241,6 +246,7 @@ for why in "a failed call" "no conversation"; do
 		eq "$why, $s: …and the event stays pending" 2 "$(pinged)"
 	done
 done
+unfunction date
 
 reset; touch "$LOG/refuse"; screen shaded-after; tick >/dev/null; later turn_since 10; tick >/dev/null
 eq "output that looks like a running turn does not keep it from typing" 1 "$(grep -c typed: "$LOG/keys")"
@@ -319,6 +325,9 @@ for s in draft shaded-draft working shaded-working; do
 done
 
 print "\nwhen codex does not answer"
+# Short only where codex is not to answer: a busy machine can take over 1s to get
+# an answer from the stub (issue #132).
+queue_secs=$_APEX_CODEX_QUEUE_SECS
 _APEX_CODEX_QUEUE_SECS=1
 for s in hang stubborn tidy; do
 	reset; touch "$LOG/$s"; t0=$SECONDS; tick >/dev/null
@@ -333,7 +342,7 @@ reset; touch "$LOG/slow"; tick >/dev/null
 eq "a message it may have taken is not typed as well" "1 " "$(sent) $(<"$LOG/keys")"
 eq "…and the event stays pending" 2 "$(pinged)"
 settled 4; tick >/dev/null; eq "…without another try at once, even for a new one" "1 " "$(sent) $(<"$LOG/keys")"
-rm "$LOG/slow"; later nudged_at 61; tick >/dev/null
+rm "$LOG/slow"; _APEX_CODEX_QUEUE_SECS=$queue_secs; later nudged_at 61; tick >/dev/null
 eq "…only after a while" "2 4" "$(sent) $(pinged)"
 lock="$(apex_dir $MGR)/pending.lock"
 reset; ( apex_lock_acquire "$lock"; sleep 4 ) & sleep 0.5
@@ -406,7 +415,7 @@ contains "a failed call is reported as typing, and when" "Wakes: TYPED into %1 b
 contains "…with how it failed" "call failed (exit 1), for conversation thread-1" "$(wakes)"
 _apex_watch_save $MGR '{"queue_rc":127}'
 contains "…and what that means when codex is not found" "no codex on the poller's PATH" "$(wakes)"
-reset; touch "$LOG/slow"; tick >/dev/null
+reset; touch "$LOG/slow"; _APEX_CODEX_QUEUE_SECS=1; tick >/dev/null; _APEX_CODEX_QUEUE_SECS=$queue_secs
 contains "a late answer is reported" "'codex queue' does not answer" "$(wakes)"
 _cmd_pending --mark-delivered >/dev/null 2>&1; tick >/dev/null
 lacks "…until the prompt hook has taken the events" again "$(wakes)"
