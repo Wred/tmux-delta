@@ -85,4 +85,16 @@ jobs:
         run: sudo locale-gen en_US.UTF-8
 
       - name: tests/${{ matrix.suite }}.test.sh
-        run: zsh tests/${{ matrix.suite }}.test.sh
+        # The suite gets an empty TMPDIR and has to leave it empty. The wait is
+        # for tests/lib/hermetic.zsh, which removes its folder a moment after
+        # the suite has ended.
+        run: |
+          export TMPDIR="$(mktemp -d)"
+          zsh tests/${{ matrix.suite }}.test.sh
+          for _ in $(seq 50); do
+            [ -n "$(ls -A "$TMPDIR")" ] || exit 0
+            sleep 0.1
+          done
+          echo "the suite left these in TMPDIR:" >&2
+          ls -A "$TMPDIR" >&2
+          exit 1
