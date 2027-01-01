@@ -15,6 +15,10 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   commits unpushed.
 - In a worktree with a long path, a new branch no longer gets the cached PR of
   the old one.
+- pi and opencode members no longer get a message that `check` could not mark as
+  handled, which then arrived a second time. A member whose inbox lock file cannot be
+  written is now reported as having its messages held back, and a member reaped while
+  `pending` runs is no longer counted as one.
 - `recover` no longer lists a live member whose record it could not move to its
   new name. While such a move keeps failing (disk full, state directory not
   writable), a message to a member with in-process delivery can take up to 30
