@@ -1034,7 +1034,11 @@ Checked against codex 0.180.0. Things to know:
 `send`, pair relays and `recover` nudges to an advertising *member* go into
 its inbox (`$XDG_CACHE_HOME/tmux-delta/apex/<manager>/inbox/<member>.jsonl`,
 format in the `tmux-apex.sh` header), which its integration drains and injects.
-`tmux-apex.sh check [--peek] <member>` prints the unread messages. The inbox moves
+`tmux-apex.sh check [--peek] <member>` prints the unread messages. While it
+cannot save how far it has read (disk full, `inbox/` not writable), it hands
+nothing over and exits 1, so that a message is not delivered over and over. The
+manager is told, `status` lists the member, and the messages arrive once the
+position can be saved. The inbox moves
 with the member when its key changes (see [Crash recovery](#crash-recovery)).
 
 **opencode members get the same inbox delivery** (issue #86). While its pane is

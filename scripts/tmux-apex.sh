@@ -40,7 +40,9 @@
 #            `text` already carries the "[apex from:<label>] " tag.
 #   handled  <path>.handled holds the count of leading lines already handled;
 #            everything after it is unread. Writers and `check` serialise on
-#            the flock <path>.lock.
+#            the flock <path>.lock. While the count cannot be saved (disk full,
+#            inbox/ not writable) `check` hands nothing over and exits 1, and the
+#            member record holds `inbox_stuck`, for `pending` to report.
 #   moves    with the member, .handled and all, when its key changes: it is at
 #            the path of the key it has now (see _apex_member_move)
 #   read it  tmux-apex.sh check [--peek] [--json] <member>, by any key it had
@@ -3270,6 +3272,43 @@ _inbox_put() {
 	return $rc
 }
 
+# _inbox_prepare <inbox> <seen> <next> — get the read position <next> written,
+# short of putting it in place, which is a rename of <inbox>.handled.next to
+# <inbox>.handled. 1 when it cannot be saved. Rewriting <seen> first puts the
+# rename itself to the test.
+_inbox_prepare() {
+	apex_write_atomic "$1.handled" "$2" || return 1
+	print -r -- "$3" > "$1.handled.next" && return 0
+	rm -f "$1.handled.next"
+	return 1
+}
+
+# _inbox_stuck <manager> <member> — put on record, once per episode, that the
+# member's messages are held back. A full disk may refuse this too; `status`
+# looks for itself (_inbox_held).
+_inbox_stuck() {
+	[[ -z $(apex_member_get "$1" "$2" inbox_stuck) ]] || return 0
+	apex_member_merge_existing "$1" "$2" "{\"inbox_stuck\":$(date +%s)}" || return 0
+	apex_event "$1" "$(jq -nc --arg s "$2" '{event:"inbox-stuck", session:$s}')"
+}
+
+# _inbox_held <manager> <member> — how many unread messages are held back because
+# the read position cannot be saved. Nothing when none are.
+_inbox_held() {
+	local file seen total tmp ok=false
+	file=$(apex_inbox_file "$1" "$2")
+	[[ -f $file ]] || return 0
+	seen=$(cat "$file.handled" 2>/dev/null) || seen=0
+	[[ $seen == <-> ]] || seen=0
+	total=$(wc -l < "$file")
+	(( total > seen )) || return 0
+	if tmp=$(mktemp "$file.probe.XXXXXX" 2>/dev/null); then
+		print -r -- "$total" 2>/dev/null > "$tmp" && ok=true
+		rm -f "$tmp"
+	fi
+	$ok || print -r -- $(( total - seen ))
+}
+
 # check [--peek] [--json] <member> — print the member's unread inbox messages,
 # oldest first, and mark them handled unless --peek. Plain output is each
 # message's text; --json prints the inbox lines (what an extension reads), each
@@ -3305,6 +3344,14 @@ _cmd_check() {
 	out=$(tail -n "+$(( seen + 1 ))" "$file")
 	[[ -n $out ]] && lines=("${(@f)out}")
 	if (( ${#lines} )); then
+		# Before anything is handed over: messages that cannot be marked handled
+		# would be handed over again by every call (issue #121). Marked after, so
+		# that dying in between repeats them and does not lose them.
+		if ! $peek && ! _inbox_prepare "$file" "$seen" "$(( seen + ${#lines} ))"; then
+			apex_lock_release "$file.lock"
+			_inbox_stuck "$manager" "$member"
+			_die "check: cannot save the read position of $file (disk full, or ${file:h} not writable); ${#lines} message(s) left unread"
+		fi
 		if $json; then
 			# An unparsable line still goes out raw: it is marked handled below.
 			print -rl -- "${lines[@]}" | jq -Rr --argjson s "$seen" \
@@ -3313,7 +3360,15 @@ _cmd_check() {
 		else
 			print -rl -- "${lines[@]}" | jq -r '.text'
 		fi
-		$peek || apex_write_atomic "$file.handled" "$(( seen + ${#lines} ))"
+		if ! $peek; then
+			if ! mv -f "$file.handled.next" "$file.handled"; then
+				apex_lock_release "$file.lock"
+				_inbox_stuck "$manager" "$member"
+				_die "check: could not save the read position of $file; its messages stay unread"
+			fi
+			[[ -z $(apex_member_get "$manager" "$member" inbox_stuck) ]] \
+				|| apex_member_merge "$manager" "$member" '{}' 'del(.inbox_stuck, .inbox_stuck_pinged)'
+		fi
 	fi
 	apex_lock_release "$file.lock"
 }
@@ -5227,7 +5282,7 @@ _cmd_status() {
 	APEX_SESSION="$manager"
 
 	local -a rows=()
-	local s facts stored merged eff unclear
+	local s facts stored merged eff unclear n
 	local -a unclears=()
 	for s in ${(f)"$(apex_members "$manager")"}; do
 		[[ -z $s ]] && continue
@@ -5249,6 +5304,9 @@ _cmd_status() {
 			| jq -s --arg eff "$eff" --arg unclear "$unclear" '.[0] * .[1] + {effective_permission_mode:$eff}
 				| if $unclear != "" then .unclear = $unclear else . end
 				| if .claude then .claude |= {prompts, notice} else . end')
+		# Looked for here as well as recorded: a full disk takes no record.
+		n=$(_inbox_held "$manager" "$s")
+		[[ -z $n ]] || merged=$(printf '%s' "$merged" | jq --argjson n "$n" '. + {inbox_held:$n}')
 		rows+=("$merged")
 	done
 
@@ -5389,6 +5447,20 @@ _cmd_status() {
 		print "  what it can restart, and 'recover --yes' does it."
 	fi
 
+	local stuck=()
+	for r in "${rows[@]}"; do
+		u=$(printf '%s' "$r" | jq -r 'if .inbox_held then "\(.session)\t\(.inbox_held) unread" else empty end')
+		[[ -n $u ]] && stuck+=("$u")
+	done
+	if (( ${#stuck} )); then
+		print "\nMessages held back:"
+		for r in "${stuck[@]}"; do
+			printf '  %-32s %s\n' "${r%%$'\t'*}" "${r#*$'\t'}"
+		done
+		print "  The read position cannot be saved (disk full, or $(apex_dir "$manager")/inbox"
+		print "  not writable). The messages arrive once it can."
+	fi
+
 	# Said here, not only in --json, because a member in a stricter mode than
 	# it was spawned in does not look broken: it stalls on denials, and the
 	# spawn flag in its record argues the opposite (see _claude_effective_mode).
@@ -5429,7 +5501,8 @@ _cmd_status() {
 # context, so a human can run it by hand for the same view the manager gets.
 # Read-only unless --mark-delivered is passed, in which case each reported
 # member's pinged_seq is advanced to its current seq so it isn't reported
-# again next time.
+# again next time. What cannot be marked is not printed, or every later call
+# would hand it over again; the status is then 74.
 #
 # Only idle/attention are ever reported — a member mid-turn ("working" or
 # "starting") has nothing actionable to say yet, and reporting on every seq
@@ -5508,6 +5581,8 @@ def reaping: (now - (.reaping // 0)) < 600;
 # The watcher found its agent gone and the manager has not been told. No seq
 # bump for this: that would cancel a pending settle.
 def unreported_gone: .gone != null and .gone != .gone_pinged and (finished | not);
+# `check` could not save its read position, and the manager has not been told.
+def unreported_stuck: .inbox_stuck != null and .inbox_stuck != .inbox_stuck_pinged;
 def reportable:
 	(reaping | not)
 	and ((((.seq // 0) != (.pinged_seq // -1))
@@ -5515,10 +5590,12 @@ def reportable:
 	           or .status == "idle" or .status == "attention"
 	           or stalled_start))
 	     or stalled_attention
-	     or unreported_gone);
+	     or unreported_gone
+	     or unreported_stuck);
 def sig_tail:
 	"#\(.seq // 0)\(if (.pair_message // "") != "" then "!" else "" end)"
-	+ (if unreported_gone then "x\(.gone)" else "" end);
+	+ (if unreported_gone then "x\(.gone)" else "" end)
+	+ (if unreported_stuck then "s\(.inbox_stuck)" else "" end);
 '
 
 # How long a member may sit at `starting`, never having taken a turn, before
@@ -5597,8 +5674,8 @@ export APEX_ATTENTION_STALE _APEX_ATTENTION_STALE_DEFAULT
 
 # pending [--mark-delivered] [--codex-thread=<id>] — the second sends the events to
 # that codex conversation instead of printing them, for _apex_watch_codex. Then it
-# returns _codex_queue's status, or 75 when another consumer had the lock. Unless
-# that is 0 the events are still pending.
+# returns _codex_queue's status, 75 when another consumer had the lock, or 74
+# when none could be marked. Unless that is 0 the events are still pending.
 _cmd_pending() {
 	local mark=false thread="" a
 	for a in "$@"; do
@@ -5624,7 +5701,8 @@ _cmd_pending() {
 	fi
 
 	local s st seq rawseq role task facts summary pair_msg spawned age
-	local attn_reason attn_detail attn_note esc since
+	local attn_reason attn_detail attn_note esc since stuck stuck_note
+	integer held=0
 	# What to say, and what to merge into each member (key, patch, seq) once said.
 	local -a events=() marks=()
 	for s in ${(f)"$(apex_members "$manager")"}; do
@@ -5648,6 +5726,14 @@ _cmd_pending() {
 		jq -e "$_APEX_REPORTABLE_JQ"'reportable' \
 			"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 || continue
 
+		# Marked after it is handed over, so first see that the record takes a
+		# write: an event that cannot be marked would be handed over on every
+		# call (issue #121).
+		if $mark && ! apex_member_merge_existing "$manager" "$s" '{}'; then
+			(( ++held ))
+			continue
+		fi
+
 		st=$(apex_member_get "$manager" "$s" status)
 		pair_msg=$(apex_member_get "$manager" "$s" pair_message)
 		rawseq=$(apex_member_get "$manager" "$s" seq)
@@ -5662,6 +5748,8 @@ _cmd_pending() {
 			"$(apex_member_file "$manager" "$s")" 2>/dev/null)
 		facts=$(_member_facts "$s")
 		summary=$(_facts_line "$facts")
+		stuck=$(apex_member_get "$manager" "$s" inbox_stuck) stuck_note=""
+		[[ -z $stuck ]] || stuck_note=" Messages to it are held back: it cannot save how far it has read (disk full, or $(apex_dir "$manager")/inbox not writable). They arrive once it can."
 
 		# Marked as gone, but an agent is running: drop the mark, and the member
 		# with it unless something else is to report. Left on, it would be
@@ -5686,7 +5774,7 @@ _cmd_pending() {
 			# Approved since, with the tool still running: no hook says so, and
 			# there is nothing left to answer. Corrected here, because until
 			# the next hook it would be reported on every pull.
-			if [[ -z $pair_msg && $(printf '%s' "$facts" | jq -r .agent) == working ]]; then
+			if [[ -z $pair_msg$stuck && $(printf '%s' "$facts" | jq -r .agent) == working ]]; then
 				if $mark; then
 					apex_member_merge_cas "$manager" "$s" "$(jq -nc --argjson seq "$seq" --argjson t "$(date +%s)" \
 						'{status:"working", updated_at:$t, pinged_seq:$seq}')" seq "$rawseq" \
@@ -5749,10 +5837,10 @@ _cmd_pending() {
 			"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 || continue
 
 		if [[ -n $pair_msg ]]; then
-			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }— ${pair_msg} (${summary})${gone:+.${gone}}")
+			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }— ${pair_msg} (${summary})${gone:+.${gone}}${stuck_note}")
 		elif [[ -n $gone ]]; then
-			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}(agent-exited) — ${summary}.${gone}")
-		elif [[ $st == starting ]]; then
+			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}(agent-exited) — ${summary}.${gone}${stuck_note}")
+		elif [[ $st == starting && -z $stuck ]]; then
 			# A stalled start needs a different line from every other report,
 			# because the manager's usual reflex — read the member's facts, decide
 			# what to tell it next — is wrong here. Nothing has happened yet, the
@@ -5768,7 +5856,7 @@ _cmd_pending() {
 			# attention carries its reason inline: from the ping line alone,
 			# "blocked at a dialog nobody can answer" and "ended its turn at
 			# an empty prompt" used to read identically (issue #63).
-			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}${attn_reason:+(${attn_reason})} — ${summary}.${attn_note}${relinked} Full state: ${SELF} status --json")
+			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}${attn_reason:+(${attn_reason})} — ${summary}.${attn_note}${relinked}${stuck_note} Full state: ${SELF} status --json")
 		fi
 
 		# pair_message is a one-shot escalation, not a status field: clearing
@@ -5791,8 +5879,10 @@ _cmd_pending() {
 		if $mark; then
 			marks+=("$s" "$(jq -nc \
 				--argjson seq "$seq" --arg msg "$pair_msg" --argjson esc "$esc" --arg gone "$gone_at" \
+				--arg stuck "$stuck" \
 				'{pinged_seq:$seq}
 				 + (if $gone == "" then {} else {gone:($gone|tonumber), gone_pinged:($gone|tonumber)} end)
+				 + (if $stuck == "" then {} else {inbox_stuck_pinged:($stuck|tonumber)} end)
 				 + (if $msg == "" then {} else {pair_message:""} end)
 				 + (if $esc then {attention_escalated_seq:$seq} else {} end)')" "$rawseq")
 		fi
@@ -5816,6 +5906,10 @@ ${(F)events}" || rc=$?
 		done
 	fi
 	if $mark; then apex_lock_release "$lock"; fi
+	if (( held )); then
+		print -u2 "tmux-apex: pending: $held event(s) held back, they cannot be marked delivered (disk full, or $(apex_members_dir "$manager") not writable)"
+		[[ -n $thread ]] && (( ${#events} )) || rc=74
+	fi
 	return $rc
 }
 
@@ -7009,6 +7103,12 @@ _apex_watch_codex() {
 	( export TMUX_PANE="$pane"; _cmd_pending --mark-delivered --codex-thread="$thread" ) >/dev/null || rc=$?
 	if (( rc == 75 )); then
 		print -r -- "another delivery to $manager is under way; leaving it to that"
+		return 0
+	fi
+	if (( rc == 74 )); then
+		# Tried again after APEX_WATCH_RENUDGE, not on every tick.
+		_apex_watch_save "$manager" "$(jq -nc --arg s "$sig" --argjson t "$now" '{sig:$s, nudged_at:$t}')" || true
+		_apex_watch_blocked "$manager" "$sig" "$now" "they cannot be marked delivered"
 		return 0
 	fi
 	apex_event "$manager" "$(jq -nc --arg s "$sig" --arg t "$thread" --argjson rc "$rc" \

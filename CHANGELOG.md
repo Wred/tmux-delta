@@ -5,6 +5,9 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- Messages and pings are no longer delivered again and again while apex cannot
+  save that it delivered them (disk full, state directory not writable). They are
+  held back until it can, and `status` lists held member messages.
 - **Apex no longer types into Claude Code.** Pings to a Claude manager, and `send`
   and pair relays to a Claude member, used to go through the input box, where they
   could be spliced into or clear a draft. They are now delivered in-process by a

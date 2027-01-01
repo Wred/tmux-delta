@@ -374,6 +374,16 @@ for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 done
 unset LC_ALL
 
+print "\nwhen the event cannot be marked delivered (issue #121)"
+reset; chmod 500 "$(apex_members_dir $MGR)"
+tick >/dev/null; tick >/dev/null
+eq "nothing is sent, and nothing typed" "0 " "$(sent) $(<"$LOG/keys")"
+eq "it is logged once" 1 "$(degraded)"
+contains "…with why" "cannot be marked delivered" "$(<"$(apex_events_file $MGR)")"
+eq "it is not tried again at once" "" "$(_apex_watch_tick $MGR 2>&1)"
+chmod 700 "$(apex_members_dir $MGR)"; later nudged_at 120; tick >/dev/null
+eq "once it can be marked it is sent" 1 "$(sent)"
+
 print "\ndoctor"
 mkdir -p "$HOME/.codex"
 print '{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"/x/apex-manager-notify.sh prompt json"}]}]}}' > "$HOME/.codex/hooks.json"

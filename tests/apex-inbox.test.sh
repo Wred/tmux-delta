@@ -197,6 +197,85 @@ eq "an empty inbox prints nothing" "" "$(_cmd_check "$M")"
 eq "the cursor is the handled line count" 4 "$(cat "$INBOX.handled")"
 eq "check is wired as a subcommand" "" "$("$SCRIPTS/tmux-apex.sh" check "$M" 2>&1)"
 
+# ── a read position that cannot be saved (issue #121) ────────────────
+print "\ncheck, when the read position cannot be saved"
+
+# try <args…> — run check; its output is in $out, its stderr in $err, status in $rc.
+try() {
+	rc=0
+	out=$(_cmd_check "$@" 2>"$TMPROOT/err") || rc=$?
+	err=$(<"$TMPROOT/err")
+}
+pending() { "$SCRIPTS/tmux-apex.sh" pending "$@" 2>/dev/null }
+status_json() { "$SCRIPTS/tmux-apex.sh" status --json 2>/dev/null | jq -c '.members[0].inbox_held' }
+
+reset claude
+_deliver "$M" mgr "first"
+chmod 500 "${INBOX:h}"
+for i in 1 2 3; do
+	try "$M"
+	eq "call $i hands nothing over" "" "$out"
+	eq "…and exits 1" 1 "$rc"
+done
+contains "with the reason" "cannot save the read position" "$err"
+eq "one event for the episode" 1 "$(grep -c '"inbox-stuck"' "$(apex_events_file "$MGR")")"
+eq "--peek still shows it" "[apex from:mgr] first" "$(_cmd_check --peek "$M")"
+eq "status counts what is held back" 1 "$(status_json)"
+contains "…and says so" "Messages held back" "$("$SCRIPTS/tmux-apex.sh" status 2>/dev/null)"
+contains "the manager's watcher has something to deliver" "w:%5#1s" "$("$SCRIPTS/tmux-apex.sh" _pending-sig "$MGR")"
+contains "pending says so" "Messages to it are held back" "$(pending --mark-delivered)"
+eq "…once" "" "$(pending --mark-delivered)"
+chmod 700 "${INBOX:h}"
+try "$M"
+eq "once it can be saved the message arrives" "[apex from:mgr] first" "$out"
+try "$M"
+eq "…once" "" "$out"
+eq "…and the record is clear again" null "$(jq -c .inbox_stuck "$(apex_member_file "$MGR" "$M")")"
+eq "…as is status" null "$(status_json)"
+
+# A full disk: the new position cannot be written, though files can be made.
+if [[ -c /dev/full ]]; then
+	reset claude
+	_deliver "$M" mgr "first"
+	for i in 1 2; do
+		ln -sf /dev/full "$INBOX.handled.next"
+		try "$M"
+		eq "on a full disk, call $i hands nothing over" "" "$out"
+		eq "…and exits 1" 1 "$rc"
+	done
+	try "$M"
+	eq "with room again the message arrives" "[apex from:mgr] first" "$out"
+fi
+
+# The position file cannot be replaced.
+reset claude
+_deliver "$M" mgr "first"
+mv() { return 1 }
+try "$M"
+unfunction mv
+eq "with a position that cannot be replaced, nothing is handed over" "" "$out"
+eq "…and it exits 1" 1 "$rc"
+try "$M"
+eq "…and arrives when it can be" "[apex from:mgr] first" "$out"
+
+print "\npending, when a delivery cannot be marked"
+
+reset claude
+apex_member_merge "$MGR" "$M" '{"seq":2}'
+chmod 500 "$(apex_members_dir "$MGR")"
+for i in 1 2 3; do
+	rc=0; out=$(pending --mark-delivered) || rc=$?
+	eq "call $i hands nothing over" "" "$out"
+	eq "…and exits 74" 74 "$rc"
+done
+contains "a plain look still shows it" "session=w:%5" "$(pending)"
+notify() { "$SCRIPTS/apex-manager-notify.sh" "$@" </dev/null 2>/dev/null }
+contains "a turn the human opens is told" "events are held back" "$(TMUX=x notify prompt)"
+eq "no other delivery point says anything" "" "$(TMUX=x notify stop)$(TMUX=x notify poll)"
+chmod 700 "$(apex_members_dir "$MGR")"
+contains "once it can be marked the event arrives" "session=w:%5" "$(pending --mark-delivered)"
+eq "…once" "" "$(pending --mark-delivered)"
+
 # ── pair relay ───────────────────────────────────────────────────────
 print "\npair relay"
 
