@@ -206,6 +206,14 @@ _apex_pane_member() {
 	print -r -- "$own"
 }
 
+# _member_marked_pane <member> — the pane that says it is that member: its own, or
+# one that relink marked and could not move the record to. Nothing when none does.
+_member_marked_pane() {
+	local -a panes=(${(f)"$(tmux list-panes -a -F '#{@apex_member} #{pane_id}' 2>/dev/null)"})
+	panes=(${(M)panes:#"$1 "*})
+	print -r -- "${panes[1]##* }"
+}
+
 # _member_alive_elsewhere <manager> <member> — the member's pane is there under
 # another session name: its session was renamed, or it was moved to another one,
 # and nothing has moved its record yet. Only for asking whether it is there or its
@@ -215,13 +223,18 @@ _apex_pane_member() {
 #
 # Yes too when the pane may be its own or another member's: what follows from "no"
 # is a second agent in its worktree, or the worktree removed. And when its record
-# has moved since the caller got <member> from a list of them.
+# has moved since the caller got <member> from a list of them. And when its agent
+# is in another pane now, and relink could not move the record there.
 _member_alive_elsewhere() {
 	local own rc=0
 	_is_member "$2" || return 1
 	own=$(_apex_pane_member "$1" "${2#*:}") || rc=$?
-	(( rc == 2 )) || [[ $own == "$2" || $own == "$(apex_member_key "$1" "$2")" ]] || return 1
-	! _member_alive "$2"
+	if (( rc == 2 )) || [[ $own == "$2" || $own == "$(apex_member_key "$1" "$2")" ]]; then
+		! _member_alive "$2"
+		return
+	fi
+	own=$(_member_marked_pane "$2")
+	[[ -n $own ]] && ! _pane_agent_exited "$own" "$(apex_member_get "$1" "$2" agent)"
 }
 
 # _member_unclear <manager> <member> — is that the reason? Prints what to tell the
@@ -2580,11 +2593,15 @@ _cmd_relink() {
 		return 0
 	fi
 	if [[ -n $pane ]] && [[ -n $(tmux show-option -p -t "$pane" -qv @apex_role 2>/dev/null) ]]; then
-		# Member already linked.
-		local of
+		# Member already linked, unless the record could not be moved here (below).
+		local of member
 		of=$(tmux show-option -p -t "$pane" -qv @apex_session 2>/dev/null)
-		[[ -z $of ]] || _apex_member_back "$of" "$(_cur_member)" $started
-		return 0
+		[[ -n $of ]] || return 0
+		member=$(_cur_member)
+		if [[ ${member#*:} == "$pane" ]]; then
+			_apex_member_back "$of" "$member" $started
+			return 0
+		fi
 	fi
 
 	# Manager? Only if the most recent manager-init/manager-stop event for
@@ -2669,8 +2686,9 @@ _cmd_relink() {
 
 	new_key="${session}:${pane}"
 	apex_member_claim "$manager" "$new_key"
-	# The key first: from @apex_session on, the pane is asked whose it is.
-	tmux set-option -p -t "$pane" @apex_member "$new_key"
+	# The key first: from @apex_session on, the pane is asked whose it is. The one
+	# its record has until it is moved, and from then on the note there leads here.
+	tmux set-option -p -t "$pane" @apex_member "$old_key"
 	tmux set-option -p -t "$pane" @apex_session "$manager"
 	tmux set-option -p -t "$pane" @apex_role "$role"
 	[[ -n $task ]] && tmux set-option -p -t "$pane" @apex_task "$task"
@@ -2686,12 +2704,11 @@ _cmd_relink() {
 		| if .status == "attention" or .status == "working"
 		  then .relinked = {seq: (.seq // 0), was: .status} | .status = "idle" | .updated_at = $t
 		  else . end' || true
-	# No room for the move, and no other hook of this pane that made it: the pane is
-	# not the member, then, and the next session start tries again.
-	if [[ $(apex_member_key "$manager" "$old_key") != "$new_key" ]]; then
-		_apex_pane_release "$pane"
-		return 0
-	fi
+	# Not moved, by another hook of this pane either: no room, or a lock that could
+	# not be had. The pane stays marked, so that nothing takes the member for dead
+	# (_member_alive_elsewhere), and its next hook or `check` comes back here.
+	[[ $(apex_member_key "$manager" "$old_key") == "$new_key" ]] || return 0
+	tmux set-option -p -t "$pane" @apex_member "$new_key"
 	# One left behind with its agent gone is no longer the member.
 	[[ $old_key != $new_key ]] && _member_alive "$old_key" && _apex_pane_release "${old_key#*:}"
 
@@ -3457,19 +3474,28 @@ _inbox_take() {
 }
 
 # _inbox_put <manager> <member> <from> <text> — append one message to the
-# member's inbox. Non-zero when it was not stored.
+# member's inbox. Non-zero when it was not stored, or not where it is read.
 _inbox_put() {
-	local dir line held=1 rc=0
+	local dir line rc i
 	dir=$(apex_inbox_file "$1" "$2")
 	mkdir -p "${dir%/*}" 2>/dev/null || return 1
 	line=$(jq -nc --arg from "$3" --arg text "$4" --argjson at "$(date +%s)" \
 		'{at:$at, from:$from, text:$text}') || return 1
 	# Unlocked on timeout rather than dropped, like member writes: a lost
-	# message is worse than a racy append.
-	_inbox_take "$1" "$2" && held=0
-	print -r -- "$line" 2>/dev/null >> "$_INBOX" || rc=1
-	(( held == 0 )) && apex_lock_release "$_INBOX.lock"
-	return $rc
+	# message is worse than a racy append. But then the member can have moved just
+	# before it, and nobody reads the inbox it left (issue #143). So once more, as
+	# twice is better than not at all, though not for ever.
+	for i in {1..5}; do
+		rc=0
+		if _inbox_take "$1" "$2"; then
+			print -r -- "$line" 2>/dev/null >> "$_INBOX" || rc=1
+			apex_lock_release "$_INBOX.lock"
+			return $rc
+		fi
+		print -r -- "$line" 2>/dev/null >> "$_INBOX" || return 1
+		[[ $_INBOX != "$(apex_inbox_file "$1" "$(apex_member_key "$1" "$2")")" ]] || return 0
+	done
+	return 1
 }
 
 # _inbox_stuck <manager> <member> — put on record, once per episode, that the
@@ -3534,8 +3560,13 @@ _cmd_check() {
 	manager=$(_resolve_manager "$member") || _die "check: no apex manager for '$member'"
 
 	# The member's own integration asks by the name its session has now, possibly
-	# before any hook ran under it.
+	# before any hook ran under it, or after a relink that could not move the record.
+	local asked="$member"
 	member=$(_apex_member_current "$manager" "$member")
+	if [[ ${asked#*:} == "${TMUX_PANE:-}" && ${member#*:} != "${asked#*:}" ]]; then
+		_cmd_relink >/dev/null 2>&1
+		member=$(_apex_member_current "$manager" "$asked")
+	fi
 	local file seen
 	file=$(apex_inbox_file "$manager" "$member")
 	[[ -f $file ]] || return 0
@@ -5411,6 +5442,12 @@ _cmd_event() {
 	local verb="$1"
 	local session manager
 	session=$(_cur_member) || return 0
+	# The key of an earlier pane: relink could not move the record to this one.
+	if _is_member "$session" && [[ ${session#*:} != "$TMUX_PANE" ]]; then
+		_cmd_relink >/dev/null 2>&1
+		session=$(_cur_member)
+		[[ ${session#*:} == "$TMUX_PANE" ]] || return 0
+	fi
 	manager=$(_sopt "$session" @apex_session)
 	[[ -n $manager ]] || return 0            # not an apex member; nothing to do
 	APEX_SESSION="$manager"
@@ -7079,13 +7116,17 @@ _apex_wait_for_agent() {
 	return 1
 }
 
-# _recover_session <member> <pane> — the session to bring a member back in. <pane>
-# is the one its agent exited in, "" when that is gone. Its session can have been
+# _recover_session <member> <pane> [<session>] — the session to bring a member back
+# in. <pane> is the one its agent exited in, or "". Its session can have been
 # renamed and the record not have moved: that failed, or nothing has looked since.
-# One made under the old name would be beside it (issue #143).
+# One made under the old name would be beside it (issue #143). <session> is where
+# the pane was, for when it has been closed.
 _recover_session() {
 	local now=""
-	[[ -z $2 ]] || _member_alive "$1" || now=$(tmux display-message -p -t "$2" '#S' 2>/dev/null) || now=""
+	if [[ -n $2 ]] && ! _member_alive "$1"; then
+		now=$(tmux display-message -p -t "$2" '#S' 2>/dev/null) || now=""
+		now=${now:-${3:-}}
+	fi
 	print -r -- "${now:-$(_member_session "$1")}"
 }
 
@@ -7249,6 +7290,8 @@ _cmd_recover() {
 		if _member_alive "$s" || _member_alive_elsewhere "$manager" "$s"; then
 			_member_agent_exited "$manager" "$s" || continue
 			exited=$(_member_pane "$s")
+		else
+			exited=$(_member_marked_pane "$s")
 		fi
 
 		wt=$(apex_member_get "$manager" "$s" worktree)
@@ -7356,7 +7399,7 @@ _cmd_recover() {
 			print "Skipped $old_key: its pane has an agent again"
 			continue
 		fi
-		session=$(_recover_session "$old_key" "$exited")
+		session=$(_recover_session "$old_key" "$exited" "$session")
 
 		# Pane width follows the shape of the session, so a recovered layout is
 		# the layout the human is used to: a session we just made gets the

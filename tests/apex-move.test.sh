@@ -1228,7 +1228,8 @@ no_room inbox
 relink() { ( cd "$WT" && TMUX_PANE=$WP apex relink --agent-session gw-conv >/dev/null 2>&1 ) || true }
 relink
 eq "leaves the record as it was" "Gw:%999" "$(records Gw)"
-eq "and the pane no member" "" "$(tmux show-option -p -t "$WP" -qv @apex_role)$(tmux show-option -p -t "$WP" -qv @apex_member)"
+eq "and the pane says whose it is" "worker Gw:%999" \
+	"$(tmux show-option -p -t "$WP" -qv @apex_role) $(tmux show-option -p -t "$WP" -qv @apex_member)"
 relink
 eq "the next one does it" "Gw:$WP unread" "$(records Gw) $(read_inbox "Gw:$WP")"
 drop Gw
@@ -1449,6 +1450,35 @@ for had in "an inbox" "no inbox"; do
 }sent meanwhile"
 done
 
+print "\na sender without the lock that hangs itself, until the move is complete"
+unread Ig
+lib "$UNTIL"'old=$1 H=$3
+	mv() {
+		[[ $2 != */members/$old.json ]] || { touch "$H/hangs"; until_any "$H/looked" }
+		command mv "$@"
+	}
+	_apex_member_move mgr "$1" "$2"; touch "$H/moved"' "Ig:$WP" "now-Ig:$WP" "$H" >/dev/null 2>&1 &
+until_any "$H/hangs"
+# Between its look at the key and the append.
+lib "$UNTIL"'H=$2 APEX_LOCK_WAIT=1; functions[_take]=$functions[_inbox_take]
+	_inbox_take() {
+		local rc=0
+		_take "$@" || rc=1
+		[[ -e $H/looked ]] || { touch "$H/looked"; until_any "$H/moved" }
+		return $rc
+	}
+	_inbox_put mgr "$1" mgr "[apex from:mgr] sent meanwhile"' "Ig:$WP" "$H" \
+	&& ok "the send says it is stored" || bad "the send says it is stored" "returned $?"
+wait
+arrives Ig $'unread\nsent meanwhile'
+
+print "\na sender without the lock, to a member that moves each time"
+command rm -rf "$H"; mkdir -p "$H"
+eq "gives up, and says so" "not stored, 5 tries" "$(lib 'H=$1
+	_inbox_take() { _INBOX="$H/inbox"; return 1 }
+	_inbox_put mgr "Ih:%1" mgr text && print -n stored || print -n "not stored"
+	print ", $(( $(wc -l < "$H/inbox") )) tries"' "$H")"
+
 print "\na move while another one of the same manager hangs"
 unread Id
 lib "$UNTIL"'H=$1; apex_lock_acquire "$(apex_dir mgr)/.rekey.lock"; touch "$H/hangs"; until_any "$H/second"' "$H" &
@@ -1491,6 +1521,78 @@ eq "makes no session under the old name either" now-if "$(sessions now-if If)"
 W=$(records If now-if)
 eq "the member is in the renamed one" "now-if:${W#*:} ${W#*:}" "$W $(pane "${W#*:}")"
 drop now-if If rev-if
+
+print "\na recover whose renamed member has its pane closed after the plan"
+pair Ij rev-ij
+apex send "Ij:$WP" "unread" >/dev/null
+tmux rename-session -t "=Ij" now-ij
+kill_agent "$WP"
+EDITOR_PANE=$(tmux split-window -d -t "=now-ij:" -P -F '#{pane_id}')
+no_room inbox
+print -r -- "'$REAL_TMUX' -S '$SOCK' kill-pane -t '$WP'" > "$TMPROOT/hook"
+print -r -- "show-option -p -t $EDITOR_PANE -qv @apex_task" > "$TMPROOT/on"
+apex recover --yes >/dev/null 2>&1 || true
+eq "closed meanwhile" "" "$(pane "$WP")"
+eq "makes no session under the old name" now-ij "$(sessions now-ij Ij)"
+W=$(records Ij now-ij)
+eq "the member is in the renamed one" "now-ij:${W#*:} unread" "$W $(read_inbox "$W")"
+drop now-ij Ij rev-ij
+
+# ─── a relink that cannot have its locks (issue #143) ────────────────
+
+# back_in <session> — the agent of a dead member is back in a new pane of it, $WP,
+# and while another process holds the lock of all moves, it is relinked.
+back_in() {
+	in_worktree "tree-$1"
+	tmux new-session -d -s "$1" -x 200 -y 50 -c "$TREE"
+	WP=$(tmux display-message -p -t "=$1:" '#{pane_id}')
+	mkdir -p "$MEMBERS" "$APEX_ROOT/mgr/inbox"
+	jq -nc --arg wt "$TREE" --arg c "$1-conv" '{role:"worker", worktree:$wt, agent:"claude", issue:"1", review_pr:"",
+		status:"working", seq:3, pinged_seq:3, spawned_at:1, agent_session_id:$c}' > "$MEMBERS/$1:%999.json"
+	print '{"text":"unread"}' > "$(inbox "$1:%999")"
+	start_agent "$WP"
+	command rm -rf "$H"; mkdir -p "$H"
+	lib "$UNTIL"'H=$1; apex_lock_acquire "$(apex_dir mgr)/.rekey.lock"; touch "$H/hangs"; until_any "$H/free"' "$H" &
+	until_any "$H/hangs"
+	( cd "$TREE" && APEX_LOCK_WAIT=1 TMUX_PANE=$WP apex relink --agent-session "$1-conv" >/dev/null 2>&1 ) || true
+}
+free() { touch "$H/free"; wait }
+
+print "\na relink while another move hangs"
+back_in Ik
+eq "leaves the record as it was" "Ik:%999" "$(records Ik)"
+contains "recover offers no second agent" "Nothing to recover" "$(APEX_LOCK_WAIT=1 apex recover 2>&1 || true)"
+lacks "reap does not take the member for dead" "Reaped" "$(APEX_LOCK_WAIT=1 reap)"
+eq "its worktree is there" yes "$(there "$TREE")"
+tick
+eq "and no death is reported" "" "$(apex pending)"
+free
+( cd "$TREE" && TMUX_PANE=$WP apex event set >/dev/null 2>&1 ) || true
+eq "its next hook does it, and counts" "Ik:$WP working 4" "$(records Ik) $(of "Ik:$WP" '"\(.status) \(.seq)"')"
+eq "the pane has the new key" "Ik:$WP" "$(tmux show-option -p -t "$WP" -qv @apex_member)"
+eq "the message arrives" unread "$(read_inbox "Ik:$WP")"
+drop Ik
+
+print "\nthe same, and its agent is idle"
+back_in Il
+free
+# What its integration does every 30 seconds.
+eq "the next check has the message" unread "$( cd "$TREE" && TMUX_PANE=$WP read_inbox "Il:$WP" )"
+eq "and the record is moved" "Il:$WP idle" "$(records Il) $(of "Il:$WP" .status)"
+contains "so that a send arrives" "Il:$WP" "$(apex send "Il:%999" hello 2>&1 || true)"
+drop Il
+
+print "\nthe same, and its agent exits before the record is moved"
+back_in Im
+free
+kill_agent "$WP"
+OLD=$WP
+contains "recover offers it" "Im:%999  — role=worker" "$(apex recover --yes 2>&1 || true)"
+W=$(records Im)
+eq "and brings it back in a new pane, with its message" "yes unread" \
+	"$([[ ${W#*:} != $OLD ]] && print yes || print no) $(read_inbox "$W")"
+eq "the other pane is no longer the member" "" "$(tmux show-option -p -t "$OLD" -qv @apex_role)"
+drop Im
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

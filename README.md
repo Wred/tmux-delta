@@ -1669,7 +1669,11 @@ anyway and logs `lock_timeout` to `events.jsonl`: dropping a state update is
 worse than a racy one, and the point of the lock is that a lost write is never
 silent. The exception is moving a member to another key, which is not done without
 its locks: two moves side by side can remove the member's messages, and nothing is
-lost by not moving. The member's next hook tries again.
+lost by not moving. The member's next hook tries again. So it does when an agent came
+back in a new pane and `relink` could not move its member there, and so does the check
+for messages that Claude Code, pi and opencode make every 30 seconds. Until then the
+member counts as alive, so `recover` and `reap` leave it alone, but `send` says it is
+not running. An idle codex makes no such check and waits for its next prompt.
 
 A zsh built without zsh/system falls back to `mkdir` of a sibling `.lock.d`.
 `mkdir` is a sound create-exclusive, except in uutils coreutils 0.10.0, where two

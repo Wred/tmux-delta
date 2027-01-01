@@ -10,6 +10,9 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   as it is, instead of going on beside the first one.
 - `recover` brings a member whose agent has exited back in the session its pane is in.
   After a rename it could make a second session, under the old name.
+- When an agent comes back in a new pane and its member cannot be moved there yet
+  (disk full, another move hanging), `recover` no longer offers a second agent and
+  `reap` no longer takes the member for dead. Its next hook or message check tries again.
 - A member's message is no longer lost when `check` cannot print it (full disk,
   `jq` failing, reader gone): it stays unread, the manager is told, and it arrives
   later. Plain `check` no longer drops the messages after an inbox line that is
