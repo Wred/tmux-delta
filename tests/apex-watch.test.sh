@@ -707,6 +707,44 @@ tick >/dev/null
 contains "continuous client activity cannot defer past the cap" "[apex] a member just changed state" "$(keys)"
 export CLIENT_ACTIVITY=""
 
+# ── a nudge that cannot be recorded, or announces nothing (issue #121) ──
+print "when saving fails"
+nudges() { grep -c -- '-l -- ' "$KEYS_LOG" || true }
+
+reset
+member 'w:%7' idle 3 -1
+apex_write_atomic() { return 1 }
+for i in 1 2 3 4 5; do tick >/dev/null || true; done
+eq "a nudge that cannot be recorded is not typed" 0 "$(nudges)"
+source "$SCRIPTS/lib/apex-state.sh"
+tick >/dev/null
+eq "…and is, once it can be" 1 "$(nudges)"
+
+# The records can be written and the watcher's own state cannot.
+reset
+member 'w:%7' idle 3 -1
+chmod 500 "$(apex_dir "$MGR")"
+for i in 1 2 3 4 5; do tick >/dev/null || true; done
+eq "nor is one typed when only the watcher's state cannot be saved" 0 "$(nudges)"
+chmod 700 "$(apex_dir "$MGR")"
+tick >/dev/null
+eq "…and it is, once it can be" 1 "$(nudges)"
+
+reset
+member 'w:%7' idle 3 -1
+chmod 500 "$(apex_members_dir "$MGR")"
+for i in 1 2 3; do
+	tick >/dev/null
+	_apex_watch_save "$MGR" '{"nudged_at":1}'
+done
+eq "events that cannot be marked delivered are not announced" 0 "$(nudges)"
+contains "…and the log says why" "cannot be marked delivered" "$(<"$(apex_events_file "$MGR")")"
+contains "…as does doctor, for a manager that is not codex" "Wakes: NOT WORKING, they cannot be marked delivered" \
+	"$(setopt no_err_return; _resolve_manager() { print -r -- "$MGR" }; _cmd_doctor 2>&1)"
+chmod 700 "$(apex_members_dir "$MGR")"
+tick >/dev/null
+eq "…and are once they can be" 1 "$(nudges)"
+
 # ── pidfile ownership ────────────────────────────────────────────────
 # The pidfile outlives reboots under $XDG_CACHE_HOME, after which the pid has
 # very likely been reassigned. Trusting `kill -0` alone both blocks `init` from
