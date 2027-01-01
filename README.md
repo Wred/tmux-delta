@@ -1086,9 +1086,10 @@ format in the `tmux-apex.sh` header), which its integration drains and injects.
 once they are printed and marked as handled, and 1 while they are still unread:
 whatever was printed before an exit 1 is discarded by its reader. While it
 cannot save how far it has read (disk full, `inbox/` or a lock file in it not
-writable), or cannot print the messages (`jq` failing, output to a full disk or a
-closed pipe), the manager is told, `status` lists the member, and the messages
-arrive once `check` works again. A `check` that a signal ends may or may not have
+writable), or cannot read or print the messages (`jq` failing, output to a full
+disk or a closed pipe), the manager is told, `status` lists the member (except
+for an inbox that cannot be read, whose messages it cannot count), and the
+messages arrive once `check` works again. A `check` that a signal ends may or may not have
 marked them, so the readers take what it printed: a message can then arrive
 twice, which is better than not at all. The inbox moves
 with the member when its key changes (see [Crash recovery](#crash-recovery)).
