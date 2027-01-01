@@ -187,6 +187,42 @@ contains "with every unread message, in order" "[apex from:mgr] fix the tests
 contains "it reads its own inbox" "check --json w:%1" "$(<"$LOG/apex")"
 contains "and reports how far it got" "event injected 4" "$(<"$LOG/apex")"
 
+print "\nmember, when check or jq goes wrong (issue #144)"
+cp "$T/scripts/tmux-apex.sh" "$T/tmux-apex.stub"
+# Ended by a signal after printing, perhaps after marking too.
+cat > "$T/scripts/tmux-apex.sh" <<'STUB'
+#!/usr/bin/env zsh
+[[ $1 == check ]] && { cat "$LOG/inbox"; : > "$LOG/inbox"; kill -TERM $$ }
+exit 0
+STUB
+reset "$MEMBER"
+start; holds "it waits on an empty inbox"
+print -r -- '{"text":"[apex from:mgr] cut short","line":1}' > "$LOG/inbox"
+touch "$XDG_CACHE_HOME/tmux-delta/apex/mgr/inbox/w:%1.jsonl"
+ends "a check ended by a signal still wakes it" 2
+contains "with what it printed" "[apex from:mgr] cut short" "$(<"$LOG/err")"
+cp "$T/tmux-apex.stub" "$T/scripts/tmux-apex.sh"
+
+# jq fails on the text, with the message already marked.
+print -r -- "#!/bin/sh
+case \"\$*\" in *'.text // empty'*) exit 2 ;; esac
+exec '$(whence -p jq)' \"\$@\"" > "$T/bin/jq"
+chmod +x "$T/bin/jq"
+reset "$MEMBER"
+start; holds "it waits on an empty inbox"
+print -r -- '{"text":"[apex from:mgr] keep this","line":1}' > "$LOG/inbox"
+touch "$XDG_CACHE_HOME/tmux-delta/apex/mgr/inbox/w:%1.jsonl"
+ends "a jq that fails does not drop a marked message" 2
+contains "…which arrives raw" "[apex from:mgr] keep this" "$(<"$LOG/err")"
+rm -f "$T/bin/jq"
+
+reset "$MEMBER"
+start; holds "it waits on an empty inbox"
+print -r -- 'half a li' > "$LOG/inbox"
+touch "$XDG_CACHE_HOME/tmux-delta/apex/mgr/inbox/w:%1.jsonl"
+ends "a broken line, marked like the rest, is handed over" 2
+contains "…as it is" "half a li" "$(<"$LOG/err")"
+
 print "\nmember whose read position cannot be saved (issue #121)"
 # The real check this time: what it exits with is what keeps the waiter quiet.
 cp "$T/scripts/tmux-apex.sh" "$T/tmux-apex.stub"

@@ -992,7 +992,9 @@ eq "…and gains no second pane" "$before" "$(grep -c '' "$STUB/panes")"
 
 print "\nreap guard"
 
-eval "$(sed -n '/^_reap_risk()/,/^}/p' "$SCRIPTS/tmux-apex.sh")"
+for fn in _dir_ignores_itself _in_main_tree _is_regenerated _reap_ignored _reap_names _reap_risk; do
+	eval "$(sed -n "/^$fn()/,/^}/p" "$SCRIPTS/tmux-apex.sh")"
+done
 (( ${+functions[_reap_risk]} )) || {
 	print -u2 "apex-recover.test.sh: could not extract _reap_risk from tmux-apex.sh"
 	exit 1
@@ -1242,7 +1244,7 @@ eq "a PR merged into a non-default base is safe to reap" "" \
 contains "…while with no PR number to ask about it holds" "unpushed commit(s)" \
 	"$(risk "$RELWT" false MERGED)"
 export GH_BASE_REF=""
-contains "…and it holds when gh cannot answer" "unpushed commit(s)" \
+contains "…and it holds when gh cannot answer" "commit(s) may or may not be merged" \
 	"$(risk "$RELWT" false MERGED 7)"
 
 # ── the same PR in a narrow-refspec repo ────────────────────────────
@@ -1312,7 +1314,7 @@ neq "…and its origin really is unreachable" 0 \
 
 export GH_BASE_REF=release
 contains "a known base that will not resolve holds rather than clearing" \
-	"unpushed commit(s)" "$(risk "$GONEREL" false MERGED 7)"
+	"commit(s) may or may not be merged" "$(risk "$GONEREL" false MERGED 7)"
 unset GH_BASE_REF
 
 # ─── 10. the guard where it actually matters: inside `reap` ──────────

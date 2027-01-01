@@ -42,7 +42,8 @@ case "$1" in
 	check)
 		# unsaved: as when the read position cannot be saved after printing.
 		[[ -e $LOG/unsaved ]] && { cat "$LOG/inbox"; exit 1 }
-		cat "$LOG/inbox" 2>/dev/null; : > "$LOG/inbox" ;;
+		cat "$LOG/inbox" 2>/dev/null; : > "$LOG/inbox"
+		[[ ! -e $LOG/signal ]] || kill -TERM $$ ;;
 esac
 STUB
 # poll consumes what it prints, like the real one.
@@ -214,6 +215,22 @@ console.log("session replaced mid-delivery");
 }
 
 // ── member inbox ──
+console.log("check ended by a signal, and a long backlog (issue #144)");
+for (const [name, text, signal] of [
+	["what a check ended by a signal printed is taken", "[apex from:mgr] cut short", true],
+	["a backlog over 1 MiB arrives whole", "[apex from:mgr] " + "x".repeat(2 * 1024 * 1024), false],
+]) {
+	const dir = join(process.env.XDG_CACHE_HOME, "tmux-delta/apex/mgr/inbox");
+	mkdirSync(dir, { recursive: true });
+	const x = await start("w\t%6\tworker\tmgr\t");
+	if (signal) writeFileSync(join(LOG, "signal"), "");
+	writeFileSync(join(LOG, "inbox"), JSON.stringify({ at: 1, from: "mgr", text, line: 1 }) + "\n");
+	writeFileSync(join(dir, "w:%6.jsonl"), "x\n");
+	await until(() => x.sent.length >= 1);
+	ok(name, () => assert.ok(x.sent[0]?.message.content === text));
+	await x.stop();
+}
+
 console.log("member inbox");
 {
 	const inbox = join(process.env.XDG_CACHE_HOME, "tmux-delta/apex/mgr/inbox");
