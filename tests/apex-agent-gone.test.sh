@@ -677,5 +677,104 @@ by_hand O o-conv
 eq "nor by a relink" null "$(of "O:$PANE" .reaping)"
 drop O
 
+# ─── 8. the second review ────────────────────────────────────────────
+
+# pulls <n> — what <n> pulls after the first one say.
+pulls() { local i; for i in {1..$1}; do apex pending --mark-delivered; done }
+# marked_then <session> — a worker found dead while its reviewer is reviewing.
+marked_then() {
+	pair "$1" '.pair_turn = "reviewer" | .seq = 2 | .pinged_seq = 2' \
+		'.pair_turn = "reviewer" | .seq = 2 | .verdict_round = 1 | .verdict_findings = 0'
+	kill_agent "$WPANE"
+	tick
+}
+
+print "\nmarked, then finished by the sign-off"
+marked_then P
+apex _settle "$R" mgr 2 >/dev/null 2>&1 || true
+contains "the sign-off is delivered" "READY FOR HUMAN REVIEW" "$(apex pending --mark-delivered)"
+eq "and nothing after it" "" "$(pulls 3)"
+drop P
+
+print "\nmarked, then unlinked"
+marked_then Q
+apex unlink "$W" >/dev/null 2>&1 || true
+apex pending --mark-delivered >/dev/null
+eq "is not reported on every pull" "" "$(pulls 3)"
+drop Q
+
+print "\na pair relay to a member moved to another session"
+pair S '.pair_turn = "worker"' \
+	'.pair_turn = "reviewer" | .seq = 2 | .verdict_round = 1 | .verdict_findings = 2'
+tmux new-session -d -s S2 -x 200 -y 50
+tmux join-pane -s "$WPANE" -t S2
+apex _settle "$R" mgr 2 >/dev/null 2>&1 || true
+contains "says it is stuck" "PAIRED REVIEW STUCK" "$(apex pending)"
+contains "and it cannot be sent to" "not running" "$(apex send "$W" hello 2>&1 || true)"
+tick
+eq "though it is not dead" 0 "$(grep -cF "\"agent-gone\",\"session\":\"$W\"" "$APEX_ROOT/mgr/events.jsonl" || true)"
+tmux kill-session -t S2; drop S
+
+print "\nnode run in a dead member's pane"
+for agent in claude pi; do
+	new_member T
+	patch ".status = \"working\" | .seq = 2 | .agent = \"$agent\""
+	kill_agent "$PANE"; tick
+	apex pending --mark-delivered >/dev/null
+	tmux send-keys -t "$PANE" "$BIN/node -e 'sleep 600'" Enter
+	wait_cmd "$PANE" node
+	tick
+	if [[ $agent == claude ]]; then
+		eq "is not claude back" true "$(field '.gone != null')"
+		tmux send-keys -t "$PANE" C-c
+		wait_cmd "$PANE" zsh
+		tick
+		eq "so its death is not told again" "" "$(apex pending)"
+	else
+		eq "may be pi back" null "$(field .gone)"
+	fi
+	retire
+done
+
+print "\na pair completed before the upgrade, its worker given new work"
+new_member U
+patch '.pair_state = "complete" | .status = "working" | .seq = 5 | .pinged_seq = 4'
+kill_agent "$PANE"; tick
+contains "a death mid-turn is reported" "agent-exited" "$(apex pending)"
+retire
+new_member V
+patch '.pair_state = "complete" | .status = "attention" | .seq = 5 | .pinged_seq = 5 | .updated_at = 1'
+contains "a long wait still gets its reminder" "status=attention" "$(apex pending)"
+retire
+
+print "\na deferred relay whose target's record was removed"
+pair X . .
+for REC in $WREC $RREC; do
+	patch ".pair_defer_target = \"$R\" | .pair_defer_pair = \"$R\" | .pair_defer_from = \"$W\"
+		| .pair_defer_text = \"look\" | .pair_defer_prev_round = 1 | .pair_defer_prev_turn = \"worker\""
+done
+command rm -f "$RREC"; tmux kill-pane -t "$RPANE"
+apex _pair-defer-check "$W" mgr >/dev/null 2>&1 || true
+eq "the rollback does not create it again" no "$(exists "$R")"
+contains "the loop says it is stuck" "STUCK" "$(apex pending --mark-delivered)"
+tick
+eq "and no death of it follows" "" "$(apex pending)"
+drop X
+
+# hook <verb> — what the member's own hooks call, from its pane.
+hook() { ( cd "$WT" && TMUX_PANE=$PANE apex event "$1" >/dev/null 2>&1 ) || true }
+
+print "\na late hook of a member whose record was removed"
+new_member Y
+command rm -f "$REC"
+hook set; hook notify; hook clear
+eq "does not create it again" no "$(exists "$KEY")"
+tmux kill-session -t Y
+new_member Z
+tmux rename-session -t Z Z2
+hook set
+eq "a renamed member still reports" working "$(of "Z2:$PANE" .status)"
+tmux kill-session -t Z2; command rm -f "$REC" "$APEX_ROOT/mgr/members/Z2:$PANE.json"
+
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

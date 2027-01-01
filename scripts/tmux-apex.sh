@@ -123,24 +123,28 @@ _member_alive() {
 		# restart, so matching a bare pane id finds "%7" alive in some unrelated
 		# session and reports a dead member as healthy — which made `recover`
 		# skip exactly the members it exists to recover (issue #18).
-		tmux list-panes -a -F '#{session_name}:#{pane_id}' 2>/dev/null | grep -qxF "$1" \
-			|| _member_moved "$1"
+		tmux list-panes -a -F '#{session_name}:#{pane_id}' 2>/dev/null | grep -qxF "$1"
 	else
 		_session_alive "$1"
 	fi
 }
 
-# _member_moved <member> — the pane is there under another session name: its
-# session was renamed, or it was moved to another one. A recycled pane id does
-# not pass: the pane still has to name this manager, and no member may be
-# registered on the key it has now (a hook's own write there is not one).
-_member_moved() {
-	local pane="${1#*:}" now
-	[[ -n ${APEX_SESSION:-} ]] || return 1
-	[[ $(tmux show-option -p -t "$pane" -qv @apex_session 2>/dev/null) == "$APEX_SESSION" ]] || return 1
+# _member_alive_elsewhere <manager> <member> — the member's pane is there under
+# another session name: its session was renamed, or it was moved to another one.
+# Only for asking whether its agent is dead (the watcher, _member_facts,
+# recover). Nothing can be delivered to it under its old key, so to a sender and
+# to the pair loop it is not _member_alive.
+#
+# A recycled pane id does not pass: the pane still has to name this manager, and
+# no member may be registered on the key it has now (a hook's own write there is
+# not one).
+_member_alive_elsewhere() {
+	local pane="${2#*:}" now
+	_is_member "$2" || return 1
+	[[ $(tmux show-option -p -t "$pane" -qv @apex_session 2>/dev/null) == "$1" ]] || return 1
 	now=$(tmux display-message -p -t "$pane" '#{session_name}' 2>/dev/null)
-	[[ -n $now && $now != "${1%%:*}" ]] || return 1
-	[[ -z $(apex_member_get "$APEX_SESSION" "$now:$pane" spawned_at 2>/dev/null) ]]
+	[[ -n $now && $now != "${2%%:*}" ]] || return 1
+	[[ -z $(apex_member_get "$1" "$now:$pane" spawned_at 2>/dev/null) ]]
 }
 
 # Does any pane in <session> already have a registered apex member on it?
@@ -188,6 +192,19 @@ _pane_is_agent() {
 
 typeset -ga _APEX_SHELLS=(sh bash zsh fish dash ash ksh mksh tcsh csh nu)
 
+# _agent_own_names <agent> — sets `reply` to the process names that mean <agent>
+# is running: its own, any only the user's agent list has, and `node` for pi,
+# which can show up as that on macOS, and for an agent not in the default list.
+# Not the whole default list: a dead agent's pane may well run `node`.
+_agent_own_names() {
+	local agent=${1:t}
+	local -a listed=(${=$(_agent_cmds)}) defaults=(${=_APEX_AGENT_CMDS})
+	reply=($agent ${listed:|defaults})
+	if [[ $agent == pi ]] || (( ! ${defaults[(Ie)$agent]} )); then
+		reply+=(node node-MainThread)
+	fi
+}
+
 # _pane_agent_exited <pane> <agent> — the pane is there but its agent is not: it
 # is dead (remain-on-exit), or back at a shell. Stricter than "not
 # _pane_is_agent", because `recover` starts another agent on the strength of it,
@@ -206,13 +223,10 @@ _pane_agent_exited() {
 	local -a shells=($_APEX_SHELLS) f
 	cmd=$(tmux display-message -p -t "$pane" '#{pane_current_command}' 2>/dev/null)
 	(( ${shells[(Ie)$cmd]} )) || return 1
-	local -a listed=(${=$(_agent_cmds)}) defaults=(${=_APEX_AGENT_CMDS})
+	local -a listed=(${=$(_agent_cmds)}) reply
 	(( ${listed[(Ie)$cmd]} )) && return 1
-	agent=${agent:t}
-	local -a names=($agent ${listed:|defaults})
-	if [[ $agent == pi ]] || (( ! ${defaults[(Ie)$agent]} )); then
-		names+=(node node-MainThread)
-	fi
+	_agent_own_names "$agent"
+	local -a names=($reply)
 	tty=$(tmux display-message -p -t "$pane" '#{pane_tty}' 2>/dev/null)
 	[[ $tty == /dev/* ]] || return 1
 	local -a procs=(${(f)"$(ps -o pgid=,tpgid=,stat=,comm= -t "${tty#/dev/}" 2>/dev/null)"})
@@ -1260,7 +1274,7 @@ _member_facts() {
 		[[ $a == --with-remote ]] && want_remote=true
 	done
 	alive=false
-	_member_alive "$session" && alive=true
+	{ _member_alive "$session" || _member_alive_elsewhere "${APEX_SESSION:-}" "$session" } && alive=true
 
 	wt=$(apex_member_get "$APEX_SESSION" "$session" worktree 2>/dev/null)
 	[[ -z $wt || ! -d $wt ]] && wt=""
@@ -2385,7 +2399,7 @@ _cmd_register_member() {
 	# record above. Writing empty is also how `recover` clears an id it could
 	# not resume; _record_agent_session then re-resolves it on the next turn.
 	# `claude` likewise: a prompt on record was another agent's.
-	apex_member_merge "$manager" "$member" "$(jq -nc \
+	apex_member_create "$manager" "$member" "$(jq -nc \
 		--arg role "${role:-worker}" --arg wt "$worktree" --arg model "$model" \
 		--arg perm "$perm" --arg mode "$mode" --arg agent "$agent" \
 		--arg profile "$profile" --arg issue "$issue" --arg pr "$pr" \
@@ -4562,6 +4576,13 @@ _cmd_event() {
 		return 0
 	fi
 
+	# A member whose session was renamed reports under its new key, which has no
+	# record yet. Any other member without one was removed, and stays so.
+	if [[ ! -f $(apex_member_file "$manager" "$session") ]]; then
+		local -a others=("$(apex_members_dir "$manager")"/*:"${session##*:}".json(N))
+		(( ! ${#others} )) || apex_member_create "$manager" "$session" '{}'
+	fi
+
 	# First chance to learn this member's agent conversation id — see
 	# _record_agent_session. Cheap after the first success, and it has to happen
 	# here rather than at registration because the id does not exist yet then.
@@ -4950,7 +4971,7 @@ def stalled_start:
 # already delivered, outside a running pair and not merely relinked or
 # restarted. The watcher, stalled_attention and `pending` all go by this.
 def finished:
-	(.pair_state == "complete" and (.pair_done_seq // .seq // 0) == (.seq // 0))
+	(.pair_state == "complete" and (.pair_done_seq // .pinged_seq // -1) == (.seq // 0))
 	or ((.seq // 0) == (.pinged_seq // -1) and .status == "idle"
 	    and .pair_state != "active" and .relinked.seq != (.seq // 0));
 def attn_stale_after:
@@ -4963,13 +4984,15 @@ def stalled_attention:
 	and (now - .updated_at) >= attn_stale_after
 	and (.attention_escalated_seq // -1) != (.seq // 0)
 	and .gone == null
-	and (finished | not);
+	# A pair completed before pair_done_seq may still get one reminder: rest and
+	# a prompt look the same in its record.
+	and ((finished and .pair_done_seq != null) | not);
 # Being reaped. Bounded, so that a reap that was killed does not hide a member
 # for good.
 def reaping: (now - (.reaping // 0)) < 600;
 # The watcher found its agent gone and the manager has not been told. No seq
 # bump for this: that would cancel a pending settle.
-def unreported_gone: .gone != null and .gone != .gone_pinged;
+def unreported_gone: .gone != null and .gone != .gone_pinged and (finished | not);
 def reportable:
 	(reaping | not)
 	and ((((.seq // 0) != (.pinged_seq // -1))
@@ -5114,8 +5137,9 @@ _cmd_pending() {
 		# Marked as gone, but an agent is running: drop the mark, and the member
 		# with it unless something else is to report. Left on, it would be
 		# reported on every pull.
-		if [[ -n $(apex_member_get "$manager" "$s" gone) \
-			&& $(printf '%s' "$facts" | jq -r .agent) != exited ]]; then
+		if [[ $(printf '%s' "$facts" | jq -r .agent) != exited ]] \
+			&& jq -e "$_APEX_REPORTABLE_JQ"'unreported_gone' \
+				"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1; then
 			$mark && { apex_member_merge_existing "$manager" "$s" '{}' 'del(.gone, .gone_pinged)' || true }
 			jq -e "$_APEX_REPORTABLE_JQ"'del(.gone, .gone_pinged) | reportable' \
 				"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 || continue
@@ -5805,7 +5829,7 @@ _cmd_recover() {
 		[[ -z $s ]] && continue
 		(( ${#want} )) && [[ ${want[(Ie)$s]} == 0 ]] && continue
 		exited=""
-		if _member_alive "$s"; then
+		if _member_alive "$s" || _member_alive_elsewhere "$manager" "$s"; then
 			_member_agent_exited "$manager" "$s" || continue
 			exited=$(_member_pane "$s")
 		fi
@@ -5906,7 +5930,8 @@ _cmd_recover() {
 			print "Skipped $old_key: its record has moved since the plan was made"
 			continue
 		fi
-		if [[ -n $exited ]] && _member_alive "$old_key" \
+		if { { [[ -n $exited ]] && _member_alive "$old_key" } \
+				|| _member_alive_elsewhere "$manager" "$old_key" } \
 			&& ! _member_agent_exited "$manager" "$old_key"; then
 			print "Skipped $old_key: its pane has an agent again"
 			continue
@@ -6258,21 +6283,24 @@ _apex_watch_gone() {
 	# No panes at all is tmux not answering, not everybody dying.
 	(( ${#panes} )) || return 0
 
-	local -a agents=()
+	local -a reply
+	local agent
 	for line in ${(f)rows}; do
 		key=${${line:t}%.json}
 		cmd=""
 		(( ! ${+panes[$key]} )) || cmd=$panes[$key]
 		if [[ $line == m\ * ]]; then
-			# An agent there again: the next death is news again.
-			(( ${#agents} )) || agents=(${=$(_agent_cmds)})
-			[[ -z $cmd ]] || (( ! ${agents[(Ie)$cmd]} )) \
-				|| apex_member_merge_existing "$manager" "$key" '{}' 'del(.gone, .gone_pinged)' || true
+			# Its agent there again: the next death is news again.
+			[[ -n $cmd ]] && (( ! ${_APEX_SHELLS[(Ie)$cmd]} )) || continue
+			agent=$(apex_member_get "$manager" "$key" agent)
+			_agent_own_names "${agent:-claude}"
+			(( ! ${reply[(Ie)$cmd]} )) \
+				|| apex_member_merge "$manager" "$key" '{}' 'del(.gone, .gone_pinged)'
 			continue
 		fi
 		[[ -z $cmd ]] || (( ${_APEX_SHELLS[(Ie)$cmd]} )) || continue
 		# A key missing from the list may still be a renamed session.
-		if _member_alive "$key"; then
+		if _member_alive "$key" || _member_alive_elsewhere "$manager" "$key"; then
 			_member_agent_exited "$manager" "$key" || continue
 		fi
 		apex_member_merge_existing "$manager" "$key" "{\"_now\":$(date +%s)}" \
