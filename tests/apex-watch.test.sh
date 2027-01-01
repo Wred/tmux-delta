@@ -720,6 +720,16 @@ source "$SCRIPTS/lib/apex-state.sh"
 tick >/dev/null
 eq "…and is, once it can be" 1 "$(nudges)"
 
+# The records can be written and the watcher's own state cannot.
+reset
+member 'w:%7' idle 3 -1
+chmod 500 "$(apex_dir "$MGR")"
+for i in 1 2 3 4 5; do tick >/dev/null || true; done
+eq "nor is one typed when only the watcher's state cannot be saved" 0 "$(nudges)"
+chmod 700 "$(apex_dir "$MGR")"
+tick >/dev/null
+eq "…and it is, once it can be" 1 "$(nudges)"
+
 reset
 member 'w:%7' idle 3 -1
 chmod 500 "$(apex_members_dir "$MGR")"
@@ -729,6 +739,8 @@ for i in 1 2 3; do
 done
 eq "events that cannot be marked delivered are not announced" 0 "$(nudges)"
 contains "…and the log says why" "cannot be marked delivered" "$(<"$(apex_events_file "$MGR")")"
+contains "…as does doctor, for a manager that is not codex" "Wakes: NOT WORKING, they cannot be marked delivered" \
+	"$(setopt no_err_return; _resolve_manager() { print -r -- "$MGR" }; _cmd_doctor 2>&1)"
 chmod 700 "$(apex_members_dir "$MGR")"
 tick >/dev/null
 eq "…and are once they can be" 1 "$(nudges)"

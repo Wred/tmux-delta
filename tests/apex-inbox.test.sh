@@ -301,6 +301,33 @@ apex_member_merge "$MGR" "$M" '{"spawned_at":1}'
 contains "…and later that it never took a turn" "never taken a turn" "$(pending --mark-delivered)"
 eq "…once" "" "$(pending --mark-delivered)"
 
+# `check` can clear inbox_stuck between pending reading it and marking it, which
+# leaves the mark alone on the record.
+reset claude
+apex_member_merge "$MGR" "$M" '{"seq":0,"status":"starting","spawned_at":1,"inbox_stuck_pinged":77}' 'del(.pinged_seq)'
+contains "a leftover mark does not hide that it never took a turn" "never taken a turn" "$(pending --mark-delivered)"
+for i in 1 2 3; do
+	eq "…which is said once (pull $i after)" "" "$(pending --mark-delivered)"
+done
+reset claude
+apex_member_merge "$MGR" "$M" '{"seq":2,"status":"attention","inbox_stuck_pinged":77}'
+export WORKING=1
+eq "nor does it bring back an approved prompt" "" "$(pending --mark-delivered)"
+unset WORKING
+
+# The mark is not written back for an episode that ended while pending was at it.
+# The queue call comes between reading the records and marking them.
+reset claude
+apex_member_merge "$MGR" "$M" '{"seq":2,"inbox_stuck":77}'
+(
+	setopt no_err_return
+	_require_manager() { print -r -- "$MGR" }
+	_codex_queue() { apex_member_merge "$MGR" "$M" '{}' 'del(.inbox_stuck, .inbox_stuck_pinged)' }
+	_cmd_pending --mark-delivered --codex-thread=t
+) >/dev/null 2>&1
+eq "no mark is left for an episode that is over" '[null,2]' \
+	"$(jq -c '[.inbox_stuck_pinged, .pinged_seq]' "$(apex_member_file "$MGR" "$M")")"
+
 print "\npending, when a delivery cannot be marked"
 
 reset claude

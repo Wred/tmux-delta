@@ -5899,7 +5899,8 @@ _cmd_pending() {
 		facts=$(_member_facts "$s")
 		summary=$(_facts_line "$facts")
 		stuck=$(apex_member_get "$manager" "$s" inbox_stuck) stuck_note="" stuck_new=""
-		[[ $stuck == "$(apex_member_get "$manager" "$s" inbox_stuck_pinged)" ]] || stuck_new=1
+		! jq -e "$_APEX_REPORTABLE_JQ"'unreported_stuck' \
+			"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 || stuck_new=1
 		[[ -z $stuck ]] || stuck_note=" Messages to it are held back: it cannot save how far it has read (disk full, or $(apex_dir "$manager")/inbox not writable). They arrive once it can."
 
 		# Marked as gone, but an agent is running: drop the mark, and the member
@@ -6057,6 +6058,9 @@ ${(F)events}" || rc=$?
 	if (( rc == 0 )); then
 		for s a rawseq in "${(@)marks}"; do
 			apex_member_merge_cas "$manager" "$s" "$a" seq "$rawseq" || true
+			# `check` may have cleared the episode since it was read.
+			[[ $a != *inbox_stuck_pinged* ]] || apex_member_merge "$manager" "$s" '{}' \
+				'if .inbox_stuck == null then del(.inbox_stuck_pinged) else . end' || true
 		done
 	fi
 	if $mark; then apex_lock_release "$lock"; fi
@@ -8005,6 +8009,11 @@ _cmd_doctor() {
   The background hook that replaces this is not running in that session. It is
   picked up when Claude Code restarts (needs 2.1.287 or later)."
 		fi
+	fi
+	# codex's branch above says this itself. The poller's message sends every
+	# manager here.
+	if [[ -n $mgr && $wagent != codex && $(_apex_watch_state "$mgr" blocked_since) == <1-> && -n $(_apex_pending_sig "$mgr") ]]; then
+		watch_line+=$'\n'"Wakes: NOT WORKING, $(_apex_watch_state "$mgr" blocked_why). '${SELF} pending' shows the events."
 	fi
 
 	# Authority is advisory here too, and for the same reason as the poller: not
