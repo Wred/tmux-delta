@@ -12,13 +12,19 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   (`quiet`, `polite`, `eager`) applies to Claude managers too. Restart running
   Claude sessions to pick it up; needs Claude Code 2.1.287 or later, and older
   versions are typed into as before.
+- **Apex no longer types into a codex manager.** Pings are handed over with `codex
+  queue`, which starts a turn and leaves a draft in the input box alone.
+  `@apex_wake_mode` applies; `polite` also waits for a running turn to end. It is
+  typed into only when no conversation is known or codex refuses the message, and
+  then a draft is now noticed: codex's input box used to read as empty.
 - **A blocked Claude Code worker is recognised by its hooks, not its screen**, so
   a release that draws dialogs differently no longer hides one. The ping quotes
   the command or question, and says which subagent asks. The report clears when
   the prompt is approved, declined, dismissed or blocked by its countdown, and
   nothing is typed into a worker with a prompt open. Restart running Claude
   sessions to pick it up; older versions fall back to reading the pane.
-- `tmux-apex.sh doctor` says whether the manager is woken in-process or by typing.
+- `tmux-apex.sh doctor` says whether the manager is woken in-process, through `codex
+  queue`, or by typing.
 - An event can no longer reach a manager twice when two of its hooks ask at once.
 - A session pill's agent icons are redrawn when apex registers or relinks a
   member. Before, that only happened when `tmux-apex.sh` was run from `scripts/`.

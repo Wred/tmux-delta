@@ -29,6 +29,9 @@
 #   - `send`, pair relays and `recover` nudges to an advertising claude, pi or
 #     opencode member (opencode advertises only while its pane is a member) are
 #     stored in that member's inbox, which the integration drains with `check`.
+# codex has no such integration, but takes messages from outside: `watch` hands a
+# codex manager its events with `codex queue` (see _apex_watch_codex), as `send`
+# does for a codex member (_send_native).
 #
 # Inbox format, shared by any adapter that consumes it:
 #   path     $APEX_ROOT/<manager>/inbox/<member>.jsonl  (<member> = session:%pane)
@@ -482,7 +485,8 @@ _apex_utf8_locale() {
 #
 # Claude Code's box is found by its two rules (lib/claude-box.sh), and its first
 # line with anything on it is the answer, "" for an empty box. Everything below
-# is for panes without that box. There, two things keep the heuristic from
+# is for panes without that box. codex (0.180.0) draws the same box with another
+# caret, see _codex_input. There, two things keep the heuristic from
 # firing on ordinary agent output, which is full of lines that begin with a
 # caret (shell transcripts, markdown blockquotes, diffs):
 #
@@ -514,7 +518,7 @@ _box_text_of() {
 	local -x LC_ALL
 	LC_ALL=$(_apex_utf8_locale)
 	[[ -z $LC_ALL ]] && unset LC_ALL
-	if ! _claude_input "$1"; then
+	if ! _claude_input "$1" && ! _codex_input "$1"; then
 		_box_line_of "$1"
 		return
 	fi
@@ -545,6 +549,31 @@ _claude_input() {
 	[[ $REPLY == *↑*more* ]]
 }
 
+# _codex_input <capture> — _claude_input for codex, whose box has the same two
+# rules and dim placeholder but a `›` caret, on the first visible line however
+# long the draft. Kept apart from it because the dialog checks take Claude Code's
+# box on screen to mean that no dialog is open, which is not known of codex.
+_codex_input() {
+	setopt localoptions extendedglob
+	_claude_box "$1" || return 1
+	[[ ${reply[1]:-} == ›([[:space:]]*|) ]] || return 1
+	reply[1]=${reply[1]#›}
+}
+
+# _codex_working <capture> — does codex say, just above its input box, that a turn
+# is running ("• Working (9s • esc to interrupt)")?
+_codex_working() {
+	local line REPLY
+	local -a lines=("${(@f)1}")
+	_codex_input "$1" || return 1
+	integer from=$(( claude_box_first > 6 ? claude_box_first - 6 : 1 ))
+	for line in "${(@)lines[from,claude_box_first-1]}"; do
+		_strip_escapes "$line"
+		[[ $REPLY == *\(*"esc to interrupt)"* ]] && return 0
+	done
+	return 1
+}
+
 # _box_line_of <capture> — _pane_input_line's parsing half, against a capture
 # the caller already has. Split out so the send verify loop can answer both of
 # its questions ("is our text still in the box", "has the pane changed at
@@ -560,7 +589,7 @@ _box_line_of() {
 	LC_ALL=$(_apex_utf8_locale)
 	[[ -z $LC_ALL ]] && unset LC_ALL
 	local cap="$1" line text REPLY
-	if _claude_input "$cap"; then
+	if _claude_input "$cap" || _codex_input "$cap"; then
 		for line in "${reply[@]}"; do
 			line=${${line##[[:space:]]##}%%[[:space:]]##}
 			[[ -n $line ]] && break
@@ -2689,6 +2718,26 @@ _codex_thread_for() {
 	return 1
 }
 
+# _codex_manager_thread <manager> <pane> — the codex conversation that is managing.
+# `init` and relink record it. The newest one in the pane's directory is a guess
+# that another codex there can spoil, so it is only for a record without one.
+_codex_manager_thread() {
+	local id
+	id=$(jq -r '.agent_session // empty' "$(apex_file "$1")" 2>/dev/null)
+	if [[ -n $id ]]; then print -r -- "$id"; return 0; fi
+	_codex_thread_for "$(tmux display-message -p -t "$2" '#{pane_current_path}' 2>/dev/null)"
+}
+
+# _codex_queue <thread> <text> — add a message to a codex conversation from
+# outside. An idle codex starts a turn for it, a busy one when its turn ends, and
+# the input box is left alone. Returns once it is queued; non-zero when it was not.
+_codex_queue() {
+	local -a bound=()
+	# GNU coreutils: a stock macOS has no timeout(1).
+	command -v timeout >/dev/null 2>&1 && bound=(timeout 8)
+	$bound codex queue --thread "$1" --message "$2" >/dev/null 2>&1
+}
+
 # _claude_project_dirs <worktree> — candidate Claude Code transcript directories
 # for <worktree>, most likely first.
 #
@@ -3010,7 +3059,7 @@ _send_native() {
 			;;
 		codex)
 			id=$(_codex_thread_for "$wt") || return 1
-			timeout 8 codex queue --thread "$id" --message "$text" >/dev/null 2>&1
+			_codex_queue "$id" "$text"
 			;;
 		opencode)
 			rc=0
@@ -5411,9 +5460,17 @@ APEX_ATTENTION_STALE=${APEX_ATTENTION_STALE:-$_APEX_ATTENTION_STALE_DEFAULT}
 export APEX_STARTING_STALE _APEX_STARTING_STALE_DEFAULT
 export APEX_ATTENTION_STALE _APEX_ATTENTION_STALE_DEFAULT
 
+# pending [--mark-delivered] [--codex-thread=<id>] — the second sends the events to
+# that codex conversation instead of printing them, for _apex_watch_codex. 1 when
+# codex did not take them; they are then still pending.
 _cmd_pending() {
-	local mark=false a
-	for a in "$@"; do [[ $a == --mark-delivered ]] && mark=true; done
+	local mark=false thread="" a
+	for a in "$@"; do
+		case $a in
+			--mark-delivered) mark=true ;;
+			--codex-thread=*) thread=${a#*=} ;;
+		esac
+	done
 
 	local manager
 	manager=$(_require_manager) || exit 1
@@ -5429,6 +5486,8 @@ _cmd_pending() {
 
 	local s st seq rawseq role task facts summary pair_msg spawned age
 	local attn_reason attn_detail attn_note esc since
+	# What to say, and what to merge into each member (key, patch, seq) once said.
+	local -a events=() marks=()
 	for s in ${(f)"$(apex_members "$manager")"}; do
 		[[ -z $s ]] && continue
 
@@ -5551,9 +5610,9 @@ _cmd_pending() {
 			"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 || continue
 
 		if [[ -n $pair_msg ]]; then
-			print "[apex] session=${s} role=${role} ${task:+task=${task} }— ${pair_msg} (${summary})${gone:+.${gone}}"
+			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }— ${pair_msg} (${summary})${gone:+.${gone}}")
 		elif [[ -n $gone ]]; then
-			print "[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}(agent-exited) — ${summary}.${gone}"
+			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}(agent-exited) — ${summary}.${gone}")
 		elif [[ $st == starting ]]; then
 			# A stalled start needs a different line from every other report,
 			# because the manager's usual reflex — read the member's facts, decide
@@ -5565,12 +5624,12 @@ _cmd_pending() {
 			[[ -n $spawned ]] || spawned=$(apex_member_get "$manager" "$s" spawned_at)
 			age=""
 			[[ $spawned == <-> ]] && age=" for $(( $(date +%s) - spawned ))s"
-			print "[apex] session=${s} role=${role} ${task:+task=${task} }status=starting${age} — it has never taken a turn. Its agent may have failed to launch, its hooks may not be wired (${SELF} doctor), or it was recovered and is waiting at an empty prompt. Look at the pane, then either '${SELF} send ${s} <continue where you left off>' or recover/respawn it. Not reported again unless it changes."
+			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }status=starting${age} — it has never taken a turn. Its agent may have failed to launch, its hooks may not be wired (${SELF} doctor), or it was recovered and is waiting at an empty prompt. Look at the pane, then either '${SELF} send ${s} <continue where you left off>' or recover/respawn it. Not reported again unless it changes.")
 		else
 			# attention carries its reason inline: from the ping line alone,
 			# "blocked at a dialog nobody can answer" and "ended its turn at
 			# an empty prompt" used to read identically (issue #63).
-			print "[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}${attn_reason:+(${attn_reason})} — ${summary}.${attn_note}${relinked} Full state: ${SELF} status --json"
+			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}${attn_reason:+(${attn_reason})} — ${summary}.${attn_note}${relinked} Full state: ${SELF} status --json")
 		fi
 
 		# pair_message is a one-shot escalation, not a status field: clearing
@@ -5591,16 +5650,34 @@ _cmd_pending() {
 		# the seq it escalated instead: one line per attention episode, and a
 		# later transition (new seq) earns a fresh one.
 		if $mark; then
-			apex_member_merge_cas "$manager" "$s" "$(jq -nc \
+			marks+=("$s" "$(jq -nc \
 				--argjson seq "$seq" --arg msg "$pair_msg" --argjson esc "$esc" --arg gone "$gone_at" \
 				'{pinged_seq:$seq}
 				 + (if $gone == "" then {} else {gone:($gone|tonumber), gone_pinged:($gone|tonumber)} end)
 				 + (if $msg == "" then {} else {pair_message:""} end)
-				 + (if $esc then {attention_escalated_seq:$seq} else {} end)')" \
-				seq "$rawseq" || true
+				 + (if $esc then {attention_escalated_seq:$seq} else {} end)')" "$rawseq")
 		fi
 	done
+
+	# Handed over first, marked after, so that what did not arrive stays pending.
+	# The lock covers both: codex's own prompt hook asks for the same events as
+	# soon as the queued message starts a turn.
+	local rc=0
+	if (( ${#events} == 0 )); then
+		:
+	elif [[ -n $thread ]]; then
+		_codex_queue "$thread" "[apex] A member changed state. Pending events since you last checked; review them and act:
+${(F)events}" || rc=1
+	else
+		print -rl -- "${events[@]}"
+	fi
+	if (( rc == 0 )); then
+		for s a rawseq in "${(@)marks}"; do
+			apex_member_merge_cas "$manager" "$s" "$a" seq "$rawseq" || true
+		done
+	fi
 	if $mark; then apex_lock_release "$lock"; fi
+	return $rc
 }
 
 # ─── reap ────────────────────────────────────────────────────────────
@@ -6443,12 +6520,17 @@ _cmd_profiles() {
 #     every APEX_WATCH_RENUDGE seconds if the manager still hasn't consumed
 #     them (a queued message behind a long turn, a swallowed Enter).
 #
-# Knobs: APEX_WATCH_INTERVAL (1s), APEX_WATCH_BOX_GRACE (15s),
-# APEX_WATCH_RENUDGE (60s).
+# A codex manager is not typed into either way: see _apex_watch_codex.
+#
+# Knobs: APEX_WATCH_INTERVAL (1s), APEX_WATCH_BOX_GRACE (60s),
+# APEX_WATCH_RENUDGE (60s), APEX_POLITE_STALE (600s, codex managers).
 
 APEX_WATCH_INTERVAL=${APEX_WATCH_INTERVAL:-1}
 APEX_WATCH_BOX_GRACE=${APEX_WATCH_BOX_GRACE:-60}
 APEX_WATCH_RENUDGE=${APEX_WATCH_RENUDGE:-60}
+# The same knob, for the same thing, as in apex-claude-wait.sh, and as forgiving.
+APEX_POLITE_STALE=${APEX_POLITE_STALE:-600}
+[[ $APEX_POLITE_STALE == <-> ]] || APEX_POLITE_STALE=600
 
 # _apex_watch_check_knobs — refuse to start on a knob that isn't a number.
 #
@@ -6699,6 +6781,83 @@ _apex_watch_gone() {
 	done
 }
 
+# _apex_watch_codex <manager> <pane> <sig> <now> — the tick for a codex manager:
+# hand it the pending events with `codex queue`, which starts a turn and leaves
+# the input box alone. 1 when it has to be typed into after all: it is not codex,
+# no conversation is known, or codex would not take the message.
+#
+# The message carries the events instead of leaving them to codex's prompt hook.
+# That hook does fire for a queued message, but it cannot be relied on: codex
+# skips hooks the human has not trusted, and 0.180 runs them in one daemon shared
+# by every codex, with the TMUX_PANE of whichever started it.
+#
+# When, by the tmux option @apex_wake_mode:
+#   quiet   never; the events wait for a turn that happens anyway
+#   polite  (default) not while there is a draft in the input box, and not while a
+#           turn is running. codex would only hold the message until that ends, and
+#           then take one turn for each.
+#   eager   at once
+#
+# What holds a wake back is read off the pane, so it can be wrong. It decides only
+# *when*: nothing here can touch the draft. For the same reason it stops counting
+# once it has not changed for APEX_POLITE_STALE seconds.
+_apex_watch_codex() {
+	local manager="$1" pane="$2" sig="$3" now="$4"
+	[[ $(jq -r '.agent // empty' "$(apex_file "$manager")" 2>/dev/null) == codex ]] || return 1
+
+	local wake
+	wake=$(tmux display-message -p -t "$pane" '#{@apex_wake_mode}' 2>/dev/null)
+	if [[ $wake == quiet ]]; then
+		print -r -- "wake mode is quiet; the events wait for $manager's next turn"
+		return 0
+	fi
+
+	local thread failed
+	failed=$(_apex_watch_state "$manager" queue_failed_at)
+	[[ $failed == <-> ]] && (( now - failed < APEX_WATCH_RENUDGE )) && return 1
+	thread=$(_codex_manager_thread "$manager" "$pane") || return 1
+
+	# Delivered events are no longer pending, so the same ones again means that
+	# marking them failed.
+	local last
+	last=$(_apex_watch_state "$manager" nudged_at)
+	[[ $sig == "$(_apex_watch_state "$manager" sig)" && $last == <-> ]] \
+		&& (( now - last < APEX_WATCH_RENUDGE )) && return 0
+
+	if [[ $wake != eager ]]; then
+		local cap held since
+		cap=$(tmux capture-pane -e -p -t "$pane" 2>/dev/null)
+		if _codex_working "$cap"; then held="(a turn is running)"; else held=$(_box_text_of "$cap"); fi
+		if [[ -n $held ]]; then
+			since=$(_apex_watch_state "$manager" box_since)
+			if [[ $held != "$(_apex_watch_state "$manager" box)" || $since != <1-> ]]; then
+				since=$now
+				_apex_watch_save "$manager" \
+					"$(jq -nc --arg b "$held" --argjson t "$now" '{box:$b, box_since:$t}')" || true
+			fi
+			if (( now - since < APEX_POLITE_STALE )); then
+				print -r -- "$manager has a draft or a running turn; deferring"
+				return 0
+			fi
+		fi
+	fi
+
+	local rc=0
+	# A subshell, because `pending` finds its manager through the pane it runs in,
+	# and exits when there is none.
+	( export TMUX_PANE="$pane"; _cmd_pending --mark-delivered --codex-thread="$thread" ) >/dev/null || rc=$?
+	apex_event "$manager" "$(jq -nc --arg s "$sig" --arg t "$thread" --argjson rc "$rc" \
+		'{event:"watch-nudge", via:"codex queue", thread:$t, pending:$s, rc:$rc}')"
+	if (( rc )); then
+		_apex_watch_save "$manager" "{\"queue_failed_at\":$now}"
+		print -r -- "codex queue did not take the events for $manager; typing instead"
+		return 1
+	fi
+	_apex_watch_save "$manager" "$(jq -nc --arg s "$sig" --argjson t "$now" \
+		'{sig:$s, nudged_at:$t, box:"", box_since:0, queue_failed_at:0}')"
+	print -r -- "queued for $manager: $sig"
+}
+
 # _apex_watch_tick <manager> — one poll. Prints a line per action taken so
 # `watch --once` is inspectable by hand; silent when there is nothing to do.
 _apex_watch_tick() {
@@ -6731,6 +6890,7 @@ _apex_watch_tick() {
 		print -r -- "no agent pane for $manager; not delivering"
 		return 0
 	fi
+	_apex_watch_codex "$manager" "$pane" "$sig" "$now" && return 0
 	if _pane_dialog_open "$pane"; then
 		# A draft that sat under the dialog was not abandoned: time it afresh.
 		_apex_watch_save "$manager" '{"box":"","box_since":0}' || true
@@ -6886,6 +7046,7 @@ _apex_watch_reload() {
 		APEX_WATCH_INTERVAL="$APEX_WATCH_INTERVAL" \
 		APEX_WATCH_BOX_GRACE="$APEX_WATCH_BOX_GRACE" \
 		APEX_WATCH_RENUDGE="$APEX_WATCH_RENUDGE" \
+		APEX_POLITE_STALE="$APEX_POLITE_STALE" \
 		zsh "$SELF" watch --daemon "$manager"   # via zsh: needs no exec bit, which an editor's rename can drop
 }
 
@@ -6927,6 +7088,7 @@ _apex_watch_start() {
 	tmux run-shell -b "APEX_WATCH_INTERVAL=${(q)APEX_WATCH_INTERVAL} \
 APEX_WATCH_BOX_GRACE=${(q)APEX_WATCH_BOX_GRACE} \
 APEX_WATCH_RENUDGE=${(q)APEX_WATCH_RENUDGE} \
+APEX_POLITE_STALE=${(q)APEX_POLITE_STALE} \
 ${(q)SELF} watch --daemon ${(q)manager}" 2>/dev/null
 }
 
@@ -7296,12 +7458,26 @@ _cmd_doctor() {
   (init does this automatically, and relink restarts it on every manager hook)."
 	fi
 
-	# How pings reach a Claude manager's pane between its turns. Only said for a
-	# known pane, and advisory like the poller: typing still delivers.
-	local mpane mwake wpid
-	if [[ -n $mgr && ( -z $mgr_agent || $mgr_agent == claude ) ]] && mpane=$(_agent_pane "$mgr") && [[ -n $mpane ]]; then
-		if _pane_native_delivery "$mpane"; then
-			mwake=$(tmux display-message -p -t "$mpane" '#{@apex_wake_mode}' 2>/dev/null)
+	# How pings reach a Claude or codex manager's pane between its turns. Only said
+	# for a known pane, and advisory like the poller: typing still delivers. Asked
+	# of the manager on record, as this may be running in a member of another kind.
+	local mpane mwake wpid wagent=""
+	if [[ -n $mgr ]]; then wagent=$(jq -r '.agent // empty' "$(apex_file "$mgr")" 2>/dev/null) || wagent=""; fi
+	[[ -n $wagent ]] || wagent=$mgr_agent
+	if [[ -n $mgr && ( -z $wagent || $wagent == (claude|codex) ) ]] && mpane=$(_agent_pane "$mgr") && [[ -n $mpane ]]; then
+		mwake=$(tmux display-message -p -t "$mpane" '#{@apex_wake_mode}' 2>/dev/null) || mwake=""
+		if [[ $wagent == codex ]]; then
+			if ! wpid=$(_codex_manager_thread "$mgr" "$mpane"); then
+				watch_line+=$'\n'"Wakes: TYPED into $mpane by the poller, which can collide with a draft there.
+  No codex conversation is on record for this manager. Run '${SELF} init' in it."
+			elif [[ $(_apex_watch_state "$mgr" queue_failed_at) == <1-> ]]; then
+				watch_line+=$'\n'"Wakes: TYPED into $mpane by the poller, which can collide with a draft there.
+  'codex queue' refused the last message for conversation $wpid. It is tried
+  again every ${APEX_WATCH_RENUDGE}s while there is something to deliver."
+			else
+				watch_line+=$'\n'"Wakes: through 'codex queue', nothing is typed into $mpane (mode ${mwake:-polite}, conversation $wpid)."
+			fi
+		elif _pane_native_delivery "$mpane"; then
 			wpid=$(_claude_waiter "$mpane") && wpid="waiter pid $wpid" \
 				|| wpid="no waiter right now; the next turn starts one"
 			watch_line+=$'\n'"Wakes: in-process, nothing is typed into $mpane (mode ${mwake:-polite}, $wpid)."
