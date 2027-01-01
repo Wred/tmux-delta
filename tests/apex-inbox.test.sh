@@ -410,6 +410,28 @@ unfunction jq
 eq "a failing jq with nothing unread exits 1" 1 "$rc"
 eq "…and records nothing" false "$(stuck)"
 
+# Large backlogs: memory must grow with their size, not with size times lines.
+# Only ever run under a limit. Where memory cannot be limited, as on macOS,
+# they are skipped.
+limited() {
+	rc=0
+	( ulimit -v 600000; "$SCRIPTS/tmux-apex.sh" check "$@" "$M" >/dev/null 2>&1 ) || rc=$?
+}
+if (ulimit -v 600000) 2>/dev/null; then
+	reset claude
+	mkdir -p "${INBOX:h}"
+	jq -nc 'range(2000) | {at:1, from:"mgr", text:("x" * 1000)}' > "$INBOX"
+	limited --json
+	eq "a backlog of many messages is handed over within a memory limit" 0 "$rc"
+	eq "…and marked" 2000 "$(cat "$INBOX.handled" 2>/dev/null)"
+
+	reset claude
+	mkdir -p "${INBOX:h}"
+	jq -nc 'range(5) | {at:1, from:"mgr", text:(("x" * 79 + "\n") * 1250)}' > "$INBOX"
+	limited --peek
+	eq "so are a few long texts with many line breaks" 0 "$rc"
+fi
+
 # A hangup after the position is saved: not 1, which would say unread.
 reset claude
 _deliver "$M" mgr "first"

@@ -3567,10 +3567,11 @@ _cmd_check() {
 		if ! total=$(wc -l 2>/dev/null < "$file") || (( total > seen )); then
 			$peek || _inbox_stuck "$manager" "$member"
 		fi
-		_die "check: could not read the messages of $file; they stay unread"
+		_die "check: could not read the messages of $file; nothing was marked"
 	fi
 	if (( read > seen )); then
-		out=${out%$'\n'*}
+		# By length: to take off `%$'\n'*`, zsh copies the rest at every newline.
+		out=${out[1,-$(( ${#read} + 2 ))]}
 		# Before anything is handed over: messages that cannot be marked handled
 		# would be handed over again by every call (issue #121), so the old
 		# position is saved again first. The new one is saved after, so that dying
