@@ -89,7 +89,7 @@ eq "release hands it to the next waiter" held "$r"
 # killed mid-critical-section releases it, so there is no staleness rule to get
 # wrong and nothing for a second writer to steal.
 rm -f "$TMPROOT/holding"
-( apex_lock_acquire "$LOCK"; touch "$TMPROOT/holding"; sleep 30 ) &
+( cd "$TMPROOT"; apex_lock_acquire "$LOCK"; touch "$TMPROOT/holding"; sleep 30 ) &
 holder=$!
 while [[ ! -e $TMPROOT/holding ]]; do sleep 0.05; done
 kill -9 $holder 2>/dev/null

@@ -252,6 +252,8 @@ for a in "$@"; do
 	[ -n "${STUB_GIT_LSREMOTE_FAIL:-}" ] && exit 128
 	if [ -n "${STUB_GIT_HANG:-}" ]; then
 		: > "$STUB_GIT.hang"
+		# From the suite's folder, so hermetic.zsh finds these once orphaned.
+		cd "${0%/*}" || exit 1
 		sleep 60 &
 		sleep 60
 		exit 0

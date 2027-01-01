@@ -19,9 +19,75 @@ export TMPDIR="$_hermetic/t"
 # runs when a subshell calls `exit`, deleting the directory mid-suite.
 # Disowned, so a suite's bare `wait` does not wait for it, and with no stdout,
 # so nothing reading the suite's output does either.
+#
+# It first stops what the suite left running. A killed run skips the suite's own
+# trap, and a tmux server whose socket goes with the folder can then only be
+# reached by its pid.
 {
 	trap '' HUP INT TERM
+
+	# Sets `reply` to the suite's processes: those whose command line names a
+	# path in its folder, that run from there (working directory or program) or
+	# hold a socket there, and everything below those. Never chosen by name.
+	# The folder is given as arguments, once for each way its path is spelled.
+	_hermetic_procs() {
+		local -A up sockets found
+		local -a f link
+		local pid ppid args dir entry grew=1
+		# Only Linux has /proc. Elsewhere the command line is all there is.
+		if [[ -r /proc/net/unix ]]; then
+			while read -rA f; do
+				for dir; do [[ ${f[8]-} == $dir/* ]] && sockets[socket:\[$f[7]\]]=1; done
+			done < /proc/net/unix
+		fi
+		while read -r pid ppid args; do
+			up[$pid]=$ppid
+			for dir; do [[ $args == *$dir/* ]] && found[$pid]=1; done
+		done < <(command ps -A -ww -o pid= -o ppid= -o args=)
+		for pid in ${(k)up}; do
+			[[ -O /proc/$pid ]] || continue
+			f=(/proc/$pid/{cwd,exe})
+			(( $#sockets )) && f+=(/proc/$pid/fd/*(N))
+			for entry in $f; do
+				zstat -L -A link +link $entry || continue
+				(( ${+sockets[$link[1]]} )) && found[$pid]=1
+				for dir; do [[ $link[1] == $dir/* ]] && found[$pid]=1; done
+			done
+		done
+		while (( grew )); do
+			grew=0
+			for pid ppid in ${(kv)up}; do
+				(( ${+found[$ppid]} && ! ${+found[$pid]} )) && found[$pid]=1 grew=1
+			done
+		done
+		unset "found[$sysparams[pid]]"
+		reply=(${(k)found})
+	}
+
+	# TERM, then KILL for what is still there. Every wait is bounded, so that the
+	# folder is removed whatever a process does.
+	_hermetic_stop() {
+		local -A left
+		local -a reply
+		local pid signal
+		zmodload zsh/system && zmodload -F zsh/stat b:zstat || return
+		for signal in TERM KILL KILL; do
+			_hermetic_procs "$@"
+			for pid in $reply; do left[$pid]=1; done
+			(( $#left )) || return 0
+			kill -$signal ${(k)left}
+			repeat 20; do
+				for pid in ${(k)left}; do kill -0 $pid || unset "left[$pid]"; done
+				(( $#left )) || break
+				sleep 0.1
+			done
+		done
+	}
+
+	# Resolved now: a suite may remove the folder itself.
+	dirs=($_hermetic ${_hermetic:A})
 	while kill -0 $$; do sleep 0.2; done
+	_hermetic_stop ${(u)dirs}
 	rm -rf "${_hermetic:?}"
 } >/dev/null 2>&1 &!
 
