@@ -688,21 +688,27 @@ _dialog_open() {
 		&& (( ${lines[(I)[[:space:]]#❯[[:space:]]*]} ))
 }
 
-# _pane_prompt_recorded <pane> — do its hooks say a prompt is open? An extra
-# reason not to type, next to what is on screen. "No" is not a reason to type.
+# _pane_prompt_recorded <pane> — "permission-prompt" or "permission-notice" when
+# its hooks say a prompt is open (_claude_waiting), else nothing.
 _pane_prompt_recorded() {
-	local manager session
+	local manager session said
 	manager=$(tmux show-option -p -t "$1" -qv @apex_session 2>/dev/null)
-	[[ -n $manager ]] || return 1
+	[[ -n $manager ]] || return 0
 	session=$(tmux display-message -p -t "$1" '#{session_name}' 2>/dev/null)
-	[[ $(_claude_waiting "$manager" "${session}:$1") == permission-* ]]
+	said=$(_claude_waiting "$manager" "${session}:$1")
+	[[ $said == permission-* ]] && print -r -- "${said%%$'\t'*}"
+	return 0
 }
 
+# What the hooks say is an extra reason not to type, next to what is on screen.
+# Their saying nothing is not a reason to type.
 _pane_dialog_open() {
-	local cap
-	_pane_prompt_recorded "$1" && return 0
-	cap=$(tmux capture-pane -p -t "$1" 2>/dev/null) || return 1
-	_dialog_open "$cap"
+	local cap said
+	said=$(_pane_prompt_recorded "$1")
+	[[ $said == permission-prompt ]] && return 0
+	cap=$(tmux capture-pane -p -t "$1" 2>/dev/null) || { [[ -n $said ]]; return }
+	_dialog_open "$cap" && return 0
+	[[ -n $said ]] && ! _claude_input "$cap"
 }
 
 # _clear_pane_input <pane> — empty the agent's input box, best effort.
@@ -1235,34 +1241,37 @@ _member_facts() {
 	#
 	# Claude Code's hooks report prompts and idling (lib/claude-waiting.sh, issue
 	# #111). That does not hang on the flag, which is set six seconds into a
-	# prompt and cleared when the human looks at the session.
-	local attn_reason="" attn_detail="" attn_pair="" onscreen=""
-	$alive && attn_pair=$(_claude_waiting "$APEX_SESSION" "$session" 2>/dev/null)
-	case $attn_pair in
-		permission-*) attention=1 ;;
-		answered*)    attention="" working=1 attn_pair="" ;;
-	esac
+	# prompt and cleared when the human looks at the session. It does hang on
+	# the agent: once the pane is back at a shell, whatever asked is gone.
+	local attn_reason="" attn_detail="" attn_pair="" apane="" cap="" onscreen=""
+	if $alive; then
+		apane=$(_agent_pane "$session" 2>/dev/null)
+		attn_pair=$(_claude_waiting "$APEX_SESSION" "$session" 2>/dev/null)
+		if [[ -n $attn_pair ]] && ! _pane_is_agent "$apane"; then attn_pair=""; fi
+	fi
 	if [[ $attn_pair == (permission-notice|idle)$'\t'* ]]; then
-		# The pane can add to these but not contradict them: which prompt it is,
-		# or that the turn died, after which Claude Code reports idling like
-		# after any other.
-		onscreen=$(_pane_attention_reason "$(_agent_pane "$session" 2>/dev/null)" 2>/dev/null)
+		# What the pane can add: which prompt it is, or that the turn died, after
+		# which Claude Code reports idling like after any other.
+		cap=$(tmux capture-pane -p -t "$apane" 2>/dev/null) || cap=""
+		onscreen=$(_attention_reason_of "$cap" 2>/dev/null)
 		case "${attn_pair%%$'\t'*}:${onscreen%%$'\t'*}" in
 			permission-notice:permission-prompt|idle:interrupted) attn_pair=$onscreen ;;
-			permission-notice:*) attn_pair="permission-prompt	${attn_pair#*$'\t'}" ;;
+			permission-notice:*)
+				attn_pair="permission-prompt	${attn_pair#*$'\t'}"
+				_claude_input "$cap" && attn_pair="" ;;
 		esac
 	fi
+	case $attn_pair in
+		permission-prompt*) attention=1 ;;
+		answered*)          attention="" working=1 attn_pair="" ;;
+	esac
 	if [[ -n $attention || -n $attn_pair ]] && $alive; then
 		[[ -z $attn_pair && $(apex_member_get "$APEX_SESSION" "$session" agent 2>/dev/null) == pi ]] \
 			&& attn_pair=$(jq -r '.dialog // empty
 				| [.title // "", (if (.kind // "") != "" then "(\(.kind))" else empty end)]
 				| "dialog\t" + (map(select(. != "")) | join(" "))' \
 				"$(apex_member_file "$APEX_SESSION" "$session")" 2>/dev/null)
-		if [[ -z $attn_pair ]]; then
-			local apane
-			apane=$(_agent_pane "$session" 2>/dev/null)
-			attn_pair=$(_pane_attention_reason "$apane" 2>/dev/null)
-		fi
+		[[ -n $attn_pair ]] || attn_pair=$(_pane_attention_reason "$apane" 2>/dev/null)
 		attn_reason=${attn_pair%%$'\t'*}
 		attn_detail=${attn_pair#*$'\t'}
 		[[ -z $attn_reason ]] && attn_reason=unknown
@@ -1903,12 +1912,15 @@ _cmd_relink() {
 		mv -f "$f" "$(apex_member_file "$manager" "$new_key")" 2>/dev/null
 		apex_member_lock_forget "$manager" "$old_key"
 	fi
+	# The pane had no role, so the agent that raised a prompt on record is gone.
+	# SessionStart drops it too, but may have run before the role was back.
+	apex_member_merge "$manager" "$new_key" '{"claude":null}'
 
 	_refresh_agent_icons "$session"
 	tmux refresh-client -S 2>/dev/null
 }
 
-# ─── spawn ───────────────────────────────────────────────────────────
+# ─── spawn───────────────────────────────────────────────────────────
 
 # ─── autonomous-mode / permission-mode reconciliation (issue #43) ─────
 #
@@ -2180,6 +2192,7 @@ _cmd_register_member() {
 	# agent at a dead agent's conversation — the same class of bug as the stale
 	# record above. Writing empty is also how `recover` clears an id it could
 	# not resume; _record_agent_session then re-resolves it on the next turn.
+	# `claude` likewise: a prompt on record was another agent's.
 	apex_member_merge "$manager" "$member" "$(jq -nc \
 		--arg role "${role:-worker}" --arg wt "$worktree" --arg model "$model" \
 		--arg perm "$perm" --arg mode "$mode" --arg agent "$agent" \
@@ -2190,7 +2203,7 @@ _cmd_register_member() {
 		  mode:$mode, agent:$agent, profile:$profile, issue:$issue, review_pr:$pr,
 		  status:"starting", seq:0, pinged_seq:-1,
 		  spawned_at:$t, updated_at:$t}
-		 + {agent_session_id:$sid}')"
+		 + {agent_session_id:$sid, claude:null}')"
 
 	apex_event "$manager" "$(jq -nc --arg s "$member" --arg role "${role:-worker}" \
 		--arg issue "$issue" --arg pr "$pr" \
@@ -4254,10 +4267,9 @@ _APEX_AGENT_EVENT_JQ='
 
 # _claude_event <manager> <member> <verb> <event> — record what a Claude Code
 # hook reported (lib/claude-waiting.sh) and work out what it means. Sets REPLY to
-# the verb to carry on with, "" for none. Prints "state=<verb>" when the pill
-# should show something other than what <verb> alone says, for
-# agent-tmux-status.sh: `notify` while a reported prompt is still open, `keep`
-# while one is that has not been reported yet. 1 for a member that is not Claude
+# the verb to carry on with, "" for none. Prints, for agent-tmux-status.sh,
+# "prompt=open" while a prompt is, and "pill=<verb>" when the pill should show
+# something other than what <verb> alone says. 1 for a member that is not Claude
 # Code: codex hooks send the same payloads, but not the events that clear them.
 _claude_event() {
 	local manager="$1" session="$2" verb="$3" ev="$4"
@@ -4279,12 +4291,13 @@ _claude_event() {
 	esac
 	# A subagent's prompt outlives what the main conversation does meanwhile.
 	if [[ $(_claude_waiting "$manager" "$session") == permission-prompt* ]]; then
+		print prompt=open
 		if [[ ${had[1]:-} == attention ]]; then
 			REPLY=""
-			print state=notify
+			print pill=notify
 		else
+			# Not reported yet, so nothing to hold on to.
 			[[ $verb == (set|clear) ]] || REPLY=""
-			print state=keep
 		fi
 		return 0
 	fi
@@ -4297,8 +4310,22 @@ _claude_event() {
 			REPLY=""
 			[[ ${had[1]:-} == attention ]] || (( ${had[3]:-0} )) && REPLY=clear ;;
 	esac
-	[[ -n $REPLY && $REPLY != "$verb" ]] && print state=$REPLY
+	[[ -n $REPLY && $REPLY != "$verb" ]] && print pill=$REPLY
 	return 0
+}
+
+# _claude_nested <manager> <member> — is this the hook of a Claude Code that the
+# member's own agent runs, such as a `claude -p` in a tool call? It inherits
+# TMUX_PANE, so its events arrive as the member's. The process tree tells, as in
+# apex-claude-wait.sh, but is only walked for a conversation that is not the one
+# on record: this runs for every tool call.
+_claude_nested() {
+	local have pid
+	[[ ${DELTA_AGENT_EVENT:-} == *'"from":"claude"'* ]] || return 1
+	have=$(apex_member_get "$1" "$2" agent_session_id 2>/dev/null)
+	[[ -n $have && $have != "${DELTA_AGENT_SESSION_ID:-}" ]] || return 1
+	pid=$(delta_agent_pid) || return 1
+	delta_agent_self "$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" >/dev/null
 }
 
 # event <set|notify|clear> — invoked in the member session's own context.
@@ -4313,6 +4340,19 @@ _cmd_event() {
 	manager=$(_sopt "$session" @apex_session)
 	[[ -n $manager ]] || return 0            # not an apex member; nothing to do
 	APEX_SESSION="$manager"
+
+	if _claude_nested "$manager" "$session"; then
+		# Not the member's news. agent-tmux-status.sh has already set the pill, so
+		# put that back.
+		print prompt=open
+		[[ $verb == (set|notify|clear) ]] \
+			&& case $(apex_member_get "$manager" "$session" status 2>/dev/null) in
+				working)   print pill=set ;;
+				attention) print pill=notify ;;
+				idle)      print pill=clear ;;
+			esac
+		return 0
+	fi
 
 	# First chance to learn this member's agent conversation id — see
 	# _record_agent_session. Cheap after the first success, and it has to happen

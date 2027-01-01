@@ -29,9 +29,13 @@ def event:
 		{event: "notice", kind: .notification_type, title: (.message // "" | line)}
 	elif .hook_event_name == "PostToolBatch" then {event: "batch"}
 	elif .hook_event_name == "Interrupt" then {event: "interrupt"}
-	# Null, not [], from a version that does not say what still runs.
+	# The agents that still run. "*" for a task whose agents are not listed: a
+	# workflow has an id of its own, and so may kinds this does not know. Null, not
+	# [], from a version that does not say.
 	elif .hook_event_name == "Stop" then
-		{event: "stop", running: (if .background_tasks then [.background_tasks[].id] else null end)}
+		{event: "stop", running: (if .background_tasks then [.background_tasks[]
+			| if .type | IN("subagent", "shell", "monitor", "cloud session", "MCP task")
+				then .id else "*" end] else null end)}
 	elif .hook_event_name == "SessionStart" then {event: "session"}
 	else empty end
 	+ {from: "claude"};

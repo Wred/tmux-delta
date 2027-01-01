@@ -43,7 +43,7 @@ export PANE_FILE="$TMPROOT/pane" CAPTURES="$TMPROOT/captures"
 cat > "$BIN/tmux" <<'STUB'
 #!/usr/bin/env zsh
 cmd=$1; shift
-target="" unset="" pane=""
+target="" unset="" pane="" format=""
 local -a rest=()
 while (( $# )); do
 	case $1 in
@@ -51,7 +51,7 @@ while (( $# )); do
 		-qv|-v|-q|-g) shift ;;
 		-u) unset=1; shift ;;
 		-p) pane=1; shift ;;
-		-F|-d) shift; (( $# )) && shift ;;
+		-F|-d) format=${2:-}; shift; (( $# )) && shift ;;
 		*) rest+=("$1"); shift ;;
 	esac
 done
@@ -59,8 +59,8 @@ case $cmd in
 	set-option)  f="$OPTS/${target//[^A-Za-z0-9]/_}.${rest[1]}"
 	             if [[ -n $unset ]]; then command rm -f "$f"; else print -rn -- "${rest[2]:-}" > "$f"; fi ;;
 	show-option) f="$OPTS/${target//[^A-Za-z0-9]/_}.${rest[1]}"; [[ -f $f ]] && cat "$f" ;;
-	display-message) print -r -- "${STUB_SESSION:-w}" ;;
-	list-panes)  print -r -- 'w:%1' ;;
+	display-message) [[ "$rest" == *pane_current_command* ]] && print -r -- "${STUB_CMD:-claude}" || print -r -- "${STUB_SESSION:-w}" ;;
+	list-panes)  [[ $format == '#{pane_id}' ]] && print -r -- '%1' || print -r -- 'w:%1' ;;
 	capture-pane) print -r -- x >> "$CAPTURES"; cat "$PANE_FILE" ;;
 esac
 exit 0
@@ -84,6 +84,7 @@ DIALOG="$RULE
    2. No
 
  Esc to cancel · Tab to amend"
+UNREADABLE='a layout nobody has seen'
 
 MGR=mgr M='w:%1'
 source "$SCRIPTS/tmux-apex.sh" >/dev/null 2>&1
@@ -122,6 +123,20 @@ session()  { hook session    "$(payload '.hook_event_name == "SessionStart"')"; 
 sub_pre()  { hook set        "$(payload '.hook_event_name == "PreToolUse" and .agent_id')"; }
 sub_ask()  { hook permission "$(payload '.hook_event_name == "PermissionRequest" and .agent_id')"; }
 sub_batch() { hook batch     "$(payload '.hook_event_name == "PostToolBatch" and .agent_id')"; }
+WF='.agent_type == "workflow-subagent" and .hook_event_name'
+wf_ask()   { hook set "$(payload "$WF == \"PreToolUse\"")"; hook permission "$(payload "$WF == \"PermissionRequest\"")"; }
+wf_batch() { hook batch "$(payload "$WF == \"PostToolBatch\"")"; }
+wf_stop()  { hook clear "$(payload '.hook_event_name == "Stop" and .background_tasks[0].type == "workflow"' "${1:-.}")"; }
+
+# As a hook of a Claude Code that is <depth> deep: 1 is the pane's own, 2 one
+# that it started in a tool call.
+ln -s "$(command -v zsh)" "$TMPROOT/claude"
+below() {
+	local -a run=()
+	repeat $1; do run+=("$TMPROOT/claude" -f -c '"$@"; :' _); done
+	print -r -- "$3" | "${run[@]}" "$SCRIPTS/agent-tmux-status.sh" "$2"
+}
+OTHER='.session_id = "other" | .transcript_path = "/elsewhere.jsonl"'
 
 call()     { print -r -- ".tool_use_id = \"$1\" | .tool_input.command = \"$2\""; }
 cmd()      { print -r -- ".tool_input.command = \"$1\""; }
@@ -217,9 +232,9 @@ result t1
 eq "then the second" "Bash: two (Create a file)" "$(detail)"
 
 # A sandboxed command's network request notifies, but sends no PermissionRequest.
-fresh; pre; ask; started "$CALL_ID" "" 20; notified
+fresh; pre; ask; started "$CALL_ID" "" 20; notified; print -r -- "$UNREADABLE" > "$PANE_FILE"
 eq "a notification after the approval is about another prompt" "needs-attention permission-prompt" "$(reason)"
-fresh; pre; ask; result "$CALL_ID" "$TRANSCRIPT" 20; notified
+fresh; pre; ask; result "$CALL_ID" "$TRANSCRIPT" 20; notified; print -r -- "$UNREADABLE" > "$PANE_FILE"
 eq "also when that call has finished" "needs-attention permission-prompt" "$(reason)"
 
 print "\na subagent's prompt, with the main conversation going on"
@@ -244,9 +259,57 @@ eq "a result in the main transcript is not the subagent's" "needs-attention perm
 result "$SUB_ID" "${TRANSCRIPT%.jsonl}/subagents/agent-$SUB.jsonl"
 eq "one in its own is" "needs-attention idle" "$(reason)"
 
-# ── idle ─────────────────────────────────────────────────────────────
+print "\na workflow agent's prompt"
+fresh; wf_ask; notified; wf_stop
+eq "outlives the end of turn, which lists the workflow and not the agent" \
+	"attention 1: needs-attention permission-prompt" "$(status) $(pill) $(reason)"
+wf_batch
+eq "until its own batch is settled" "0 working :1" "$(open) $(status) $(pill)"
+fresh; wf_ask; wf_stop '.background_tasks[0].type = "a later kind"'
+eq "so it does with a kind of task not known here" 1 "$(open)"
+wf_stop '.background_tasks[0].type = "shell"'
+eq "but not with one that runs no agents" 0 "$(open)"
+mkdir -p "${TRANSCRIPT%.jsonl}/subagents/workflows/wf_1"
+fresh; wf_ask; notified
+result "$(jq -r '.claude.prompts[0].id' "$REC")" \
+	"${TRANSCRIPT%.jsonl}/subagents/workflows/wf_1/agent-$(jq -r '.claude.prompts[0].agent' "$REC").jsonl"
+eq "its transcript is found, a level further down" "needs-attention idle" "$(reason)"
+
+print "\nanother Claude Code, started by the member's own"
+fresh; below 1 set "$(payload '.hook_event_name == "PreToolUse" and (.agent_id | not)')"; ask; notified
+before=$(jq -c '[.agent_session_id, .claude.transcript, .seq]' "$REC")
+below 2 session "$(payload '.hook_event_name == "SessionStart"' "$OTHER")"
+below 2 set "$(payload '.hook_event_name == "PreToolUse" and (.agent_id | not)' "$OTHER")"
+below 2 clear "$(payload '.hook_event_name == "Stop"' "$OTHER | .background_tasks = []")"
+eq "leaves an open prompt alone" "1 attention 1: needs-attention permission-prompt" \
+	"$(open) $(status) $(pill) $(reason)"
+eq "and the conversation on record" "$before" "$(jq -c '[.agent_session_id, .claude.transcript, .seq]' "$REC")"
+batch
+eq "which is still settled by its own batch" "0 working :1" "$(open) $(status) $(pill)"
+below 2 clear "$(payload '.hook_event_name == "Stop"' "$OTHER")"
+eq "nor does its end of turn end the member's" "working :1" "$(status) $(pill)"
+below 1 session "$(payload '.hook_event_name == "SessionStart"' "$OTHER")"
+eq "a new conversation in the member's own Claude Code counts" other "$(jq -r .agent_session_id "$REC")"
+
+print "\nwhoever asked is gone"
+fresh; pre; ask; notified
+eq "back at a shell: the pane decides, as before" "needs-attention idle" "$(STUB_CMD=zsh reason)"
+jq '.agent = "codex"' "$REC" > "$REC.n" && command mv "$REC.n" "$REC"
+eq "another agent: its prompt does not count" "" "$(_claude_waiting "$MGR" "$M")"
+fresh; pre; ask; notified
+jq '.issue = "1" | .review_pr = ""' "$REC" > "$REC.n" && command mv "$REC.n" "$REC"
+_cmd_register_member %1 "$MGR" worker issue:1 "$TMPROOT" "" "" "" claude "" 1 "" >/dev/null 2>&1
+eq "a member registered on the same pane starts without it" null "$(jq -c .claude "$REC")"
+fresh; pre; ask; notified
+jq --arg wt "${PWD:A}" '.worktree = $wt' "$REC" > "${REC%/*}/w:%7.json"; command rm -f "$REC"
+tmux set-option -u -p -t %1 @apex_role
+_cmd_relink --agent-session s >/dev/null 2>&1
+eq "and so does one relinked to a new pane" "worker null" \
+	"$(tmux show-option -p -t %1 -qv @apex_role) $(jq -c .claude "$REC")"
+
+# ── idle─────────────────────────────────────────────────────────────
 print "\nidle"
-fresh; print -r -- 'a layout nobody has seen' > "$PANE_FILE"; idled
+fresh; print -r -- "$UNREADABLE" > "$PANE_FILE"; idled
 eq "is reported whatever the pane looks like" "needs-attention idle" "$(reason)"
 print -r -- "$DIALOG" > "$PANE_FILE"
 eq "even like a dialog" "needs-attention idle" "$(reason)"
@@ -257,11 +320,16 @@ eq "nothing is open once it is idle" "0 needs-attention idle" "$(open) $(reason)
 
 # ── without the new hooks, or the type ───────────────────────────────
 print "\nfalling back"
-fresh; notified
+fresh; notified; print -r -- "$UNREADABLE" > "$PANE_FILE"
 eq "a prompt without a request is still one" "needs-attention permission-prompt" "$(reason)"
 eq "with the message to go by" "Claude needs your permission" "$(detail)"
 print -r -- "$DIALOG" > "$PANE_FILE"
 eq "or the pane, where that says more" "curl example.com" "${${(s: | :)$(detail)}[2]}"
+# Sessions with the hooks from before this send nothing when it is declined.
+print -r -- "$IDLE" > "$PANE_FILE"
+eq "but not once the input box is back" "needs-attention idle" "$(reason)"
+tmux set-option -u -p -t %1 @agent_needs_attention
+eq "and then looking at the session does unblock it" "idle " "$(reason)"
 fresh; notified 'del(.notification_type)'
 eq "without the type nothing is recorded" null "$(jq -c '.claude.notice' "$REC")"
 eq "and the pane decides" "needs-attention idle" "$(reason)"
@@ -282,6 +350,10 @@ print -r -- "$DIALOG" > "$PANE_FILE"
 eq "a dialog on screen is refused with nothing on record" refuse "$(guard)"
 fresh; idled; print -r -- "$DIALOG" > "$PANE_FILE"
 eq "and when the hooks say idle" refuse "$(guard)"
+fresh; notified; print -r -- "$UNREADABLE" > "$PANE_FILE"
+eq "a notification alone is enough to refuse" refuse "$(guard)"
+print -r -- "$DIALOG" > "$PANE_FILE"; eq "with its dialog on screen too" refuse "$(guard)"
+print -r -- "$IDLE" > "$PANE_FILE"; eq "but not once the input box is back" allow "$(guard)"
 
 # ── wiring ───────────────────────────────────────────────────────────
 print "\nwiring"

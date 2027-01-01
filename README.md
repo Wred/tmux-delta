@@ -850,7 +850,13 @@ Nothing reports that a prompt was *answered*, only what follows:
   from Claude Code 2.1.352, and not documented). In a subagent, or without that
   entry, the prompt is reported until the tool finishes.
 - Declined or dismissed: `Interrupt`, from 2.1.335. Before that, the transcript.
-- A subagent's prompt stays reported while the main conversation works or stops.
+- The prompt of a subagent or workflow stays reported while the main conversation
+  works or stops.
+- A notification without a request (a sandboxed command's network request, or a
+  session still running the hooks from before an update) counts only until the
+  input box is back on screen.
+- A prompt does not outlive the agent that raised it: not its exit, and not the
+  member being recovered or continued in another pane.
 
 A blocked worker also has no transitions left to make, so it generates no
 further pings — the state most in need of reporting is the one that stops

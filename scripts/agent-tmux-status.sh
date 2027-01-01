@@ -120,12 +120,13 @@ if [ -n "$pane" ]; then
       fi
       export DELTA_AGENT_SESSION_ID
     fi
-    # What it prints says when the pill is to show something else, such as a
-    # subagent's prompt that is still open while the main conversation goes on.
-    state=$("$dir/tmux-apex.sh" event "$1" 2>/dev/null | sed -n 's/^state=//p')
-    show "$state"
-    case "$1:$state" in
-      *:notify | *:keep) ;;
+    # It prints `pill=<verb>` when the pill is to show something else, such as a
+    # subagent's prompt that is still open while the main conversation goes on,
+    # and `prompt=open` while one may be on record.
+    out=$("$dir/tmux-apex.sh" event "$1" 2>/dev/null)
+    show "$(printf '%s\n' "$out" | sed -n 's/^pill=//p')"
+    case "$1:$out" in
+      *prompt=open*) ;;
       batch:* | interrupt:* | session:* | clear:*) tmux set-option -u -p -t "$pane" @agent_prompt 2>/dev/null || true ;;
     esac
   fi

@@ -17,7 +17,10 @@
 #   approved                     PostToolBatch, once the tool has finished
 #   declined, Esc                Interrupt; in a subagent, its PostToolBatch
 #   blocked after the countdown  PostToolBatch
-#   its subagent is killed       nothing; Stop no longer lists the subagent
+#   its subagent is killed       nothing; Stop no longer lists the subagent, or
+#                                the workflow it was part of
+#   Claude Code dies             nothing; registering or relinking the member
+#                                starts afresh, and so does SessionStart
 #
 # Subagents run alongside the main conversation, so an event only settles the
 # prompts of the agent it came from. While an approved tool runs, only the
@@ -49,7 +52,7 @@ _APEX_CLAUDE_EVENT_JQ='
 		elif $e.event == "interrupt" then {prompts: [$p[] | select(.agent != "")]}
 		elif $e.event == "stop" then
 			{prompts: [$p[] | select(.agent != "")
-				| select($e.running == null or (.agent as $a | $e.running | index($a) != null))]}
+				| select($e.running == null or (.agent as $a | any($e.running[]; . == $a or . == "*")))]}
 		elif $e.event == "session" then {prompts: [], calls: []}
 		else {} end)
 	| if ($e.event | IN("batch", "interrupt", "stop", "session")) and (.claude.prompts | length) == 0
@@ -63,7 +66,10 @@ _APEX_CLAUDE_EVENT_JQ='
 _claude_prompt_state() {
 	local file="$1" agent="$2" id="$3"
 	[[ -n $file && -n $id ]] || return 0
-	[[ -n $agent ]] && file="${file%.jsonl}/subagents/agent-${agent}.jsonl"
+	if [[ -n $agent ]]; then
+		local -a own=("${file%.jsonl}"/subagents/{,workflows/*/}"agent-${agent}.jsonl"(N))
+		file=${own[1]:-}
+	fi
 	[[ -r $file ]] || return 0
 	# Line by line, since the last one may be half written.
 	grep -F -- "$id" "$file" 2>/dev/null | jq -rR --arg id "$id" 'fromjson?
@@ -77,14 +83,17 @@ _claude_prompt_state() {
 # hooks do not say:
 #   permission-prompt  a request is open; the detail quotes it
 #   permission-notice  Claude Code reported a prompt but not which: a sandboxed
-#                      command's network request, or hooks from before this
-#   answered           it reported one, since approved, and the tool still runs
+#                      command's network request, or hooks from before this.
+#                      Those hooks do not say when it is declined either, so an
+#                      input box on screen outweighs this one
+#   answered          it reported one, since approved, and the tool still runs
 #   idle               it reported that it is waiting for a message
 _claude_waiting() {
 	local rec transcript line first="" kind title how=""
 	local -a f state
 	integer open=0 since=0
-	rec=$(jq -c '.claude // empty' "$(apex_member_file "$1" "$2")" 2>/dev/null)
+	rec=$(jq -c 'select((.agent // "") == "" or .agent == "claude") | .claude // empty' \
+		"$(apex_member_file "$1" "$2")" 2>/dev/null)
 	[[ -n $rec ]] || return 0
 	f=("${(@f)$(printf '%s' "$rec" | jq -r '.transcript // "", .notice.kind // "", .notice.since // 0, .notice.title // ""')}")
 	transcript=$f[1] kind=$f[2] since=$f[3] title=$f[4]
