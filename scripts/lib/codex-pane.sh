@@ -151,6 +151,42 @@ _codex_last_turn() {
 	done
 }
 
+# _codex_closed <conversation> — is it known that no codex has it open? Not when there
+# is nothing of it here, as with a codex that has another CODEX_HOME.
+_codex_closed() {
+	local rc=0
+	local -a log=("${CODEX_HOME:-$HOME/.codex}"/sessions/*/*/*/rollout-*-"$1".jsonl(N[1]))
+	(( ${#log} )) || return 1
+	delta_codex_open "$1" || rc=$?
+	(( rc == 1 ))
+}
+
+# _codex_member_thread <manager> <member> <worktree> — the conversation that a codex
+# member is in, to send it something. The one on record, or else the only open one in
+# its worktree that is not on record for another: a worker and its reviewer share
+# that directory. 1 when it is not known. The message is then typed into the
+# member's pane, which is the right one whatever it shows.
+_codex_member_thread() {
+	local id f home="${CODEX_HOME:-$HOME/.codex}"
+	id=$(apex_member_get "$1" "$2" agent_session_id)
+	if [[ -n $id ]]; then
+		_codex_closed "$id" && return 1
+		print -r -- "$id"
+		return 0
+	fi
+	local -a log files=("$APEX_ROOT"/*/apex.json(N) "$APEX_ROOT"/*/members/*.json(N))
+	local -aU found=()
+	for f in "$home"/thread-writer-locks/*.lock(N); do
+		log=("$home"/sessions/*/*/*/rollout-*-"${f:t:r}".jsonl(N[1]))
+		(( ${#log} )) || continue
+		# A subagent has a file of its own, which names the session it is in.
+		id=$(head -n1 "$log[1]" | jq -r --arg wt "$3" \
+			'select(.type == "session_meta" and .payload.cwd == $wt) | .payload.session_id // empty' 2>/dev/null)
+		[[ -n $id ]] && ! grep -qsF -- "\"$id\"" $files && found+=("$id")
+	done
+	(( ${#found} == 1 )) && print -r -- "$found[1]"
+}
+
 # _codex_viewed <manager> <conversation> <now> — is the manager's conversation still
 # the one in its pane? codex takes a message for one that no pane shows: either it
 # is closed and the message waits until someone resumes it, or it is not closed yet
@@ -164,12 +200,10 @@ _codex_last_turn() {
 # 0 as well when codex's files do not tell: no lock files, or no such conversation.
 typeset -g _CODEX_CLOSE_SECS=65
 _codex_viewed() {
-	local manager="$1" thread="$2" now="$3" home="${CODEX_HOME:-$HOME/.codex}" rc=0 seen
+	local manager="$1" thread="$2" now="$3" home="${CODEX_HOME:-$HOME/.codex}" seen
 	local -a log=("$home"/sessions/*/*/*/rollout-*-"$thread".jsonl(Nom[1])) newer own opened used members
 	(( ${#log} )) || return 0
-	delta_codex_open "$thread" || rc=$?
-	(( rc == 1 )) && return 1
-	(( rc == 2 )) && return 0
+	_codex_closed "$thread" && return 1
 	newer=("$home"/thread-writer-locks/*.lock(N.om))
 	members=("$(apex_members_dir "$manager")"/*.json(N))
 	(( ! ${#members} )) || members=(${(f)"$(jq -r '.agent_session_id // empty' $members 2>/dev/null)"})

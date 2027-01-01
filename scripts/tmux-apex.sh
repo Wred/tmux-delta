@@ -2983,7 +2983,7 @@ _codex_thread_for() {
 # _codex_manager_thread <manager> — the codex conversation that is managing, as
 # `init` and relink recorded it. 1 when there is none. Not _codex_thread_for then:
 # the newest one in the directory may be another codex, which would be told to act
-# on the events while they count as delivered.
+# on the events while they count as delivered. For a member, _codex_member_thread.
 _codex_manager_thread() {
 	jq -er '.agent_session // "" | select(. != "")' "$(apex_file "$1")" 2>/dev/null
 }
@@ -3345,7 +3345,7 @@ _send_native() {
 			_NATIVE_INBOX=1
 			;;
 		codex)
-			id=$(_codex_thread_for "$wt") || return 1
+			id=$(_codex_member_thread "$manager" "$target" "$wt") || return 1
 			# Any failure may be typed instead. codex's own exit code must not
 			# get out: one without `queue` exits 2, which here means "never type".
 			_codex_queue "$id" "$text" || return 1

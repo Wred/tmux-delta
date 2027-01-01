@@ -391,6 +391,32 @@ eq "…and the event stays pending" 2 "$(pinged)"
 reset; record '{"session":"mgr","agent":"opencode","agent_session":"s"}'; screen idle; tick >/dev/null
 eq "another agent's manager is not sent to codex" 0 "$(sent)"
 
+print "\nwhich conversation a message for a member goes to"
+# talk <conversation> <root> <seconds> — a codex conversation in /src/wt, last used
+# that long ago and open. Its root is itself, except for a subagent.
+talk() {
+	local d="$CODEX_HOME/sessions/2027/01/01"; mkdir -p "$d"
+	print -r -- '{"type":"session_meta","payload":{"id":"'$1'","session_id":"'$2'","cwd":"/src/wt"}}' > "$d/rollout-2027-01-01T11-00-00-$1.jsonl"
+	aged "$d/rollout-2027-01-01T11-00-00-$1.jsonl" $3
+	locked $1 $3
+}
+# has <member> <conversation> — what is on record for it.
+has()  { print -r -- '{"agent":"codex","worktree":"/src/wt","status":"idle","seq":1,"pinged_seq":1,"agent_session_id":"'$2'"}' > "$(apex_member_file $MGR $1)" }
+# to_worker — sends to w:%7, and says which conversation got it.
+to_worker() { : > "$LOG/codex"; _send_native codex /src/wt "carry on" $MGR w:%7 && sed -n 3p "$LOG/codex" || print "none: $(sent)" }
+reset; talk thread-w thread-w 300; talk thread-r thread-r 10; has w:%7 thread-w; has r:%8 thread-r
+eq "its own, though its reviewer's in the same worktree is newer" thread-w "$(to_worker)"
+has w:%7 ""
+eq "not on record: the one that is nobody else's" thread-w "$(to_worker)"
+talk thread-sub thread-w 5
+eq "…of which a subagent is a part" thread-w "$(to_worker)"
+has r:%8 ""
+eq "…and none when there are two" "none: 0" "$(to_worker)"
+rm "$CODEX_HOME/thread-writer-locks/thread-r.lock"
+eq "…unless only one is open" thread-w "$(to_worker)"
+has w:%7 thread-r
+eq "a closed one, which would keep the message, is sent nothing" "none: 0" "$(to_worker)"
+
 print "\nreading codex's box"
 for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 	export LC_ALL=$loc

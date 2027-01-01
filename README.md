@@ -496,6 +496,9 @@ back to the claude adapter. Adding one is a single file defining
 Resume is attempted first and falls back to a fresh session when there is
 nothing to resume.
 
+A codex member also gets `--no-daemon` when its codex has that option, unless the agent
+flags contain it or `--remote` (see *Several codex sessions at once* under apex mode).
+
 Neither codex nor opencode has an `--append-system-prompt`, so the
 managed-worker instructions apex mode adds need a workaround. opencode gets a
 real one: `OPENCODE_CONFIG_CONTENT` *merges* into the resolved config rather
@@ -1002,8 +1005,12 @@ Checked against codex 0.180.0. Things to know:
 
 - The message goes to the conversation that ran `tmux-apex.sh init`. codex also takes
   one for a conversation that is no longer open, and holds it until that is resumed.
-  So after `/new`, or a restart without resuming, run `init` again, or events wait in
-  the old conversation.
+  The watcher sees in codex's lock files that it was closed, and then sends and types
+  nothing. So after `/new`, or a restart without resuming, run `init` again. `doctor`
+  says when events wait for that.
+- codex closes a conversation only a minute after the last pane has left it. So when
+  another one was opened meanwhile, in any codex, events wait until that minute is
+  over, once per conversation. One that a member is known to be in does not count.
 - The events are in the message itself and count as delivered once codex has taken
   it, so this does not depend on codex's hooks being trusted. When codex does not
   answer within 8 seconds it may or may not have it: the events stay pending and are
@@ -1026,11 +1033,34 @@ Checked against codex 0.180.0. Things to know:
   esc to interrupt)" runs.
 - `polite` also holds events while codex asks for an approval. In its queue they
   would stay if the approval were declined with Esc. `eager` sends them anyway.
-- Known problem: codex 0.180 runs every codex's hooks and commands in one shared
-  daemon, with the `TMUX_PANE` of the pane that started it. So `init` can mark the
-  wrong session, and a prompt in another codex can end the manager role. A codex
-  started with `--disable daemon_auto_start` runs its own instead; it asks first
-  when the daemon is already up.
+- Start it with `codex --no-daemon`, see below.
+
+**Several codex sessions at once** (issue #125). codex 0.180 runs the hooks and tool
+commands of every open codex in one shared server, with the `TMUX_PANE` of the codex
+that started it. Nothing in them says which pane they are for, only which
+conversation. So apex goes by that:
+
+- A conversation on record for a manager or a member belongs to the pane on record.
+- Any other one belongs to the only codex that can be using that server, unless the
+  conversation on record for that pane is still open. All codex processes of yours
+  count, also those outside tmux, except the ones started with `--no-daemon`.
+- Otherwise it is not clear which pane is meant, and nothing is changed: no role ends,
+  no status or pill is written, no event counts as delivered. `init` and every other
+  command run from there stop with an error that says so.
+
+A codex started with `--no-daemon` runs its own hooks, with the right pane, and `codex
+queue` still reaches it. Members are started that way when their codex has the option.
+For a manager do it yourself; an open conversation is moved with `codex --no-daemon
+resume <id>`, in which codex may ask for a minute's patience before `r` continues it.
+`doctor` and `init` name each manager and member that uses the shared server.
+
+What is left without it: a new member's status stands still until its conversation is
+on record, and after `/new` in a manager's pane the role ends up to a minute late. When
+that pane goes over to a conversation that another codex already had open, events can
+still go to the one it left until that is closed.
+
+A codex that an agent runs itself, such as `codex exec` in a tool call, fires the same
+hooks in that agent's pane. They are ignored.
 
 `send`, pair relays and `recover` nudges to an advertising *member* go into
 its inbox (`$XDG_CACHE_HOME/tmux-delta/apex/<manager>/inbox/<member>.jsonl`,
@@ -1075,8 +1105,12 @@ server restart. The on-disk state does; re-run `init` to re-adopt it.
 
 ### Sending into a member's pane
 
-A member without in-process delivery (codex when it has no thread to queue to, or
-a Claude, pi or opencode that does not advertise it) gets `send` typed into its
+A codex member is sent messages with `codex queue`, to the conversation on record for
+it. When there is none yet, that is the only open one in its worktree that is nobody
+else's: a worker and its reviewer share that directory.
+
+A member without in-process delivery (codex when its conversation is closed or not
+known, or a Claude, pi or opencode that does not advertise it) gets `send` typed into its
 pane with `send-keys`, so it has to cope with whatever is already in that pane's
 input box:
 
