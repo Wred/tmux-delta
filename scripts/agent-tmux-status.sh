@@ -28,8 +28,60 @@
 # the caller sets it (the pi extension), passes through to `tmux-apex.sh event`.
 
 [ -z "$TMUX" ] && exit 0
-pane="$TMUX_PANE"
 dir=$(dirname "$(readlink -f "$0")")
+. "$dir/lib/agent-session.sh"
+
+# read_payload <payload-argument> — which conversation this is, as
+# DELTA_AGENT_SESSION_ID, and what it reports, as DELTA_AGENT_EVENT. pi and
+# opencode hand it over as DELTA_AGENT_SESSION_ID already. Codex's notify passes
+# its payload as the last argument, and Claude Code's and codex's hooks pass theirs
+# on stdin — read with a cap, because a caller that leaves stdin open and silent
+# must not stall the hook. Claude Code closes it, so its payload can be read
+# without one where `timeout` is missing (macOS).
+payload_read=
+read_payload() {
+  [ -z "$payload_read" ] || return 0
+  payload_read=1
+  [ -z "${DELTA_AGENT_SESSION_ID:-}" ] && command -v jq >/dev/null 2>&1 || return 0
+  case "${1:-}" in
+    '{'*) DELTA_AGENT_SESSION_ID=$(printf '%s' "$1" \
+            | jq -r '."thread-id" // .thread_id // .session_id // empty' 2>/dev/null) ;;
+  esac
+  reader=
+  if command -v timeout >/dev/null 2>&1; then reader='timeout 1'
+  elif [ -n "${CLAUDE_PLUGIN_ROOT:-}${codex_caller}" ]; then reader=command; fi
+  if [ -z "${DELTA_AGENT_SESSION_ID:-}" ] && [ ! -t 0 ] && [ -n "$reader" ]; then
+    { read -r DELTA_AGENT_SESSION_ID; read -r DELTA_AGENT_EVENT; } \
+      < <($reader cat 2>/dev/null | jq -rf "$dir/lib/claude-event.jq" 2>/dev/null)
+    export DELTA_AGENT_EVENT
+  fi
+  export DELTA_AGENT_SESSION_ID
+}
+
+# A codex's hooks may come with another codex's TMUX_PANE (issue #125). Then the
+# conversation in the payload decides whose pane this is, and when it does not,
+# nothing is written anywhere.
+codex_caller=$(delta_codex_caller)
+case "$codex_caller" in
+  nested) exit 0 ;;
+  shared)
+    read_payload "${2:-}"
+    # What the server inherited says nothing about this conversation either.
+    unset CODEX_THREAD_ID CODEX_SESSION_ID
+    TMUX_PANE=$("$dir/tmux-apex.sh" _codex-pane "${DELTA_AGENT_SESSION_ID:-}" 2>/dev/null) || exit 0
+    export TMUX_PANE
+    ;;
+esac
+# codex also notifies when it has thought up a title, which it does in a hidden
+# conversation at the start of the first turn. That is not the end of the turn.
+case "${2:-}" in
+  '{'*)
+    read_payload "$2"
+    delta_codex_open "${DELTA_AGENT_SESSION_ID:-}"
+    [ $? -eq 1 ] && exit 0
+    ;;
+esac
+pane="$TMUX_PANE"
 case "$1" in
   set | notify | clear) ;;
   permission | batch | interrupt | session)
@@ -100,26 +152,7 @@ show "$1"
 if [ -n "$pane" ]; then
   if [ -n "$(tmux show-option -p -t "$pane" -qv @apex_role 2>/dev/null)" ]; then
     # Tell apex which conversation this member is in (lib/agent-session.sh).
-    # pi and opencode hand it over as DELTA_AGENT_SESSION_ID already. Codex's
-    # notify passes its payload as the last argument, and Claude Code's hooks
-    # pass theirs on stdin — read with a cap, because a caller that leaves
-    # stdin open and silent must not stall the hook. Claude Code closes it, so
-    # its payload can be read without one where `timeout` is missing (macOS).
-    if [ -z "${DELTA_AGENT_SESSION_ID:-}" ] && command -v jq >/dev/null 2>&1; then
-      case "${2:-}" in
-        '{'*) DELTA_AGENT_SESSION_ID=$(printf '%s' "$2" \
-                | jq -r '."thread-id" // .thread_id // .session_id // empty' 2>/dev/null) ;;
-      esac
-      reader=
-      if command -v timeout >/dev/null 2>&1; then reader='timeout 1'
-      elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ]; then reader=command; fi
-      if [ -z "${DELTA_AGENT_SESSION_ID:-}" ] && [ ! -t 0 ] && [ -n "$reader" ]; then
-        { read -r DELTA_AGENT_SESSION_ID; read -r DELTA_AGENT_EVENT; } \
-          < <($reader cat 2>/dev/null | jq -rf "$dir/lib/claude-event.jq" 2>/dev/null)
-        export DELTA_AGENT_EVENT
-      fi
-      export DELTA_AGENT_SESSION_ID
-    fi
+    read_payload "${2:-}"
     # It prints `pill=<verb>` when the pill is to show something else, such as a
     # subagent's prompt that is still open while the main conversation goes on,
     # and `prompt=open` while one may be on record.

@@ -72,7 +72,8 @@ _delta_agent_session_var() {
 	case "$1" in
 		claude)   printf '%s' "${CLAUDE_CODE_SESSION_ID:-}" ;;
 		pi)       printf '%s' "${PI_SESSION_ID:-}" ;;
-		codex)    printf '%s' "${CODEX_THREAD_ID:-}" ;;
+		# A subagent's commands have a thread of their own, in the same session.
+		codex)    printf '%s' "${CODEX_SESSION_ID:-${CODEX_THREAD_ID:-}}" ;;
 		opencode) printf '%s' "${OPENCODE_SESSION_ID:-}" ;;
 	esac
 }
@@ -97,4 +98,49 @@ delta_agent_session_id() {
 		[ -n "$_dasi_id" ] && { printf '%s' "$_dasi_id"; return 0; }
 	done
 	return 1
+}
+
+# ─── codex's shared server (issue #125) ──────────────────────────────
+#
+# codex 0.180 runs the hooks and tool commands of every open codex in one server,
+# with the environment of the codex that happened to start it. TMUX_PANE is then
+# that codex's pane, whoever the hook or command belongs to. Its own are only the
+# conversation id and the working directory. The server is a child of the codex
+# that started it, so "my pane is among my ancestors" is true for all of them too:
+# only the server itself among the ancestors tells. `codex --no-daemon` has none.
+
+# delta_codex_caller [pid] — "shared" when codex's shared server runs us, so that
+# TMUX_PANE says nothing. "nested" for a codex that an agent runs, such as a
+# `codex exec` in a tool call: it fires the same hooks, in that agent's pane.
+# Nothing for anything else.
+#
+# Called for every hook of every agent, so the walk is skipped for the hooks of
+# the others. A tool command of codex, and what it runs, has CODEX_THREAD_ID.
+delta_codex_caller() {
+	[ -n "${CODEX_THREAD_ID:-}" ] || [ -z "${CLAUDE_PLUGIN_ROOT:-}${DELTA_AGENT_SESSION_ID:-}" ] || return 0
+	_dcc_pid="${1:-$$}" _dcc_n=0 _dcc_first=""
+	while [ -n "$_dcc_pid" ] && [ "$_dcc_pid" -gt 1 ] 2>/dev/null && [ "$_dcc_n" -lt 32 ]; do
+		_dcc_line=$(ps -o ppid= -o args= -p "$_dcc_pid" 2>/dev/null) || return 0
+		read -r _dcc_pid _dcc_cmd _dcc_arg _dcc_rest <<-LINE
+			$_dcc_line
+		LINE
+		_dcc_name=$(_delta_agent_name "$_dcc_cmd") || _dcc_name=""
+		[ "$_dcc_name:$_dcc_arg" = codex:app-server ] && _dcc_name=server
+		case "$_dcc_name:$_dcc_first" in
+			server:codex | codex:codex | claude:codex | pi:codex | opencode:codex) printf 'nested'; return 0 ;;
+			server:*) printf 'shared'; return 0 ;;
+			:*) ;;
+			*:) _dcc_first=$_dcc_name ;;
+		esac
+		_dcc_n=$((_dcc_n + 1))
+	done
+}
+
+# delta_codex_open <conversation> — is it open in some codex? codex (since 0.149)
+# keeps a lock file for as long as it is, and until a minute after the last codex
+# that showed it went to another. 1 when it is not, 2 when there is no telling.
+# The conversation in which codex thinks up a title never has one.
+delta_codex_open() {
+	[ -d "${CODEX_HOME:-$HOME/.codex}/thread-writer-locks" ] || return 2
+	[ -e "${CODEX_HOME:-$HOME/.codex}/thread-writer-locks/$1.lock" ]
 }

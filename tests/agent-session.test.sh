@@ -53,6 +53,8 @@ print "\ndelta_agent_session_id"
 eq "claude reads CLAUDE_CODE_SESSION_ID" c-1 "$(CLAUDE_CODE_SESSION_ID=c-1 under claude delta_agent_session_id)"
 eq "pi reads PI_SESSION_ID"              p-1 "$(PI_SESSION_ID=p-1 under pi delta_agent_session_id)"
 eq "codex reads CODEX_THREAD_ID"         x-1 "$(CODEX_THREAD_ID=x-1 under codex delta_agent_session_id)"
+eq "a codex subagent belongs to its session" x-1 \
+	"$(CODEX_THREAD_ID=sub CODEX_SESSION_ID=x-1 under codex delta_agent_session_id)"
 eq "opencode reads OPENCODE_SESSION_ID"  o-1 "$(OPENCODE_SESSION_ID=o-1 under opencode delta_agent_session_id)"
 eq "a variable leaked from another agent is not read" "" \
 	"$(CLAUDE_CODE_SESSION_ID=leaked under pi delta_agent_session_id)"
@@ -62,6 +64,27 @@ eq "an explicit handoff beats everything" h-1 \
 	"$(DELTA_AGENT_SESSION_ID=h-1 PI_SESSION_ID=p-3 under pi delta_agent_session_id)"
 eq "no recognisable ancestor falls back to whichever is set" p-4 \
 	"$(PI_SESSION_ID=p-4 zsh -c ". $SCRIPTS/lib/agent-session.sh; delta_agent_self() { return 1 }; delta_agent_session_id")"
+
+# ─── delta_codex_caller ──────────────────────────────────────────────
+
+print "\ndelta_codex_caller"
+# A server is a codex whose first argument is app-server: here a script of that name.
+print -r -- '"$@"; :' > "$TMPROOT/app-server"
+L="$SCRIPTS/lib/agent-session.sh"
+for sh in sh bash zsh; do
+	ask=($sh -c ". '$L'; delta_codex_caller")
+	eq "$sh: under codex's shared server" shared "$(cd "$TMPROOT" && "$FAKE/codex" app-server "$ask[@]")"
+	eq "$sh: …which a codex started" shared \
+		"$(cd "$TMPROOT" && "$FAKE/codex" -c '"$0" app-server "$@"; :' "$FAKE/codex" "$ask[@]")"
+	eq "$sh: under a codex of its own" "" "$("$FAKE/codex" -c '"$@"; :' x "$ask[@]")"
+	eq "$sh: under a codex that the server runs" nested \
+		"$(cd "$TMPROOT" && "$FAKE/codex" app-server "$FAKE/codex" -c '"$@"; :' x "$ask[@]")"
+	eq "$sh: under a codex that claude runs" nested "$("$FAKE/claude" -c '"$@"; :' x "$FAKE/codex" -c '"$@"; :' x "$ask[@]")"
+	eq "$sh: under another agent that codex runs" shared \
+		"$(cd "$TMPROOT" && "$FAKE/codex" app-server "$FAKE/claude" -c '"$@"; :' x "$ask[@]")"
+done
+eq "the hooks of another agent do not pay for the walk" "" \
+	"$(cd "$TMPROOT" && CLAUDE_PLUGIN_ROOT=x "$FAKE/codex" app-server "$ask[@]")"
 
 # ─── _record_agent_session ───────────────────────────────────────────
 

@@ -274,6 +274,47 @@ eq "nor does a message that quotes an interrupt" 1 "$(sent)"
 reset; turns; print -r -- "not json" > "$CODEX_HOME/sessions/2027/01/01/rollout-2027-01-01T11-23-50-thread-1.jsonl"; tick >/dev/null
 eq "a file it cannot read leaves the queue in use" 1 "$(sent)"
 
+print "\nwhen the pane may show another conversation"
+zmodload zsh/datetime
+# aged <file> <seconds> — as if last written that long ago. locked <conversation>
+# <seconds> — open since then, which is what codex's lock files say.
+aged()   { touch "$1"; TZ=UTC touch -t "$(TZ=UTC strftime %Y%m%d%H%M.%S $(( EPOCHSECONDS - $2 )))" "$1" }
+locked() { mkdir -p "$CODEX_HOME/thread-writer-locks"; aged "$CODEX_HOME/thread-writer-locks/$1.lock" $2 }
+# used <seconds> <event>… — the last turn of thread-1 was that long ago.
+used()   { turns "${@:2}"; aged "$CODEX_HOME"/sessions/2027/01/01/*-thread-1.jsonl $1 }
+for w in polite eager; do
+	reset; print $w > "$LOG/wake"; used 300 $started $complete; locked other 300; out=$(tick)
+	eq "$w: a closed conversation is sent nothing" 0 "$(sent)"
+	eq "$w: …nor is anything typed, as the pane is not the manager's" "" "$(<"$LOG/keys")"
+	eq "$w: …and the event stays pending" 2 "$(pinged)"
+	contains "$w: …which is logged, with the reason" "the codex conversation that ran 'init' is closed" "$(<"$(apex_events_file $MGR)")"
+	locked thread-1 0; tick >/dev/null; eq "$w: once it is resumed the event is sent" 1 "$(sent)"
+
+	reset; print $w > "$LOG/wake"; used 300 $started $complete; locked thread-1 300; tick >/dev/null
+	eq "$w: one that is open is sent it" 1 "$(sent)"
+
+	reset; print $w > "$LOG/wake"; used 300 $started $complete; locked thread-1 300; locked other 5; tick >/dev/null
+	eq "$w: with a later one just opened, it waits" "0 2" "$(sent) $(pinged)"
+	eq "$w: …typing nothing" "" "$(<"$LOG/keys")"
+	locked other 70; tick >/dev/null; eq "$w: …until the first would have closed" 1 "$(sent)"
+	locked other 60; _apex_watch_save $MGR "{\"codex_seen\":$EPOCHSECONDS}"; settled 4; tick >/dev/null
+	eq "$w: …once for each" 2 "$(sent)"
+
+	reset; print $w > "$LOG/wake"; used 5 $started $complete; locked thread-1 300; locked other 70; tick >/dev/null
+	eq "$w: that is a minute after its last turn" 0 "$(sent)"
+	reset; print $w > "$LOG/wake"; used 300 $started; locked thread-1 300; locked other 200; tick >/dev/null
+	eq "$w: …and not while one is running" 0 "$(sent)"
+done
+reset; used 5 $started $complete; locked other 400; locked thread-1 300; tick >/dev/null
+eq "one that was opened earlier does not matter" 1 "$(sent)"
+reset; used 300 $started $complete; locked thread-1 300; locked other 5
+print -r -- '{"status":"idle","seq":3,"pinged_seq":2,"pair_message":"","agent_session_id":"other"}' > "$(apex_member_file $MGR w:%7)"; tick >/dev/null
+eq "nor does a member's own" 1 "$(sent)"
+reset; used 300 $started $complete; tick >/dev/null
+eq "a codex without lock files is sent the event" 1 "$(sent)"
+reset; locked other 5; tick >/dev/null
+eq "so is one whose conversation is kept somewhere else" 1 "$(sent)"
+
 print "\nwhen nothing can be delivered"
 for why in "a failed call" "no conversation"; do
 	reset; screen unknown; print /dev/pts/1 > "$LOG/clients"; print /dev/pts/2 >> "$LOG/clients"
@@ -399,6 +440,10 @@ contains "when nothing can be delivered it says so, and since when" "Wakes: NOT 
 contains "…and why" "'codex queue' failed (exit 1), and codex's input box is not recognised on screen" "$(wakes)"
 lacks "…and not that it types" TYPED "$(wakes)"
 _cmd_pending --mark-delivered >/dev/null 2>&1; lacks "…until the events are taken" "NOT WORKING" "$(wakes)"
+reset; used 300 $started $complete; locked other 300
+contains "a closed conversation is reported before there are events" "Wakes: NONE. The codex conversation that ran 'init' is closed (thread-1)" "$(_cmd_pending --mark-delivered >/dev/null 2>&1; wakes)"
+tick >/dev/null; settled 4; tick >/dev/null
+contains "…and with them as what holds them" "  the codex conversation that ran 'init' is closed." "$(wakes)"
 reset; record '{"session":"mgr","agent":"codex"}'
 contains "so is having no conversation" "No codex conversation is on record" "$(wakes)"
 

@@ -135,6 +135,28 @@ out=$(run -a pi DELTA_AGENT_MANAGED=1 DELTA_AGENT_RESUME=abc123 DELTA_AGENT_PROM
 eq "a resume id beats the task prompt" "pi --session abc123" "$(cat "$STUB_LOG")"
 
 print ""
+print "codex: a member has no part in the server that all codexes share (#125)"
+
+# What `codex --help` lists: this one has the option, the stub above does not.
+NEWER="$TMPROOT/newer"; mkdir -p "$NEWER"
+cat > "$NEWER/codex" <<'STUB'
+#!/usr/bin/env zsh
+[[ ${1:-} == --help ]] && { print "      --no-daemon"; exit 0 }
+print -r -- "codex ${(j: :)@}" >> "$STUB_LOG"
+STUB
+chmod +x "$NEWER/codex"
+newer() { PATH="$NEWER:$PATH" run -a codex "$@" >/dev/null; cat "$STUB_LOG" }
+eq "it is started with --no-daemon" "codex --model m --no-daemon GitHub issue #68." \
+	"$(newer DELTA_AGENT_MANAGED=1 DELTA_AGENT_MODEL=m DELTA_AGENT_PROMPT='GitHub issue #68.')"
+eq "and so it is resumed" "codex resume abc123 --no-daemon" "$(newer DELTA_AGENT_MANAGED=1 DELTA_AGENT_RESUME=abc123)"
+eq "not twice" "codex --no-daemon task" "$(newer DELTA_AGENT_MANAGED=1 DELTA_AGENT_FLAGS=--no-daemon DELTA_AGENT_PROMPT=task)"
+eq "nor with --remote, which codex refuses" "codex --remote ws://h task" \
+	"$(newer DELTA_AGENT_MANAGED=1 DELTA_AGENT_FLAGS='--remote ws://h' DELTA_AGENT_PROMPT=task)"
+eq "a codex that a human opens is left alone" "codex task" "$(newer DELTA_AGENT_PROMPT=task)"
+run -a codex DELTA_AGENT_MANAGED=1 DELTA_AGENT_PROMPT=task >/dev/null
+eq "an older codex is not given an option it does not know" "codex task" "$(tail -n 1 "$STUB_LOG")"
+
+print ""
 print "delta_agent_exec: resume by id needs an adapter that reads it"
 
 # The guard stays for the next adapter: one that ignores DELTA_AGENT_RESUME
