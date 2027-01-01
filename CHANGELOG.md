@@ -8,7 +8,7 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - **Nothing is typed into a codex pane unless its empty input box is on screen.**
   codex's approval dialog was not recognised, so a typed message could approve a
   command. `send` and pair relays now say why they typed nothing, a draft in a
-  codex member's box is left alone, `status` shows a codex approval as
+  codex member's box is left alone unless apex left it there, `status` shows a codex approval as
   `permission-prompt`, and `polite` holds a codex manager's ping back while it asks.
 - `send` to a codex member whose codex has no `queue` command falls back to typing
   instead of failing.

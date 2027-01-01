@@ -1084,7 +1084,9 @@ input box:
   draws its approval dialogs and menus with another caret and in many shapes, and
   Enter in one could approve a command. So unless apex recognises codex's own box,
   with the cursor in it and nothing typed, `send` and pair relays type nothing and
-  say why. A draft is not cleared there. This goes for a codex member whose
+  say why. A draft is not cleared there, except what apex itself left unsent
+  (`[apex from:…`). A pane of an unknown agent that shows codex's box or
+  something like its dialogs is treated the same. This goes for a codex member whose
   `codex queue` fails, including a codex that has no such command.
 - **`status` reads codex's approval dialog off the pane** (command and file edit
   approvals, as codex 0.180.0 draws them) and shows
