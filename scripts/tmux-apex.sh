@@ -84,7 +84,7 @@ _cur_session() {
 # set, so nudge the cache after registering or releasing a member.
 _refresh_agent_icons() {
 	[[ -n ${1:-} ]] || return 0
-	"${0:A:h}/agent-icons-refresh.sh" "$1" >/dev/null 2>&1 || true
+	"${SCRIPTS}/agent-icons-refresh.sh" "$1" >/dev/null 2>&1 || true
 }
 
 # Member identity is "<session>:<pane_id>" (e.g. "myworktree:%57"); a manager
@@ -1920,7 +1920,7 @@ _cmd_relink() {
 	tmux refresh-client -S 2>/dev/null
 }
 
-# ─── spawn───────────────────────────────────────────────────────────
+# ─── spawn ──────────────────────────────────────────────────────────
 
 # ─── autonomous-mode / permission-mode reconciliation (issue #43) ─────
 #
