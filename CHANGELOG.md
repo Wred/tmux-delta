@@ -5,6 +5,10 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- `reap` no longer holds back a member for unpushed commits because another PR
+  landed after its own was squash-merged. Commits up to the merged PR's head
+  count as merged; commits made after it, and uncommitted changes, still hold the
+  member.
 - **`reap` closes fewer sessions.** Never the manager's, none of your own, and
   none where a program or script of yours is running or suspended; it names those
   and says why. A member whose worktree the manager is in is not reaped at all.
