@@ -2592,6 +2592,7 @@ _cmd_relink() {
 		_apex_watch_start "$session"
 		return 0
 	fi
+	local -a matches=()
 	if [[ -n $pane ]] && [[ -n $(tmux show-option -p -t "$pane" -qv @apex_role 2>/dev/null) ]]; then
 		# Member already linked, unless the record could not be moved here (below).
 		local of member
@@ -2602,6 +2603,8 @@ _cmd_relink() {
 			_apex_member_back "$of" "$member" $started
 			return 0
 		fi
+		# Surer than the search below, which needs the folder and the conversation.
+		matches=("$(apex_member_file "$of" "$member")")
 	fi
 
 	# Manager? Only if the most recent manager-init/manager-stop event for
@@ -2637,8 +2640,7 @@ _cmd_relink() {
 	# conversation this is. Otherwise it is left for manual recovery (respawn).
 	[[ -z $pane ]] && return 0
 	local f wt old_key
-	local -a matches=()
-	for f in "$APEX_ROOT"/*/members/"${session}:"*.json(N); do
+	(( ${#matches} )) || for f in "$APEX_ROOT"/*/members/"${session}:"*.json(N); do
 		wt=$(jq -r '.worktree // empty' "$f" 2>/dev/null)
 		# Compare resolved paths: the recorded worktree and $PWD can be the same
 		# directory spelled differently (symlinked /tmp, doubled slashes).
@@ -5443,7 +5445,7 @@ _cmd_event() {
 	local session manager
 	session=$(_cur_member) || return 0
 	# The key of an earlier pane: relink could not move the record to this one.
-	if _is_member "$session" && [[ ${session#*:} != "$TMUX_PANE" ]]; then
+	if [[ -n ${TMUX_PANE:-} ]] && _is_member "$session" && [[ ${session#*:} != "$TMUX_PANE" ]]; then
 		_cmd_relink >/dev/null 2>&1
 		session=$(_cur_member)
 		[[ ${session#*:} == "$TMUX_PANE" ]] || return 0

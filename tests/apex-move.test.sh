@@ -1540,8 +1540,9 @@ drop now-ij Ij rev-ij
 
 # ─── a relink that cannot have its locks (issue #143) ────────────────
 
-# back_in <session> — the agent of a dead member is back in a new pane of it, $WP,
-# and while another process holds the lock of all moves, it is relinked.
+# back_in <session> [reviewer] — the agent of a dead member is back in a new pane of
+# it, $WP, and while another process holds the lock of all moves, it is relinked.
+# With a reviewer, the session has the record of one too.
 back_in() {
 	in_worktree "tree-$1"
 	tmux new-session -d -s "$1" -x 200 -y 50 -c "$TREE"
@@ -1549,6 +1550,8 @@ back_in() {
 	mkdir -p "$MEMBERS" "$APEX_ROOT/mgr/inbox"
 	jq -nc --arg wt "$TREE" --arg c "$1-conv" '{role:"worker", worktree:$wt, agent:"claude", issue:"1", review_pr:"",
 		status:"working", seq:3, pinged_seq:3, spawned_at:1, agent_session_id:$c}' > "$MEMBERS/$1:%999.json"
+	[[ -z ${2:-} ]] || jq '.role = "reviewer" | .issue = "" | .review_pr = "2" | .agent_session_id = "other"' \
+		"$MEMBERS/$1:%999.json" > "$MEMBERS/$1:%998.json"
 	print '{"text":"unread"}' > "$(inbox "$1:%999")"
 	start_agent "$WP"
 	command rm -rf "$H"; mkdir -p "$H"
@@ -1581,6 +1584,15 @@ eq "the next check has the message" unread "$( cd "$TREE" && TMUX_PANE=$WP read_
 eq "and the record is moved" "Il:$WP idle" "$(records Il) $(of "Il:$WP" .status)"
 contains "so that a send arrives" "Il:$WP" "$(apex send "Il:%999" hello 2>&1 || true)"
 drop Il
+
+print "\nthe same, in a folder of the worktree, and a reviewer has a record there too"
+back_in In reviewer
+free
+mkdir -p "$TREE/folder"
+# pi and Claude Code do not say which conversation asks.
+eq "the next check has the message" unread "$( cd "$TREE/folder" && TMUX_PANE=$WP read_inbox "In:$WP" )"
+eq "and the right record is moved" "worker reviewer" "$(of "In:$WP" .role) $(of "In:%998" .role)"
+drop In
 
 print "\nthe same, and its agent exits before the record is moved"
 back_in Im
