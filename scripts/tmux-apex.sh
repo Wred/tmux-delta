@@ -41,8 +41,9 @@
 #   handled  <path>.handled holds the count of leading lines already handled;
 #            everything after it is unread. Writers and `check` serialise on
 #            the flock <path>.lock. While the count cannot be saved (disk full,
-#            inbox/ not writable) `check` hands nothing over and exits 1, and the
-#            member record holds `inbox_stuck`, for `pending` to report.
+#            inbox/ or the lock not writable) `check` exits 1, and the member
+#            record holds `inbox_stuck`, for `pending` to report. Whatever it
+#            printed before exiting 1 is still unread: a reader discards it.
 #   moves    with the member, .handled and all, when its key changes: it is at
 #            the path of the key it has now (see _apex_member_move)
 #   read it  tmux-apex.sh check [--peek] [--json] <member>, by any key it had
@@ -3437,7 +3438,8 @@ _inbox_stuck() {
 }
 
 # _inbox_held <manager> <member> — how many unread messages are held back because
-# the read position cannot be saved. Nothing when none are.
+# the read position cannot be saved, or the inbox cannot be locked for `check`.
+# Nothing when none are.
 _inbox_held() {
 	local file seen total tmp ok=false
 	file=$(apex_inbox_file "$1" "$2")
@@ -3446,7 +3448,9 @@ _inbox_held() {
 	[[ $seen == <-> ]] || seen=0
 	total=$(wc -l < "$file")
 	(( total > seen )) || return 0
-	if tmp=$(mktemp "$file.probe.XXXXXX" 2>/dev/null); then
+	# A lock that is only busy is writable.
+	if [[ ( ! -e $file.lock || -w $file.lock ) ]] \
+		&& tmp=$(mktemp "$file.probe.XXXXXX" 2>/dev/null); then
 		print -r -- "$total" 2>/dev/null > "$tmp" && ok=true
 		rm -f "$tmp"
 	fi
@@ -3479,7 +3483,13 @@ _cmd_check() {
 	[[ -f $file ]] || return 0
 	# Fail rather than read unlocked: a racing second reader would hand the
 	# same messages over twice, while a failed check leaves them unread.
-	_inbox_take "$manager" "$member" || _die "check: could not lock $file"
+	if ! _inbox_take "$manager" "$member"; then
+		# A lock that will not open holds the messages back like a position
+		# that cannot be saved. One that is only busy does not.
+		$peek || [[ -z $(_inbox_held "$manager" "$member") ]] \
+			|| _inbox_stuck "$manager" "$member"
+		_die "check: could not lock $file"
+	fi
 	file=$_INBOX
 	seen=$(cat "$file.handled" 2>/dev/null) || seen=0
 	[[ $seen == <-> ]] || seen=0
@@ -5622,7 +5632,7 @@ _cmd_status() {
 			printf '  %-32s %s\n' "${r%%$'\t'*}" "${r#*$'\t'}"
 		done
 		print "  The read position cannot be saved (disk full, or $(apex_dir "$manager")/inbox"
-		print "  not writable). The messages arrive once it can."
+		print "  or a lock file in it not writable). The messages arrive once it can."
 	fi
 
 	# Said here, not only in --json, because a member in a stricter mode than
@@ -5894,7 +5904,8 @@ _cmd_pending() {
 		# write: an event that cannot be marked would be handed over on every
 		# call (issue #121).
 		if $mark && ! apex_member_merge_existing "$manager" "$s" '{}'; then
-			(( ++held ))
+			# One that was reaped since has nothing left to report.
+			! apex_member_exists "$manager" "$s" || (( ++held ))
 			continue
 		fi
 
@@ -5915,7 +5926,7 @@ _cmd_pending() {
 		stuck=$(apex_member_get "$manager" "$s" inbox_stuck) stuck_note="" stuck_new=""
 		! jq -e "$_APEX_REPORTABLE_JQ"'unreported_stuck' \
 			"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 || stuck_new=1
-		[[ -z $stuck ]] || stuck_note=" Messages to it are held back: it cannot save how far it has read (disk full, or $(apex_dir "$manager")/inbox not writable). They arrive once it can."
+		[[ -z $stuck ]] || stuck_note=" Messages to it are held back: it cannot save how far it has read (disk full, or $(apex_dir "$manager")/inbox or a lock file in it not writable). They arrive once it can."
 
 		# Marked as gone, but an agent is running: drop the mark, and the member
 		# with it unless something else is to report. Left on, it would be

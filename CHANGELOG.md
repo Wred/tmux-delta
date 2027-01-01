@@ -5,6 +5,10 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- pi and opencode members no longer get a message that `check` could not mark as
+  handled, which then arrived a second time. A member whose inbox lock file cannot be
+  written is now reported as having its messages held back, and a member reaped while
+  `pending` runs is no longer counted as one.
 - **Another codex session no longer ends a codex manager's role or changes another
   pane's status.** codex 0.180 runs the hooks and commands of all open codex sessions
   in one shared server, as if they came from the pane that started it. Apex now goes by
