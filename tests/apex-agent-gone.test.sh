@@ -85,6 +85,8 @@ new_member() {
 	REC="$APEX_ROOT/mgr/members/$KEY.json"
 	apex _register-member "$PANE" mgr worker issue:1 "$WT" "" "" autonomous claude "" 1 "" >/dev/null 2>&1 || true  # no client to redraw
 	start_agent "$PANE"
+	# It has taken a turn: one that has not is given time to launch.
+	patch '.status = "idle" | .seq = 1 | .pinged_seq = 1'
 }
 start_agent() {
 	tmux send-keys -t "$1" "$AGENT" Enter
@@ -172,6 +174,29 @@ eq "a shell script in the foreground" needs-attention "$(state)"
 tmux send-keys -t "$PANE" C-c
 wait_cmd "$PANE" zsh
 
+print "\nsuspended under a name that is no agent's"
+cp "$BIN/claude" "$BIN/otherwise"
+tmux send-keys -t "$PANE" "$BIN/otherwise -e 'sleep 600'" Enter
+wait_cmd "$PANE" otherwise
+tmux send-keys -t "$PANE" C-z
+wait_cmd "$PANE" zsh
+eq "is not gone" needs-attention "$(state)"
+tmux send-keys -t "$PANE" "kill -9 %1" Enter
+sleep 0.5
+
+print "\nkilled, leaving a node child on the tty"
+cp "$BIN/claude" "$BIN/node"
+tmux send-keys -t "$PANE" "$BIN/claude -e 'exec(\"$BIN/node\", \"-e\", \"sleep 600\") unless fork; sleep 600'" Enter
+wait_cmd "$PANE" claude
+sleep 0.5
+kill_agent "$PANE"
+eq "the child is still there" yes \
+	"$(ps -o comm= -t "${$(tmux display-message -p -t "$PANE" '#{pane_tty}')#/dev/}" | grep -qx node && print yes)"
+eq "the agent is gone all the same" exited "$(state)"
+patch '.agent = "pi"'
+eq "a member that is a node script keeps the benefit of the doubt" needs-attention "$(state)"
+patch '.agent = "claude"'
+
 print "\nrecover, with the pane still there"
 out=$(apex recover)
 contains "offers it" "$KEY  — role=worker" "$out"
@@ -193,6 +218,58 @@ eq "an agent in the old pane does not take the record" "yes " \
 	"$([[ -f $REC ]] && print yes) $(tmux show-option -p -t "$old" -qv @apex_role)"
 retire
 
+print "\nrestarted by hand in another pane, the old shell still there"
+new_member g
+kill_agent "$PANE"
+old=$PANE
+PANE=$(tmux split-window -t g -P -F '#{pane_id}' -c "$WT")
+start_agent "$PANE"
+( cd "$WT" && TMUX_PANE=$PANE apex relink --agent-session s >/dev/null 2>&1 ) || true
+KEY="g:$PANE" REC="$APEX_ROOT/mgr/members/g:$PANE.json"
+eq "takes the record with it" yes "$([[ -f $REC ]] && print yes)"
+eq "and the role off the old pane" "" "$(tmux show-option -p -t "$old" -qv @apex_role)"
+eq "so there is nothing to recover" "Nothing to recover." "$(apex recover)"
+retire
+
+# no_variables <label> <output> — none of the loop's own `name=value` lines.
+no_variables() {
+	eq "$1" "" "$(print -r -- "$2" | grep -E '^[a-z_]+=' || true)"
+}
+
+print "\nrecover of two members"
+# The second comes back while the first is being recovered: splitting the first's
+# new pane is where that is made to happen.
+print -r -- "#!/bin/sh
+if [ \"\$1\" = split-window ] && [ -f '$TMPROOT/comeback' ]; then
+  read -r pane how < '$TMPROOT/comeback'; rm '$TMPROOT/comeback'
+  '$REAL_TMUX' -S '$SOCK' send-keys -t \"\$pane\" \"$BIN/claude -e 'sleep 600'\" Enter
+  until [ \"\$('$REAL_TMUX' -S '$SOCK' display-message -p -t \"\$pane\" '#{pane_current_command}')\" = claude ]; do sleep 0.1; done
+fi
+exec '$REAL_TMUX' -S '$SOCK' -f /dev/null \"\$@\"" > "$BIN/tmux"
+new_member h; first=$KEY first_pane=$PANE
+new_member i; second=$KEY second_pane=$PANE
+kill_agent "$first_pane"; kill_agent "$second_pane"
+out=$(apex recover)
+contains "offers both" "$second  — role=worker" "$out"
+no_variables "and prints only that" "$out"
+print -r -- "$second_pane now" > "$TMPROOT/comeback"
+out=$(apex recover --yes 2>&1) || true
+contains "the one that came back is left alone" "Skipped $second: its pane has an agent again" "$out"
+eq "with its role" worker "$(tmux show-option -p -t "$second_pane" -qv @apex_role)"
+eq "and no second pane" 1 "$(tmux list-panes -t i -F x | wc -l | tr -d ' ')"
+no_variables "no variables with --yes" "$out"
+tmux kill-session -t h; tmux kill-session -t i
+command rm -f "$APEX_ROOT"/mgr/members/[hi]:*.json(N)
+
+new_member j; first_pane=$PANE
+new_member k; second_pane=$PANE
+kill_agent "$first_pane"; kill_agent "$second_pane"
+out=$(apex recover --yes 2>&1) || true
+eq "two restarted" 2 "$(print -r -- "$out" | grep -c '^Recovered ')"
+no_variables "no variables there either" "$out"
+tmux kill-session -t j; tmux kill-session -t k
+command rm -f "$APEX_ROOT"/mgr/members/[jk]:*.json(N)
+
 print "\nstill launching"
 new_member e
 kill_agent "$PANE"
@@ -210,6 +287,7 @@ out=$(apex pending)
 contains "the ping says so too" "status=attention(agent-exited)" "$out"
 contains "with why" "its pane is gone" "$out"
 contains "status lists it" "its pane is gone" "$(apex status)"
+eq "and its JSON does not call it idle" exited "$(state)"
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

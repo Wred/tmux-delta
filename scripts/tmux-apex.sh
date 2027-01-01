@@ -153,12 +153,14 @@ _agent_pane() {
 
 # Only ever send keys into a pane that is actually running an interactive agent —
 # sending into a shell would execute the message as a command.
+# pi is a node script — `node` on macOS, its process title `pi` where tmux
+# reports that instead. opencode is its own binary.
+typeset -g _APEX_AGENT_CMDS="node claude codex gemini pi opencode"
+
 _agent_cmds() {
 	local allow
 	allow=$(tmux show-option -gqv @tmux_delta_apex_agent_cmds 2>/dev/null)
-	# pi is a node script — `node` on macOS, its process title `pi` where
-	# tmux reports that instead. opencode is its own binary.
-	print -r -- "${allow:-node claude codex gemini pi opencode}"
+	print -r -- "${allow:-$_APEX_AGENT_CMDS}"
 }
 
 _pane_is_agent() {
@@ -170,29 +172,36 @@ _pane_is_agent() {
 	(( ${allowed[(Ie)$cmd]} ))
 }
 
-# _pane_agent_exited <pane> — the pane is there but its agent is not: it is dead
-# (remain-on-exit), or back at a shell. Stricter than "not _pane_is_agent",
-# because `recover` starts another agent on the strength of it: the foreground
-# job must be all shells (a wrapper script reads as a shell too), and no agent
-# may be on the tty at all (a suspended one is still there). Anything that
-# cannot be read counts as still running.
+# _pane_agent_exited <pane> <agent> — the pane is there but its agent is not: it
+# is dead (remain-on-exit), or back at a shell. Stricter than "not
+# _pane_is_agent", because `recover` starts another agent on the strength of it,
+# so anything in doubt counts as still running:
+#   - the foreground job must be all shells (a wrapper script reads as a shell);
+#   - nothing on the tty may be stopped, whatever its name: a suspended agent,
+#     or what it runs under, need not be called after it;
+#   - nothing on the tty may be named after <agent>. Not the whole agent list:
+#     a claude that died can leave `node` children behind. The other agents are
+#     node scripts themselves, and a name only the user's list has still counts.
 _pane_agent_exited() {
-	local pane="$1" cmd tty line comm
+	local pane="$1" agent="${2:-claude}" cmd tty line comm
 	[[ -n $pane ]] || return 1
 	[[ $(tmux display-message -p -t "$pane" '#{pane_dead}' 2>/dev/null) == 1 ]] && return 0
 	local -a shells=(sh bash zsh fish dash ash ksh mksh tcsh csh nu) f
 	cmd=$(tmux display-message -p -t "$pane" '#{pane_current_command}' 2>/dev/null)
 	(( ${shells[(Ie)$cmd]} )) || return 1
-	local -a agents=(${=$(_agent_cmds)})
-	(( ${agents[(Ie)$cmd]} )) && return 1
+	local -a listed=(${=$(_agent_cmds)}) defaults=(${=_APEX_AGENT_CMDS})
+	(( ${listed[(Ie)$cmd]} )) && return 1
+	local -a names=($agent ${listed:|defaults})
+	[[ $agent == claude ]] || names+=(node node-MainThread)
 	tty=$(tmux display-message -p -t "$pane" '#{pane_tty}' 2>/dev/null)
 	[[ $tty == /dev/* ]] || return 1
-	local -a procs=(${(f)"$(ps -o pgid=,tpgid=,comm= -t "${tty#/dev/}" 2>/dev/null)"})
+	local -a procs=(${(f)"$(ps -o pgid=,tpgid=,stat=,comm= -t "${tty#/dev/}" 2>/dev/null)"})
 	(( ${#procs} )) || return 1
 	for line in $procs; do
 		f=(${=line})
-		comm=${${f[3]#-}:t}
-		(( ${agents[(Ie)$comm]} )) && return 1
+		[[ $f[3] == [Tt]* ]] && return 1
+		comm=${${f[4]#-}:t}
+		(( ${names[(Ie)$comm]} )) && return 1
 		[[ $f[1] == $f[2] ]] && (( ! ${shells[(Ie)$comm]} )) && return 1
 	done
 	return 0
@@ -201,7 +210,7 @@ _pane_agent_exited() {
 # _member_agent_exited <manager> <member> — _pane_agent_exited for a member,
 # except while it is still launching: its pane is a shell until the agent execs.
 _member_agent_exited() {
-	_pane_agent_exited "$(_agent_pane "$2")" || return 1
+	_pane_agent_exited "$(_agent_pane "$2")" "$(apex_member_get "$1" "$2" agent)" || return 1
 	[[ $(apex_member_get "$1" "$2" status) == starting ]] || return 0
 	local since
 	since=$(apex_member_get "$1" "$2" recovered_at)
@@ -1338,7 +1347,7 @@ _member_facts() {
 		  attention_reason:$attn_reason, attention_detail:$attn_detail,
 		  pr_number:$pr, pr_state:$pr_state, pr_draft:$pr_draft, pr_icons:$icons,
 		  commits_ahead:$ahead, dirty:$dirty,
-		  agent: (if $exited then "exited"
+		  agent: (if $exited or ($alive | not) then "exited"
 		          elif $attention != "" then "needs-attention"
 		          elif $working != "" then "working" else "idle" end)}'
 }
@@ -1848,6 +1857,14 @@ _apex_manager_adopt_pane() {
 	apex_event "$session" "$(jq -nc --arg p "$pane" '{event:"manager-pane", agent_pane:$p}')"
 }
 
+# _apex_pane_release <pane> — stop a pane being a member, keeping the pane.
+_apex_pane_release() {
+	local opt
+	for opt in @apex_role @apex_session @apex_task @agent_present @agent_working @agent_needs_attention @agent_prompt; do
+		tmux set-option -u -p -t "$1" "$opt" 2>/dev/null || true
+	done
+}
+
 _cmd_relink() {
 	local session pane agent=""
 	while (( $# )); do
@@ -1931,11 +1948,12 @@ _cmd_relink() {
 		# Compare resolved paths: the recorded worktree and $PWD can be the same
 		# directory spelled differently (symlinked /tmp, doubled slashes).
 		[[ -n $wt && ${wt:A} != ${PWD:A} ]] && continue
-		# A record whose own pane is still a member is not looking for one:
+		# A record whose own pane still runs its agent is not looking for one:
 		# this is some other pane, such as the shell `recover` left behind.
 		old_key="${f:t:r}"
 		[[ ${old_key#*:} != "$pane" ]] && _member_alive "$old_key" \
-			&& [[ -n $(tmux show-option -p -t "${old_key#*:}" -qv @apex_role 2>/dev/null) ]] && continue
+			&& [[ -n $(tmux show-option -p -t "${old_key#*:}" -qv @apex_role 2>/dev/null) ]] \
+			&& ! _member_agent_exited "${f:h:h:t}" "$old_key" && continue
 		matches+=("$f")
 	done
 	(( ${#matches} == 1 )) || return 0
@@ -1966,6 +1984,8 @@ _cmd_relink() {
 	if [[ $old_key != $new_key ]]; then
 		mv -f "$f" "$(apex_member_file "$manager" "$new_key")" 2>/dev/null
 		apex_member_lock_forget "$manager" "$old_key"
+		# One left behind with its agent gone is no longer the member.
+		_member_alive "$old_key" && _apex_pane_release "${old_key#*:}"
 	fi
 	# The pane had no role, so the agent that raised a prompt on record is gone.
 	# SessionStart drops it too, but may have run before the role was back.
@@ -5597,17 +5617,18 @@ _cmd_recover() {
 	source "${SCRIPTS}/lib/agent-launch.sh"
 
 	local -a plan=()
-	local s
+	# Declared here, not in the loops: a bare `local` for a name that already
+	# is one prints its value.
+	local s exited wt role mode model perm agent profile issue pr sid task session note recorded p dup
 	for s in ${(f)"$(apex_members "$manager")"}; do
 		[[ -z $s ]] && continue
 		(( ${#want} )) && [[ ${want[(Ie)$s]} == 0 ]] && continue
-		local exited=""
+		exited=""
 		if _member_alive "$s"; then
 			_member_agent_exited "$manager" "$s" || continue
 			exited=$(_member_pane "$s")
 		fi
 
-		local wt role mode model perm agent profile issue pr sid task session note
 		wt=$(apex_member_get "$manager" "$s" worktree)
 		role=$(apex_member_get "$manager" "$s" role);  [[ -z $role ]] && role=worker
 		mode=$(apex_member_get "$manager" "$s" mode)
@@ -5637,7 +5658,7 @@ _cmd_recover() {
 		# `recover --yes` would stack another pane. Fall back to "any pane in
 		# this session that is already an apex member".
 		if _session_alive "$session"; then
-			local p dup=""
+			dup=""
 			for p in ${(f)"$(tmux list-panes -t "$session" -F '#{pane_id}' 2>/dev/null)"}; do
 				[[ $p == "$exited" ]] && continue
 				if [[ -n $task ]]; then
@@ -5663,7 +5684,6 @@ _cmd_recover() {
 		# for codex and opencode the guess is "newest in this worktree", which a
 		# worker and its reviewer share. Only a recorded id the store no longer
 		# has is re-derived, and the record corrected.
-		local recorded
 		recorded=$(apex_member_get "$manager" "$s" agent_session_id)
 		if _agent_session_exists "$agent" "$wt" "$recorded"; then
 			sid="$recorded"
@@ -5692,12 +5712,24 @@ _cmd_recover() {
 		return
 	fi
 
-	local row
+	local row system prompt inner pane born
 	for row in "${plan[@]}"; do
 		local -a f=("${(@s:	:)row}")
 		local old_key="${f[1]}" session="${f[2]}" wt="${f[3]}" role="${f[4]}" task="${f[5]}"
 		local sid="${f[6]}" agent="${f[7]}" mode="${f[8]}" model="${f[9]}" perm="${f[10]}"
 		local profile="${f[11]}" issue="${f[12]}" pr="${f[13]}" exited="${f[14]}"
+
+		# The plan may be minutes old by now: nudging each member before this one
+		# takes a while, and someone may have brought this one back.
+		if [[ ! -f $(apex_member_file "$manager" "$old_key") ]]; then
+			print "Skipped $old_key: its record has moved since the plan was made"
+			continue
+		fi
+		if [[ -n $exited ]] && _member_alive "$old_key" \
+			&& ! _member_agent_exited "$manager" "$old_key"; then
+			print "Skipped $old_key: its pane has an agent again"
+			continue
+		fi
 
 		# Pane width follows the shape of the session, so a recovered layout is
 		# the layout the human is used to: a session we just made gets the
@@ -5711,7 +5743,7 @@ _cmd_recover() {
 			pct=$DELTA_AGENT_PANE_PCT_NEW
 		fi
 
-		local system prompt inner pane adapter="${SCRIPTS}/lib/agent-adapter.sh"
+		local adapter="${SCRIPTS}/lib/agent-adapter.sh"
 		system=$(delta_managed_prompt "$role" "$manager")
 		prompt=$(delta_task_prompt "$issue" "$pr" "$mode" "$agent")
 		inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$wt" "$adapter" "$sid" 1)
@@ -5723,17 +5755,11 @@ _cmd_recover() {
 		fi
 		tmux set-option -t "$session" @agent_pane "$pane" 2>/dev/null
 		# The old pane keeps its scrollback but stops being the member.
-		if [[ -n $exited ]]; then
-			local opt
-			for opt in @apex_role @apex_session @apex_task @agent_present @agent_working @agent_needs_attention @agent_prompt; do
-				tmux set-option -u -p -t "$exited" "$opt" 2>/dev/null
-			done
-		fi
+		[[ -n $exited ]] && _apex_pane_release "$exited"
 
 		# `reap` compares spawned_at with when the member's PR closed, so it
 		# stays the original one: a PR that merged while the member was down is
 		# still its own. Read before registering, which overwrites it.
-		local born
 		born=$(apex_member_get "$manager" "$old_key" spawned_at)
 
 		# New pane, new member key. Registration writes the fresh record (and
