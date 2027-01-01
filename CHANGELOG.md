@@ -5,6 +5,11 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- A member's message is no longer lost when `check` cannot print it (full disk,
+  `jq` failing, reader gone): it stays unread, the manager is told, and it arrives
+  later. Plain `check` no longer drops the messages after an inbox line that is
+  not valid JSON. pi and opencode members now get a backlog over 1 MiB
+  whole.
 - **`reap` no longer deletes ignored files without saying so.** An ignored file
   that the main tree does not have, with the same content, now holds the member,
   unless it is in an ignored directory that a rule names or that ignores itself,
