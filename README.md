@@ -1346,6 +1346,10 @@ under a narrow `remote.origin.fetch` — exactly the member whose work is at sta
 as long as any live member's record names it, whatever its session is called now,
 and `reap` says who is using it.
 
+A member whose worktree the manager is in (where `reap` runs, or a pane of the
+manager's session) is not reaped at all, `--force` or not. Its record stays, so
+run `reap` again once the manager has left.
+
 `reap` closes a finished member's own pane, and then a session only when all of
 this holds; otherwise it leaves it open and says why, in the dry run too:
 
@@ -1353,12 +1357,17 @@ this holds; otherwise it leaves it open and says why, in the dry run too:
   (`@delta_session_dir`), so a rename changes nothing, and one of your own stays,
   wherever it was started or moved to. A session from before the mark counts only
   if an apex spawn made it in that worktree for the task being reaped. Any other
-  older one stays, including one `recover` made; close it yourself.
+  older one stays, including one `recover` made, and that of a pair from before
+  the mark whose worker and reviewer were reaped in separate runs.
 - **It is not the manager's.**
 - **Nothing else runs in it.** A pane with a program or script of yours keeps the
-  session open. A shell at its prompt does not, nor does the editor tmux-delta
-  started beside the agent. Programs run from inside that editor, and background
-  jobs of a shell, are not seen.
+  session open, suspended ones included, and so does a pane that cannot be
+  checked. A shell at its prompt does not, nor does the editor tmux-delta started
+  beside the agent. Programs run from inside that editor, and background jobs of
+  a shell, are not seen.
+
+The worktree and the record are gone by then, so a later `reap` does not come
+back to a session left open: close it yourself, with the command `reap` prints.
 
 Deleting a worktree in the picker yourself closes its session as before.
 

@@ -6076,42 +6076,60 @@ _session_made_for() {
 	[[ $v == CODING_AGENT_PR=?* && $tasks == *" pr:${v#*=} "* ]]
 }
 
-# _pane_runs_editor <pane pid> — is the editor tmux-dev-layout.sh started running
-# there? That script waits for its editor, so it is still there while it runs.
-_pane_runs_editor() {
-	local pid ppid args
-	local -A parent=()
-	local -a scripts=()
-	ps -A -o pid=,ppid=,args= 2>/dev/null | while read -r pid ppid args; do
-		parent[$pid]=$ppid
-		[[ $args != (|*/)zsh\ (|*/)tmux-dev-layout.sh ]] || scripts+=($pid)
-	done
-	for pid in $scripts; do
-		while [[ -n $pid ]] && (( pid > 1 )); do
-			[[ $pid != "$1" ]] || return 0
-			pid=$parent[$pid]
-		done
-	done
-	return 1
-}
-
 # _pane_busy <pane> — what runs in it that closing it would end, or nothing for a
-# shell at its prompt and for the editor tmux-delta started.
+# shell at its prompt and for the editor tmux-delta started. A pane is idle only
+# if everything needed to say so was read and agrees.
 _pane_busy() {
-	local dead pid cmd shell pgid tpgid
-	IFS=: read -r dead pid cmd <<< "$(tmux display-message -p -t "$1" \
-		'#{pane_dead}:#{pane_pid}:#{pane_current_command}' 2>/dev/null)"
+	local info dead pane_pid tty cmd shell
+	info=$(tmux display-message -p -t "$1" \
+		'#{pane_dead}:#{pane_pid}:#{pane_tty}:#{pane_current_command}' 2>/dev/null) || info=""
+	IFS=: read -r dead pane_pid tty cmd <<< "$info"
 	[[ $dead != 1 ]] || return 0
-	! _pane_runs_editor "$pid" || return 0
+
+	# What is on its terminal. Not cut to $COLUMNS: the editor is known by the end
+	# of a line.
+	local pid ppid pgid tpgid stat args own_pgid="" own_tpgid="" own_args=""
+	local -i stopped=0 editor=0
+	if [[ $dead == 0 && $pane_pid == <-> && $tty == /dev/* && -n $cmd ]]; then
+		ps -ww -o pid=,ppid=,pgid=,tpgid=,stat=,args= -t "${tty#/dev/}" 2>/dev/null \
+			| while read -r pid ppid pgid tpgid stat args; do
+				[[ $pid != "$pane_pid" ]] || own_pgid=$pgid own_tpgid=$tpgid own_args=$args
+				[[ $stat != [Tt]* ]] || stopped=1
+				# The script tmux-dev-layout.sh waits for its editor: while it has the
+				# terminal, that editor is what runs.
+				[[ $pgid != "$tpgid" || $args != (|*/)zsh\ (|*/)tmux-dev-layout.sh ]] || editor=1
+			done
+	fi
+	if [[ $own_pgid != <1-> || $own_tpgid != <1-> || -z $own_args ]]; then
+		print -r -- "could not be checked for what runs in it"
+		return
+	fi
+	# Of whatever name, as for _pane_agent_exited.
+	if (( stopped )); then
+		print -r -- "has a suspended program"
+		return
+	fi
+	(( ! editor )) || return 0
+
 	shell=$(tmux show-option -gqv default-shell 2>/dev/null)
-	if [[ $cmd != (sh|bash|zsh|fish|dash|ash|ksh|mksh|csh|tcsh|nu|elvish|xonsh|pwsh|${shell:t}) ]]; then
+	if (( ! ${_APEX_SHELLS[(Ie)$cmd]} )) && [[ $cmd != "${shell:t}" ]]; then
 		print -r -- "runs $cmd"
 		return
 	fi
-	# A script goes by the name of its shell. But it has the terminal, and a
-	# shell at its prompt keeps that to itself.
-	read -r pgid tpgid <<< "$(ps -o pgid=,tpgid= -p "$pid" 2>/dev/null)"
-	[[ -z $tpgid ]] || (( tpgid <= 0 || tpgid == pgid )) || print -r -- "runs something in $cmd"
+	# A script goes by the name of its shell. Started at a prompt, it has the
+	# terminal, which a shell at its prompt keeps to itself. As the pane's own
+	# command it is told by its arguments: a shell at a prompt has only options.
+	local -a words=(${=own_args})
+	shift words
+	local word
+	local -i own_command=0
+	for word in $words; do
+		# Not an option, or a group of short ones with -c in it.
+		[[ $word == [-+]* && ( $word == --* || $word != *c* ) ]] || own_command=1
+	done
+	if [[ $own_tpgid != "$own_pgid" ]] || (( own_command )); then
+		print -r -- "runs something in $cmd"
+	fi
 }
 
 # _session_stays <session id> <worktree> <tasks> [pane ...] — why reap must not
@@ -6121,9 +6139,13 @@ _pane_busy() {
 # When in doubt it stays: closing only a member's own pane loses nothing, and
 # what a closed session held is gone.
 _session_stays() {
-	local id=$1 wt=$2 tasks=$3 pane busy
+	local id=$1 wt=$2 tasks=$3 pane busy role
 	shift 3
-	if [[ $(tmux show-option -t "$id" -qv @apex_role 2>/dev/null) == manager ]]; then
+	if ! role=$(tmux show-option -t "$id" -qv @apex_role 2>/dev/null); then
+		print -r -- "its role could not be read"
+		return
+	fi
+	if [[ $role == manager ]]; then
 		print -r -- "it is the manager's"
 		return
 	fi
@@ -6131,8 +6153,9 @@ _session_stays() {
 		print -r -- "nothing says tmux-delta made it for this worktree"
 		return
 	fi
-	local -a why=()
-	for pane in ${(f)"$(tmux list-panes -s -t "$id" -F '#{pane_id}' 2>/dev/null)"}; do
+	local -a why=() panes=(${(f)"$(tmux list-panes -s -t "$id" -F '#{pane_id}' 2>/dev/null)"})
+	(( ${#panes} )) || why=("its panes could not be read")
+	for pane in $panes; do
 		(( ! ${@[(Ie)$pane]} )) || continue
 		if [[ -n $(tmux show-option -p -t "$pane" -qv @apex_role 2>/dev/null) ]]; then
 			why+=("pane $pane is a member's")
@@ -6156,6 +6179,23 @@ _member_task() {
 _reap_own_pane() {
 	[[ $(_apex_pane_member "$1" "$(_member_pane "$2")") != "$(apex_member_key "$1" "$2")" ]] \
 		|| _member_pane "$2"
+}
+
+# _manager_in <manager> <worktree> — is the manager in that directory, or below
+# it: where `reap` runs, or a pane of its session that is not a member's?
+# Removing it would leave the manager with no repository to work from.
+_manager_in() {
+	[[ -n $2 && -d $2 ]] || return 1
+	local wt=${2:A} dir p
+	local -a dirs=("$PWD")
+	for p in ${(f)"$(_session_panes "$1")"}; do
+		[[ -n $(tmux show-option -p -t "$p" -qv @apex_role 2>/dev/null) ]] \
+			|| dirs+=("$(tmux display-message -p -t "$p" '#{pane_current_path}' 2>/dev/null)")
+	done
+	for dir in $dirs; do
+		[[ -z $dir || ( ${dir:A} != "$wt" && ${dir:A} != "$wt"/* ) ]] || return 0
+	done
+	return 1
 }
 
 # _reap_cleanup <worktree> — tear down a reaped member's worktree. Its sessions are
@@ -6196,7 +6236,8 @@ _cmd_reap() {
 
 	# By the keys they have now: cleaning up goes by the session in them.
 	local -a done_members=() held=() unknown=()
-	local s facts alive pr_state pr_unknown risk unclear
+	local -i in_use=0
+	local s facts alive pr_state pr_unknown risk unclear tree
 	for s in ${(f)"$(_apex_members_now "$manager")"}; do
 		[[ -z $s ]] && continue
 		if unclear=$(_member_unclear "$manager" "$s"); then
@@ -6214,6 +6255,14 @@ _cmd_reap() {
 		if [[ $alive == true && $pr_unknown == true ]]; then
 			unknown+=("$s")
 		elif [[ $alive == false || $pr_state == MERGED || $pr_state == CLOSED ]]; then
+			# Not even with --force, and the record stays, so that a later run can
+			# finish it.
+			tree=$(apex_member_get "$manager" "$s" worktree)
+			if _manager_in "$manager" "$tree"; then
+				(( ++in_use ))
+				print "  $s  — KEPT: the manager is in its worktree ($tree); run reap again once it is not."
+				continue
+			fi
 			risk=$(_reap_risk "$facts")
 			if [[ -n $risk ]] && ! $force; then
 				held+=("$s")
@@ -6243,7 +6292,7 @@ _cmd_reap() {
 	fi
 
 	if (( ${#done_members} == 0 )); then
-		if (( ${#held} )); then
+		if (( ${#held} || in_use )); then
 			print "\nNothing reaped."
 		elif (( ${#unknown} )); then
 			print "\nCould not determine PR state for ${#unknown} member(s); nothing else to reap."
@@ -6253,7 +6302,7 @@ _cmd_reap() {
 		return
 	fi
 
-	local wt id why pane user
+	local wt id why pane user name
 	if ! $yes; then
 		local -a going=()
 		local -A tasks=()
@@ -6327,7 +6376,10 @@ _cmd_reap() {
 		for id in $(_worktree_sessions "$wt"); do
 			why=$(_session_stays "$id" "$wt" "$tasks[$wt]")
 			if [[ -n $why ]]; then
-				print "  Left session $(tmux display-message -p -t "$id" '#S') open: $why."
+				name=$(tmux display-message -p -t "$id" '#S')
+				print "  Left session $name open: $why."
+				[[ $why == "it is the manager's" ]] \
+					|| print -r -- "  Once you are done with it: tmux kill-session -t ${(qq):-=$name}"
 			else
 				tmux kill-session -t "$id" 2>/dev/null || true
 			fi

@@ -42,6 +42,7 @@ SOCK="$TMPROOT/s"
 BIN="$TMPROOT/bin"; mkdir -p "$BIN"
 print -r -- "#!/bin/sh
 [ \"\$1\" = run-shell ] && exit 0
+case \"\$*\" in *set-option*@delta_session_dir*) [ ! -f '$TMPROOT/nomark' ] || exit 1 ;; esac
 exec '$REAL_TMUX' -S '$SOCK' -f /dev/null \"\$@\"" > "$BIN/tmux"
 # $TMPROOT/hook runs once, when the worktree is being removed.
 print -r -- "#!/bin/sh
@@ -56,6 +57,9 @@ case \"\$*\" in *__delta_agent__*) echo __delta_agent__=claude; exit 0 ;; esac
 exec '$BIN/claude' -e 'sleep 600'" > "$BIN/direnv"
 print -r -- "#!/bin/sh
 exit 1" > "$BIN/gh"
+print -r -- "#!/bin/sh
+case \"\$*\" in *tpgid=*) [ ! -f '$TMPROOT/nops' ] || exit 1 ;; esac
+exec '$(whence -p ps)' \"\$@\"" > "$BIN/ps"
 chmod +x "$BIN"/*
 export PATH="$BIN:$PATH"
 export XDG_CACHE_HOME="$TMPROOT/cache"
@@ -104,7 +108,7 @@ lib() {
 }
 # reap [--yes] — with the PR of every member merged.
 reap() {
-	( cd "$TMPROOT/repo" && lib '_reap_live_pr_state() { jq -c ".pr_state = \"MERGED\"" <<< "$1" }
+	( cd "${REAP_FROM:-$TMPROOT/repo}" && lib '_reap_live_pr_state() { jq -c ".pr_state = \"MERGED\"" <<< "$1" }
 		_cmd_reap "$@"' "$@" 2>&1 ) || true
 }
 
@@ -139,14 +143,15 @@ register() {
 
 # spawn <name> [old] — what a spawn leaves: a session in a worktree of that name,
 # the editor beside a registered agent. "old": one from before sessions were
-# marked. Sets S, ED (the editor's pane) and WP (the member's).
+# marked. Sets S, ED (the editor's pane) and WP (the member's). VIA, if set, is
+# another path to the worktree, for the session to be made with.
 spawn() {
 	worktree "$1"; S=$1
 	if [[ ${2:-} == old ]]; then
-		tmux new-session -d -s "$S" -x 200 -y 50 -c "$TREE"
+		tmux new-session -d -s "$S" -x 200 -y 50 -c "${VIA:-$TREE}"
 	else
-		( source "$SCRIPTS/lib/session-mark.sh" 2>/dev/null && delta_new_session "$S" "$TREE" ) \
-			|| tmux new-session -d -s "$S" -x 200 -y 50 -c "$TREE"
+		( source "$SCRIPTS/lib/session-mark.sh" 2>/dev/null && delta_new_session "$S" "${VIA:-$TREE}" ) \
+			|| tmux new-session -d -s "$S" -x 200 -y 50 -c "${VIA:-$TREE}"
 	fi
 	tmux set-environment -t "$S" CODING_AGENT_ISSUE 1
 	tmux set-environment -t "$S" CODING_AGENT_APEX_SESSION mgr
@@ -154,6 +159,9 @@ spawn() {
 	tmux send-keys -t "$ED" "$SCRIPTS/tmux-dev-layout.sh" Enter
 	wait_for "[[ -f \$MEMBERS/$S:\$(other_pane '=$S:' $ED).json ]]"
 	WP=$(other_pane "=$S:" "$ED")
+	# The picker records the path git has, not the one it came by.
+	local record="$MEMBERS/$S:$WP.json"
+	jq -c --arg wt "$TREE" '.worktree = $wt' "$record" > "$TMPROOT/record" && command mv "$TMPROOT/record" "$record"
 	wait_for "pgrep -f '$BIN/nvim' >/dev/null"
 }
 # reviewer — a second member in the same session. Sets RP.
@@ -290,23 +298,135 @@ spawn byhand
 eq "deletes the worktree and its session, as before" "no " "$(there "$TREE") $(sessions byhand)"
 clean byhand
 
-# ─── 1. the manager's own session ────────────────────────────────────
+# ─── idle only when everything says so ───────────────────────────────
+
+# suspend_editor — ctrl-z: the editor stops, and the shell has the terminal.
+suspend_editor() {
+	tmux send-keys -t "$ED" C-z
+	wait_for "[[ \$(cmd_of $ED) == zsh ]]"
+}
+# stays <what> <session> <why> — the dry run and reap name it, and it stays.
+stays() {
+	local out
+	out=$(reap)
+	contains "the dry run names $1" "Session $2 would stay open: $3" "$out"
+	out=$(reap --yes)
+	contains "reap names it" "Left session $2 open: $3" "$out"
+	contains "and says how to close it" "tmux kill-session -t '=$2'" "$out"
+	eq "and it stays" "$2" "$(sessions "$2")"
+}
+
+print "\na program started beside the suspended editor"
+spawn beside
+suspend_editor
+run_in "$ED" "$BIN/codex -e 'sleep 600'" codex
+stays "it" beside "pane $ED has a suspended program"
+clean beside
+
+print "\nthe suspended editor at a prompt"
+spawn stopped
+suspend_editor
+stays "it" stopped "pane $ED has a suspended program"
+clean stopped
+
+print "\na suspended program at a prompt"
+spawn paused
+quit_editor
+run_in "$ED" "$BIN/codex -e 'sleep 600'" codex
+suspend_editor
+stays "it" paused "pane $ED has a suspended program"
+clean paused
+
+print -r -- 'sleep 600; :' > "$TMPROOT/own.sh"
+print "\na script that is the pane's own command"
+spawn command
+OWN=$(tmux split-window -d -t "=$S:" -P -F '#{pane_id}' "bash $TMPROOT/own.sh")
+wait_for "pgrep -f '$TMPROOT/own.sh' >/dev/null"
+stays "it" command "pane $OWN runs something in bash"
+clean command
+
+print "\nwhat runs in a pane cannot be listed"
+spawn blind
+quit_editor
+touch "$TMPROOT/nops"
+stays "it" blind "pane $ED could not be checked for what runs in it"
+command rm -f "$TMPROOT/nops"
+clean blind
+
+print "\nCOLUMNS is exported and narrow"
+spawn narrow
+COLUMNS=20 reap --yes >/dev/null
+eq "the editor is still known, and the session goes" "" "$(sessions narrow)"
+clean narrow
+
+print "\na member's pane that is not being reaped"
+spawn shared
+OWN=$(tmux split-window -d -t "=$S:" -P -F '#{pane_id}' -c "$TREE")
+tmux set-option -p -t "$OWN" @apex_role worker
+contains "is named, idle or not" "pane $OWN is a member's" "$(reap)"
+clean shared
+
+# ─── a symlink to the worktree ───────────────────────────────────────
+
+for age in new old; do
+	print "\na session made by way of a symlink ($age session)"
+	VIA="$TMPROOT/link/via-$age" spawn "via-$age" ${age:#new}
+	reap --yes >/dev/null
+	eq "goes with its worktree" "no " "$(there "$TREE") $(sessions "$S")"
+	clean "$S"
+done
+
+print "\na session that cannot be marked"
+touch "$TMPROOT/nomark"
+rc=0
+( source "$SCRIPTS/lib/session-mark.sh" && delta_new_session unmarked "$TMPROOT" ) 2>/dev/null || rc=$?
+eq "is made all the same" "0 unmarked" "$rc $(sessions unmarked)"
+command rm -f "$TMPROOT/nomark"
+clean unmarked
+
+# ─── 1. the manager's own session and worktree ───────────────────────
 # Last: a reap that closes this one takes the test's own member list with it.
 
-print "\nthe manager runs in the worktree of a finished member, which has a pane there"
 TREE="$TMPROOT/tree-mgr"
 # As if the picker had made it: only the role protects it.
 tmux set-option -t mgr @delta_session_dir "$TREE"
 # So that the server outlives a manager that is wrongly closed.
 tmux new-session -d -s keeper -x 200 -y 50
 MGR=$TMUX_PANE
+# at <dir> — move the manager's pane there.
+at() {
+	tmux send-keys -t "$MGR" "cd $1" Enter
+	wait_for "[[ \$(tmux display-message -p -t $MGR '#{pane_current_path}') == $1 ]]"
+}
+
+print "\nthe manager runs in the worktree of a finished member, with another one finished"
 WP=$(tmux split-window -d -t "=mgr:" -P -F '#{pane_id}' -c "$TREE")
 register "$WP" worker "$TREE"
+MWP=$WP
+spawn zz-other
+TREE="$TMPROOT/tree-mgr"
+kept="mgr:$MWP  — KEPT: the manager is in its worktree"
+contains "the dry run says why it is kept" "$kept" "$(reap)"
+out=$(REAP_FROM=$TREE reap --yes --force)
+contains "reap run there says so too" "$kept" "$out"
+eq "its worktree, record and pane stay" "yes mgr:$MWP $MWP" "$(there "$TREE") $(records) $(panes "$MWP")"
+eq "and the other member is finished all the same" "no " "$(there "$TMPROOT/zz-other") $(sessions zz-other)"
+
+print "\nonly the manager's pane is there"
+contains "is enough" "$kept" "$(reap --yes)"
+eq "the worktree stays" yes "$(there "$TREE")"
+
+print "\nonly reap is run there"
+at "$TMPROOT"
+contains "is enough too" "$kept" "$(REAP_FROM=$TREE reap --yes)"
+eq "the worktree stays" yes "$(there "$TREE")"
+
+print "\nthe manager has left the worktree its session was made in"
 out=$(reap --yes)
-eq "the manager's session stays" mgr "$(sessions mgr)"
-eq "with the manager's pane, and without the member's" "$MGR" "$(panes "$MGR" "$WP")"
 eq "the worktree goes" no "$(there "$TREE")"
+eq "the manager's session and pane stay" "mgr $MGR" "$(sessions mgr) $(panes "$MGR" "$MWP")"
 contains "reap says so" "Left session mgr open: it is the manager's" "$out"
+[[ $out != *"kill-session"* ]] && ok "without saying to close it" || bad "without saying to close it" "got: $out"
 
 print ""
 print "$PASS passed, $FAIL failed"
