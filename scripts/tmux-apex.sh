@@ -3479,6 +3479,8 @@ _cmd_check() {
 	# rather than ending this with nobody told.
 	setopt localoptions localtraps
 	trap '' PIPE
+	# zsh would exit 1 on a hangup, which says "unread" even after marking.
+	trap 'exit 129' HUP
 	local peek=false json=false member="" a
 	for a in "$@"; do
 		case "$a" in
@@ -3510,15 +3512,29 @@ _cmd_check() {
 	file=$_INBOX
 	seen=$(cat "$file.handled" 2>/dev/null) || seen=0
 	[[ $seen == <-> ]] || seen=0
-	local out
-	local -a lines=()
-	# A partial read would be marked as if it were whole.
-	if ! out=$(tail -n "+$(( seen + 1 ))" "$file"); then
+	# jq reads the inbox itself: a here-string goes through a temp file, and zsh
+	# does not fail when that cannot be written. It renders every unread line
+	# before any is printed, so that a jq that fails hands nothing over, and ends
+	# with how many lines it read, which is what gets marked.
+	local render='$m.text' out read total
+	$json && render='$m + {line: $n} | tojson'
+	if ! out=$(jq -nRr --argjson s "$seen" \
+			"foreach (inputs, null) as \$l (0;
+			   if \$l == null then . else . + 1 end;
+			   if \$l == null then .
+			   elif . > \$s then . as \$n | \$l | (fromjson? // null) as \$m
+			     | if (\$m | type) == \"object\" then $render else \$l end
+			   else empty end)" "$file") \
+		|| [[ ${read::=${out##*$'\n'}} != <-> ]]; then
 		apex_lock_release "$file.lock"
-		_die "check: could not read $file"
+		# On record unless it is known that nothing was waiting.
+		if ! total=$(wc -l 2>/dev/null < "$file") || (( total > seen )); then
+			$peek || _inbox_stuck "$manager" "$member"
+		fi
+		_die "check: could not read the messages of $file; they stay unread"
 	fi
-	[[ -n $out ]] && lines=("${(@f)out}")
-	if (( ${#lines} )); then
+	if (( read > seen )); then
+		out=${out%$'\n'*}
 		# Before anything is handed over: messages that cannot be marked handled
 		# would be handed over again by every call (issue #121), so the old
 		# position is saved again first. The new one is saved after, so that dying
@@ -3526,22 +3542,15 @@ _cmd_check() {
 		if ! $peek && ! apex_write_atomic "$file.handled" "$seen"; then
 			apex_lock_release "$file.lock"
 			_inbox_stuck "$manager" "$member"
-			_die "check: cannot save the read position of $file (disk full, or ${file:h} not writable); ${#lines} message(s) left unread"
+			_die "check: cannot save the read position of $file (disk full, or ${file:h} not writable); $(( read - seen )) message(s) left unread"
 		fi
-		# Rendered in full before any of it is printed, so that a jq that fails
-		# hands nothing over. A here-string and not a pipe: one process.
-		local render='$m.text'
-		$json && render='$m + {line: ($s + input_line_number)} | tojson'
-		if ! out=$(jq -Rr --argjson s "$seen" \
-				"(fromjson? // null) as \$m
-				 | if (\$m | type) == \"object\" then $render else . end" <<< "${(F)lines}") \
-			|| ! print -r -- "$out"; then
+		if ! print -r -- "$out"; then
 			apex_lock_release "$file.lock"
 			$peek || _inbox_stuck "$manager" "$member"
 			_die "check: could not print the messages of $file; they stay unread"
 		fi
 		if ! $peek; then
-			if ! apex_write_atomic "$file.handled" "$(( seen + ${#lines} ))"; then
+			if ! apex_write_atomic "$file.handled" "$read"; then
 				apex_lock_release "$file.lock"
 				_inbox_stuck "$manager" "$member"
 				_die "check: could not save the read position of $file; its messages stay unread"

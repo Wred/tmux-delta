@@ -329,7 +329,7 @@ for mode in "" --json; do
 	# jq fails only where check renders the messages.
 	reset claude
 	_deliver "$M" mgr "first"
-	jq() { [[ $1 == -Rr ]] && { print -r -- partial; return 2 }; command jq "$@" }
+	jq() { [[ $1 == -nRr ]] && { print -r -- partial; return 2 }; command jq "$@" }
 	try $mode "$M"
 	unfunction jq
 	eq "nothing half printed goes out ${mode:-plain}" "" "$out"
@@ -337,7 +337,7 @@ for mode in "" --json; do
 
 	reset claude
 	_deliver "$M" mgr "first"
-	jq() { [[ $1 == -Rr ]] && { kill -KILL $sysparams[pid] }; command jq "$@" }
+	jq() { [[ $1 == -nRr ]] && { kill -KILL $sysparams[pid] }; command jq "$@" }
 	try $mode "$M"
 	unfunction jq
 	unread_after "a killed jq ${mode:-plain}"
@@ -355,15 +355,76 @@ rc=0; "$SCRIPTS/tmux-apex.sh" check --peek "$M" >/dev/full 2>&1 || rc=$?
 eq "a peek that cannot be printed exits 1" 1 "$rc"
 eq "…and records nothing" false "$(stuck)"
 
+# The script itself, so that nothing but its own handling is at work.
+script() {
+	rc=0
+	out=$("$SCRIPTS/tmux-apex.sh" check "$@" 2>/dev/null) || rc=$?
+}
+if (( EUID )); then
+	reset claude
+	_deliver "$M" mgr "first"
+	chmod 000 "$INBOX"
+	script "$M"
+	eq "an inbox that cannot be read hands nothing over" "" "$out"
+	eq "…and exits 1" 1 "$rc"
+	eq "…and is on record" true "$(stuck)"
+	contains "…the manager is told" "Messages to it are held back" "$(pending --mark-delivered)"
+	chmod 600 "$INBOX"
+	script "$M"
+	eq "…with everything still unread" "[apex from:mgr] first" "$out"
+fi
+
+# zsh keeps here-strings in files under TMPPREFIX, and goes on when one cannot
+# be written: nothing here may depend on that.
 reset claude
 _deliver "$M" mgr "first"
-tail() { print -r -- '{"te'; return 1 }
+TMPPREFIX=/nonexistent/zsh script "$M"
+eq "without room for a here-string the message still arrives" "[apex from:mgr] first" "$out"
+eq "…and exits 0" 0 "$rc"
+
+reset claude
+mkdir -p "${INBOX:h}"; : > "$INBOX"
+script "$M"
+eq "an empty inbox prints nothing and succeeds" "0:" "$rc:$out"
+[[ ! -e $INBOX.handled ]] && ok "…and marks nothing" || bad "…and marks nothing" "$(<"$INBOX.handled")"
+
+# Every line counts once: a broken one, an empty one and one without a newline.
+reset claude
+mkdir -p "${INBOX:h}"
+printf '%s\n' '{"text":"a"}' 'brok' '' > "$INBOX"
+printf '%s' '{"text":"last"}' >> "$INBOX"
+script "$M"
+eq "broken, empty and unended lines all go out" $'a\nbrok\n\nlast' "$out"
+eq "…and are counted" 4 "$(<"$INBOX.handled")"
+script "$M"
+eq "…so none comes again" "0:" "$rc:$out"
+print >> "$INBOX"
+_deliver "$M" mgr "next"
+script --json "$M"
+eq "the next one has its own line number" 5 "$(print -r -- "$out" | jq -r .line)"
+
+# Nothing is unread: a failure has nothing to report.
+jq() { [[ $1 == -nRr ]] && return 2; command jq "$@" }
 try "$M"
-unfunction tail
-eq "an inbox that cannot be read hands nothing over" "" "$out"
-eq "…and exits 1" 1 "$rc"
-try "$M"
-eq "…with everything still unread" "[apex from:mgr] first" "$out"
+unfunction jq
+eq "a failing jq with nothing unread exits 1" 1 "$rc"
+eq "…and records nothing" false "$(stuck)"
+
+# A hangup after the position is saved: not 1, which would say unread.
+reset claude
+_deliver "$M" mgr "first"
+mkdir -p "$TMPROOT/hup"
+print -r -- "#!/bin/sh
+'$(whence -p mv)' \"\$@\" || exit
+# The second save is the one that marks.
+echo >> '$TMPROOT/hup/saves'
+[ \$(wc -l < '$TMPROOT/hup/saves') -ne 2 ] || kill -HUP \$PPID" > "$TMPROOT/hup/mv"
+chmod +x "$TMPROOT/hup/mv"
+PATH="$TMPROOT/hup:$PATH" script "$M"
+eq "a hangup after marking exits above 128" 129 "$rc"
+eq "…having printed" "[apex from:mgr] first" "$out"
+eq "…and marked" 1 "$(<"$INBOX.handled")"
+
 
 # What a full disk can leave of a line. It must not hold the others back.
 reset claude
