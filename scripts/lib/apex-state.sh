@@ -382,7 +382,7 @@ apex_member_remove() {
 	inbox=$(apex_inbox_file "$1" "$2")
 	[[ -f $inbox ]] || return 0
 	apex_lock_acquire "$inbox.lock" && held=0 || held=1
-	rm -f "$inbox" "$inbox.handled" "$inbox.handled.next"
+	rm -f "$inbox" "$inbox.handled"
 	if (( held == 0 )); then apex_lock_retire "$inbox.lock"; fi
 }
 

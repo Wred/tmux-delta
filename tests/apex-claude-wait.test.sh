@@ -176,7 +176,15 @@ print "\nmember whose read position cannot be saved (issue #121)"
 # The real check this time: what it exits with is what keeps the waiter quiet.
 cp "$T/scripts/tmux-apex.sh" "$T/tmux-apex.stub"
 cp "$T/bin/tmux" "$T/tmux.stub"
-cp "$ROOT/scripts/tmux-apex.sh" "$T/scripts/"
+cp "$ROOT/scripts/tmux-apex.sh" "$T/scripts/tmux-apex.real"
+cat > "$T/scripts/tmux-apex.sh" <<'STUB'
+#!/usr/bin/env zsh
+print -r -- "$*" >> "$LOG/apex"
+exec zsh "${0:h}/tmux-apex.real" "$@"
+STUB
+# A shorter wait after a failure, so the retry is not half a minute away.
+cp "$T/scripts/apex-claude-wait.sh" "$T/waiter.stub"
+sed 's/^RESCAN=30$/RESCAN=6/' "$T/waiter.stub" > "$T/scripts/apex-claude-wait.sh"
 cat > "$T/bin/tmux" <<'STUB'
 #!/usr/bin/env zsh
 case "$*" in
@@ -198,6 +206,7 @@ chmod 500 "$A/inbox"
 start; holds "the waiter does not wake the session"
 advertised
 eq "…and has said nothing" "" "$(<"$LOG/err")"
+eq "…nor asked again every second" 1 "$(grep -c '^check ' "$LOG/apex")"
 chmod 700 "$A/inbox"
 touch "$A/inbox/w:%1.jsonl"
 ends "once the position can be saved it does" 2
@@ -206,6 +215,16 @@ rm -f "$LOG/rc"; : > "$LOG/err"
 start; holds "and the next waiter does not repeat it"
 cp "$T/tmux-apex.stub" "$T/scripts/tmux-apex.sh"
 cp "$T/tmux.stub" "$T/bin/tmux"
+cp "$T/waiter.stub" "$T/scripts/apex-claude-wait.sh"
+
+# The manager's side: events it cannot mark are polled for at the same pace.
+reset; event; : > "$LOG/pending.keep"
+cp "$T/scripts/apex-manager-notify.sh" "$T/notify.stub"
+print -r -- '#!/usr/bin/env zsh
+print -r -- "$*" >> "$LOG/notify"' > "$T/scripts/apex-manager-notify.sh"
+start; holds "a manager whose events are held back is not woken"
+eq "…and they are not polled for every second" 1 "$(grep -c . "$LOG/notify")"
+cp "$T/notify.stub" "$T/scripts/apex-manager-notify.sh"
 
 print "\none per Claude, for as long as Claude lives"
 reset

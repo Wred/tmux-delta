@@ -50,6 +50,7 @@ case "$1" in
 			*"-t %5 "*@apex_role*)   print -r -- worker ;;
 			*@apex_role*)            print -r -- manager ;;
 			*@agent_pane*)           print -r -- "%1" ;;
+			*@agent_working*)        print -r -- "${WORKING:-}" ;;
 		esac ;;
 	send-keys)   shift; print -r -- "$*" >> "$KEYS_LOG" ;;
 	capture-pane) print -r -- '│ >        │' ;;
@@ -233,16 +234,17 @@ eq "…once" "" "$out"
 eq "…and the record is clear again" null "$(jq -c .inbox_stuck "$(apex_member_file "$MGR" "$M")")"
 eq "…as is status" null "$(status_json)"
 
-# A full disk: the new position cannot be written, though files can be made.
+# A full disk: files can be made, and nothing can be written to them.
 if [[ -c /dev/full ]]; then
 	reset claude
 	_deliver "$M" mgr "first"
+	mktemp() { ln -sf /dev/full "$TMPROOT/full"; print -r -- "$TMPROOT/full" }
 	for i in 1 2; do
-		ln -sf /dev/full "$INBOX.handled.next"
 		try "$M"
 		eq "on a full disk, call $i hands nothing over" "" "$out"
 		eq "…and exits 1" 1 "$rc"
 	done
+	unfunction mktemp
 	try "$M"
 	eq "with room again the message arrives" "[apex from:mgr] first" "$out"
 fi
@@ -257,6 +259,47 @@ eq "with a position that cannot be replaced, nothing is handed over" "" "$out"
 eq "…and it exits 1" 1 "$rc"
 try "$M"
 eq "…and arrives when it can be" "[apex from:mgr] first" "$out"
+
+# The disk fills between the two saves: one repeat, then nothing.
+reset claude
+_deliver "$M" mgr "first"
+typeset -i moves=0
+mv() { (( ++moves == 1 )) && command mv "$@" }
+try "$M"
+eq "when only the new position cannot be saved, the message is handed over" "[apex from:mgr] first" "$out"
+eq "…and check exits 1" 1 "$rc"
+mv() { return 1 }
+try "$M"
+eq "…and not again while saving fails" "" "$out"
+unfunction mv
+try "$M"
+eq "…then once more" "[apex from:mgr] first" "$out"
+try "$M"
+eq "…and no more" "" "$out"
+
+print "\npending, with a stuck inbox (issue #121)"
+
+# A prompt approved since: corrected, whether or not the inbox is stuck.
+reset claude
+apex_member_merge "$MGR" "$M" '{"seq":2,"status":"attention","inbox_stuck":77,"inbox_stuck_pinged":77}'
+export WORKING=1
+eq "an approved prompt is not reported for a stuck member" "" "$(pending --mark-delivered)"
+eq "…whose status is corrected" working "$(apex_member_get "$MGR" "$M" status)"
+reset claude
+apex_member_merge "$MGR" "$M" '{"seq":2,"status":"attention","inbox_stuck":77}'
+out=$(pending --mark-delivered)
+contains "a stuck inbox not yet reported still is" "Messages to it are held back" "$out"
+contains "…as working" "status=working " "$out"
+eq "…with the status corrected" working "$(apex_member_get "$MGR" "$M" status)"
+eq "…once" "" "$(pending --mark-delivered)"
+unset WORKING
+
+reset claude
+apex_member_merge "$MGR" "$M" "{\"seq\":0,\"status\":\"starting\",\"spawned_at\":$(date +%s),\"inbox_stuck\":77}" 'del(.pinged_seq)'
+contains "a starting member's stuck inbox is reported" "Messages to it are held back" "$(pending --mark-delivered)"
+apex_member_merge "$MGR" "$M" '{"spawned_at":1}'
+contains "…and later that it never took a turn" "never taken a turn" "$(pending --mark-delivered)"
+eq "…once" "" "$(pending --mark-delivered)"
 
 print "\npending, when a delivery cannot be marked"
 
