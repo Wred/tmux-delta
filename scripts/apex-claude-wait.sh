@@ -178,12 +178,15 @@ _manager_tick() {
 	text=$("$SCRIPTS/apex-manager-notify.sh" poll)
 	sig="" seen=""
 	[[ -n $text ]] && _deliver_text "Apex events for you, this session's apex manager. This is not a hook failure: review them and act, as you would on any ping." "$text"
+	# Nothing handed over and still pending: they cannot be marked delivered.
+	[[ -z $("$SCRIPTS/tmux-apex.sh" _pending-sig "$manager") ]] || retry_at=$(( EPOCHSECONDS + RESCAN ))
 }
 
 _member_tick() {
 	local out text
 	_changed "$(apex_inbox_file "$manager" "$member")" || return
-	out=$("$SCRIPTS/tmux-apex.sh" check --json "$member") || { seen=""; return }
+	out=$("$SCRIPTS/tmux-apex.sh" check --json "$member") \
+		|| { seen="" retry_at=$(( EPOCHSECONDS + RESCAN )); return }
 	[[ -n $out ]] || return
 	text=$(print -r -- "$out" | jq -Rr 'fromjson? | .text // empty')
 	[[ -n $text ]] || return
@@ -193,11 +196,11 @@ _member_tick() {
 	_deliver_text "This is an apex message, not a hook failure. Treat it as if it had been typed into this pane." "$text"
 }
 
-integer n=0 started=EPOCHSECONDS
+integer n=0 started=EPOCHSECONDS retry_at=0
 while true; do
 	zselect -t 100
 	kill -0 "$agent_pid" || exit 0
 	(( ++n % 5 )) || _identify || _retire
-	(( EPOCHSECONDS - started >= APEX_WAIT_MIN )) || continue
+	(( EPOCHSECONDS - started >= APEX_WAIT_MIN && EPOCHSECONDS >= retry_at )) || continue
 	if [[ -n $member ]]; then _member_tick; else _manager_tick; fi
 done

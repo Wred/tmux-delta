@@ -1065,7 +1065,11 @@ hooks in that agent's pane. They are ignored.
 `send`, pair relays and `recover` nudges to an advertising *member* go into
 its inbox (`$XDG_CACHE_HOME/tmux-delta/apex/<manager>/inbox/<member>.jsonl`,
 format in the `tmux-apex.sh` header), which its integration drains and injects.
-`tmux-apex.sh check [--peek] <member>` prints the unread messages. The inbox moves
+`tmux-apex.sh check [--peek] <member>` prints the unread messages. While it
+cannot save how far it has read (disk full, `inbox/` not writable), it hands
+nothing over and exits 1, so that a message is not delivered over and over. The
+manager is told, `status` lists the member, and the messages arrive once the
+position can be saved. The inbox moves
 with the member when its key changes (see [Crash recovery](#crash-recovery)).
 
 **opencode members get the same inbox delivery** (issue #86). While its pane is
@@ -1391,9 +1395,32 @@ under a narrow `remote.origin.fetch` — exactly the member whose work is at sta
 
 `reap` and `recover` also never act on a guess about who is alive. A worktree stays
 as long as any live member's record names it, whatever its session is called now,
-and `reap` says who is using it. A session goes with the worktree it was made in
-(tmux's `session_path`). One of your own that a member's pane was joined into stays,
-and only that pane is closed.
+and `reap` says who is using it.
+
+A member whose worktree the manager is in (where `reap` runs, or a pane of the
+manager's session) is not reaped at all, `--force` or not. Its record stays, so
+run `reap` again once the manager has left.
+
+`reap` closes a finished member's own pane, and then a session only when all of
+this holds; otherwise it leaves it open and says why, in the dry run too:
+
+- **tmux-delta made it for the removed worktree.** It marks the sessions it makes
+  (`@delta_session_dir`), so a rename changes nothing, and one of your own stays,
+  wherever it was started or moved to. A session from before the mark counts only
+  if an apex spawn made it in that worktree for the task being reaped. Any other
+  older one stays, including one `recover` made, and that of a pair from before
+  the mark whose worker and reviewer were reaped in separate runs.
+- **It is not the manager's.**
+- **Nothing else runs in it.** A pane with a program or script of yours keeps the
+  session open, suspended ones included, and so does a pane that cannot be
+  checked. A shell at its prompt does not, nor does the editor tmux-delta started
+  beside the agent. Programs run from inside that editor, and background jobs of
+  a shell, are not seen.
+
+The worktree and the record are gone by then, so a later `reap` does not come
+back to a session left open: close it yourself, with the command `reap` prints.
+
+Deleting a worktree in the picker yourself closes its session as before.
 
 A member marked `UNCLEAR` is left alone by both, and `status` shows it too: its pane
 may be its own, renamed, or that of another member with the same pane id and the

@@ -157,6 +157,13 @@ if [ "$channel" = json ] && ! command -v jq >/dev/null 2>&1; then
 fi
 
 pending=$("$self_dir/tmux-apex.sh" pending --mark-delivered 2>/dev/null)
+# 74: events are held back because they cannot be marked delivered. Said only
+# where a turn is being opened anyway: said at every point, it would wake the
+# manager, or keep its turn going, again and again.
+if [ $? = 74 ] && { [ "$event" = prompt ] || [ "$event" = session-start ]; }; then
+	pending="${pending:+$pending
+}[apex] Some events are held back: they cannot be marked delivered (disk full, or apex's state directory not writable). 'tmux-apex.sh pending' shows them."
+fi
 [ -z "$pending" ] && exit 0
 
 text=$(printf '%s\n%s' "[apex] pending events since you last checked:" "$pending")

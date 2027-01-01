@@ -19,6 +19,7 @@ fi
 
 # Source gwt.zsh for worktree creation
 source "$(dirname "$0")/gwt.zsh"
+source "$(dirname "$0")/lib/session-mark.sh"
 
 # Fetch open issues. No label filter — source-agnostic.
 issues_json=$(gh issue list --state open --limit 1000 \
@@ -145,7 +146,7 @@ set_issue_env() {
 }
 
 if [[ -z $TMUX ]] && [[ -z $tmux_running ]]; then
-	tmux new-session -ds "$selected_name" -c "$selected"
+	delta_new_session "$selected_name" "$selected"
 	set_issue_env
 	tmux attach-session -t "$selected_name"
 	exit 0
@@ -153,7 +154,7 @@ fi
 
 newly_created=false
 if ! tmux has-session -t="$selected_name" 2>/dev/null; then
-	tmux new-session -ds "$selected_name" -c "$selected"
+	delta_new_session "$selected_name" "$selected"
 	newly_created=true
 fi
 

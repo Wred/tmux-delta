@@ -40,7 +40,9 @@
 #            `text` already carries the "[apex from:<label>] " tag.
 #   handled  <path>.handled holds the count of leading lines already handled;
 #            everything after it is unread. Writers and `check` serialise on
-#            the flock <path>.lock.
+#            the flock <path>.lock. While the count cannot be saved (disk full,
+#            inbox/ not writable) `check` hands nothing over and exits 1, and the
+#            member record holds `inbox_stuck`, for `pending` to report.
 #   moves    with the member, .handled and all, when its key changes: it is at
 #            the path of the key it has now (see _apex_member_move)
 #   read it  tmux-apex.sh check [--peek] [--json] <member>, by any key it had
@@ -56,6 +58,7 @@ source "${SCRIPTS}/lib/apex-authority.sh"
 source "${SCRIPTS}/lib/apex-profiles.sh"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/agent-default.sh"
+source "${SCRIPTS}/lib/session-mark.sh"
 source "${SCRIPTS}/lib/agent-session.sh"
 source "${SCRIPTS}/lib/claude-box.sh"
 source "${SCRIPTS}/lib/claude-waiting.sh"
@@ -3424,6 +3427,32 @@ _inbox_put() {
 	return $rc
 }
 
+# _inbox_stuck <manager> <member> — put on record, once per episode, that the
+# member's messages are held back. A full disk may refuse this too; `status`
+# looks for itself (_inbox_held).
+_inbox_stuck() {
+	[[ -z $(apex_member_get "$1" "$2" inbox_stuck) ]] || return 0
+	apex_member_merge_existing "$1" "$2" "{\"inbox_stuck\":$(date +%s)}" || return 0
+	apex_event "$1" "$(jq -nc --arg s "$2" '{event:"inbox-stuck", session:$s}')"
+}
+
+# _inbox_held <manager> <member> — how many unread messages are held back because
+# the read position cannot be saved. Nothing when none are.
+_inbox_held() {
+	local file seen total tmp ok=false
+	file=$(apex_inbox_file "$1" "$2")
+	[[ -f $file ]] || return 0
+	seen=$(cat "$file.handled" 2>/dev/null) || seen=0
+	[[ $seen == <-> ]] || seen=0
+	total=$(wc -l < "$file")
+	(( total > seen )) || return 0
+	if tmp=$(mktemp "$file.probe.XXXXXX" 2>/dev/null); then
+		print -r -- "$total" 2>/dev/null > "$tmp" && ok=true
+		rm -f "$tmp"
+	fi
+	$ok || print -r -- $(( total - seen ))
+}
+
 # check [--peek] [--json] <member> — print the member's unread inbox messages,
 # oldest first, and mark them handled unless --peek. Plain output is each
 # message's text; --json prints the inbox lines (what an extension reads), each
@@ -3459,6 +3488,15 @@ _cmd_check() {
 	out=$(tail -n "+$(( seen + 1 ))" "$file")
 	[[ -n $out ]] && lines=("${(@f)out}")
 	if (( ${#lines} )); then
+		# Before anything is handed over: messages that cannot be marked handled
+		# would be handed over again by every call (issue #121), so the old
+		# position is saved again first. The new one is saved after, so that dying
+		# in between repeats the messages and does not lose them.
+		if ! $peek && ! apex_write_atomic "$file.handled" "$seen"; then
+			apex_lock_release "$file.lock"
+			_inbox_stuck "$manager" "$member"
+			_die "check: cannot save the read position of $file (disk full, or ${file:h} not writable); ${#lines} message(s) left unread"
+		fi
 		if $json; then
 			# An unparsable line still goes out raw: it is marked handled below.
 			print -rl -- "${lines[@]}" | jq -Rr --argjson s "$seen" \
@@ -3467,7 +3505,15 @@ _cmd_check() {
 		else
 			print -rl -- "${lines[@]}" | jq -r '.text'
 		fi
-		$peek || apex_write_atomic "$file.handled" "$(( seen + ${#lines} ))"
+		if ! $peek; then
+			if ! apex_write_atomic "$file.handled" "$(( seen + ${#lines} ))"; then
+				apex_lock_release "$file.lock"
+				_inbox_stuck "$manager" "$member"
+				_die "check: could not save the read position of $file; its messages stay unread"
+			fi
+			[[ -z $(apex_member_get "$manager" "$member" inbox_stuck) ]] \
+				|| apex_member_merge "$manager" "$member" '{}' 'del(.inbox_stuck, .inbox_stuck_pinged)'
+		fi
 	fi
 	apex_lock_release "$file.lock"
 }
@@ -5393,7 +5439,7 @@ _cmd_status() {
 	APEX_SESSION="$manager"
 
 	local -a rows=()
-	local s facts stored merged eff unclear
+	local s facts stored merged eff unclear n
 	local -a unclears=()
 	for s in ${(f)"$(apex_members "$manager")"}; do
 		[[ -z $s ]] && continue
@@ -5415,6 +5461,9 @@ _cmd_status() {
 			| jq -s --arg eff "$eff" --arg unclear "$unclear" '.[0] * .[1] + {effective_permission_mode:$eff}
 				| if $unclear != "" then .unclear = $unclear else . end
 				| if .claude then .claude |= {prompts, notice} else . end')
+		# Looked for here as well as recorded: a full disk takes no record.
+		n=$(_inbox_held "$manager" "$s")
+		[[ -z $n ]] || merged=$(printf '%s' "$merged" | jq --argjson n "$n" '. + {inbox_held:$n}')
 		rows+=("$merged")
 	done
 
@@ -5562,6 +5611,20 @@ _cmd_status() {
 		print "  what it can restart, and 'recover --yes' does it."
 	fi
 
+	local stuck=()
+	for r in "${rows[@]}"; do
+		u=$(printf '%s' "$r" | jq -r 'if .inbox_held then "\(.session)\t\(.inbox_held) unread" else empty end')
+		[[ -n $u ]] && stuck+=("$u")
+	done
+	if (( ${#stuck} )); then
+		print "\nMessages held back:"
+		for r in "${stuck[@]}"; do
+			printf '  %-32s %s\n' "${r%%$'\t'*}" "${r#*$'\t'}"
+		done
+		print "  The read position cannot be saved (disk full, or $(apex_dir "$manager")/inbox"
+		print "  not writable). The messages arrive once it can."
+	fi
+
 	# Said here, not only in --json, because a member in a stricter mode than
 	# it was spawned in does not look broken: it stalls on denials, and the
 	# spawn flag in its record argues the opposite (see _claude_effective_mode).
@@ -5602,7 +5665,8 @@ _cmd_status() {
 # context, so a human can run it by hand for the same view the manager gets.
 # Read-only unless --mark-delivered is passed, in which case each reported
 # member's pinged_seq is advanced to its current seq so it isn't reported
-# again next time.
+# again next time. What cannot be marked is not printed, or every later call
+# would hand it over again; the status is then 74.
 #
 # Only idle/attention are ever reported — a member mid-turn ("working" or
 # "starting") has nothing actionable to say yet, and reporting on every seq
@@ -5681,6 +5745,8 @@ def reaping: (now - (.reaping // 0)) < 600;
 # The watcher found its agent gone and the manager has not been told. No seq
 # bump for this: that would cancel a pending settle.
 def unreported_gone: .gone != null and .gone != .gone_pinged and (finished | not);
+# `check` could not save its read position, and the manager has not been told.
+def unreported_stuck: .inbox_stuck != null and .inbox_stuck != .inbox_stuck_pinged;
 def reportable:
 	(reaping | not)
 	and ((((.seq // 0) != (.pinged_seq // -1))
@@ -5688,10 +5754,12 @@ def reportable:
 	           or .status == "idle" or .status == "attention"
 	           or stalled_start))
 	     or stalled_attention
-	     or unreported_gone);
+	     or unreported_gone
+	     or unreported_stuck);
 def sig_tail:
 	"#\(.seq // 0)\(if (.pair_message // "") != "" then "!" else "" end)"
-	+ (if unreported_gone then "x\(.gone)" else "" end);
+	+ (if unreported_gone then "x\(.gone)" else "" end)
+	+ (if unreported_stuck then "s\(.inbox_stuck)" else "" end);
 '
 
 # How long a member may sit at `starting`, never having taken a turn, before
@@ -5770,8 +5838,8 @@ export APEX_ATTENTION_STALE _APEX_ATTENTION_STALE_DEFAULT
 
 # pending [--mark-delivered] [--codex-thread=<id>] — the second sends the events to
 # that codex conversation instead of printing them, for _apex_watch_codex. Then it
-# returns _codex_queue's status, or 75 when another consumer had the lock. Unless
-# that is 0 the events are still pending.
+# returns _codex_queue's status, 75 when another consumer had the lock, or 74
+# when none could be marked. Unless that is 0 the events are still pending.
 _cmd_pending() {
 	local mark=false thread="" a
 	for a in "$@"; do
@@ -5797,7 +5865,8 @@ _cmd_pending() {
 	fi
 
 	local s st seq rawseq role task facts summary pair_msg spawned age
-	local attn_reason attn_detail attn_note esc since
+	local attn_reason attn_detail attn_note esc since stuck stuck_note stuck_new
+	integer held=0
 	# What to say, and what to merge into each member (key, patch, seq) once said.
 	local -a events=() marks=()
 	for s in ${(f)"$(apex_members "$manager")"}; do
@@ -5821,6 +5890,14 @@ _cmd_pending() {
 		jq -e "$_APEX_REPORTABLE_JQ"'reportable' \
 			"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 || continue
 
+		# Marked after it is handed over, so first see that the record takes a
+		# write: an event that cannot be marked would be handed over on every
+		# call (issue #121).
+		if $mark && ! apex_member_merge_existing "$manager" "$s" '{}'; then
+			(( ++held ))
+			continue
+		fi
+
 		st=$(apex_member_get "$manager" "$s" status)
 		pair_msg=$(apex_member_get "$manager" "$s" pair_message)
 		rawseq=$(apex_member_get "$manager" "$s" seq)
@@ -5835,6 +5912,10 @@ _cmd_pending() {
 			"$(apex_member_file "$manager" "$s")" 2>/dev/null)
 		facts=$(_member_facts "$s")
 		summary=$(_facts_line "$facts")
+		stuck=$(apex_member_get "$manager" "$s" inbox_stuck) stuck_note="" stuck_new=""
+		! jq -e "$_APEX_REPORTABLE_JQ"'unreported_stuck' \
+			"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 || stuck_new=1
+		[[ -z $stuck ]] || stuck_note=" Messages to it are held back: it cannot save how far it has read (disk full, or $(apex_dir "$manager")/inbox not writable). They arrive once it can."
 
 		# Marked as gone, but an agent is running: drop the mark, and the member
 		# with it unless something else is to report. Left on, it would be
@@ -5867,11 +5948,14 @@ _cmd_pending() {
 							tmux set-option -u -p -t "$(_member_pane "$s")" @agent_needs_attention
 							"${SCRIPTS}/agent-icons-refresh.sh" "$(_member_session "$s")" } >/dev/null 2>&1 || true
 				fi
-				continue
+				# A stuck inbox the manager has not heard of is still to be said.
+				[[ -n $stuck_new ]] || continue
+				st=working
+			else
+				[[ -z $attn_reason ]] && attn_reason=unknown
+				jq -e "$_APEX_REPORTABLE_JQ"'stalled_attention' \
+					"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 && esc=true
 			fi
-			[[ -z $attn_reason ]] && attn_reason=unknown
-			jq -e "$_APEX_REPORTABLE_JQ"'stalled_attention' \
-				"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 && esc=true
 		fi
 		local gone="" relinked=""
 		case "$(printf '%s' "$facts" | jq -r 'if .alive|not then "dead" else .agent end')" in
@@ -5922,10 +6006,10 @@ _cmd_pending() {
 			"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 || continue
 
 		if [[ -n $pair_msg ]]; then
-			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }— ${pair_msg} (${summary})${gone:+.${gone}}")
+			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }— ${pair_msg} (${summary})${gone:+.${gone}}${stuck_note}")
 		elif [[ -n $gone ]]; then
-			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}(agent-exited) — ${summary}.${gone}")
-		elif [[ $st == starting ]]; then
+			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}(agent-exited) — ${summary}.${gone}${stuck_note}")
+		elif [[ $st == starting && -z $stuck_new ]]; then
 			# A stalled start needs a different line from every other report,
 			# because the manager's usual reflex — read the member's facts, decide
 			# what to tell it next — is wrong here. Nothing has happened yet, the
@@ -5941,7 +6025,7 @@ _cmd_pending() {
 			# attention carries its reason inline: from the ping line alone,
 			# "blocked at a dialog nobody can answer" and "ended its turn at
 			# an empty prompt" used to read identically (issue #63).
-			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}${attn_reason:+(${attn_reason})} — ${summary}.${attn_note}${relinked} Full state: ${SELF} status --json")
+			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}${attn_reason:+(${attn_reason})} — ${summary}.${attn_note}${relinked}${stuck_note} Full state: ${SELF} status --json")
 		fi
 
 		# pair_message is a one-shot escalation, not a status field: clearing
@@ -5964,8 +6048,10 @@ _cmd_pending() {
 		if $mark; then
 			marks+=("$s" "$(jq -nc \
 				--argjson seq "$seq" --arg msg "$pair_msg" --argjson esc "$esc" --arg gone "$gone_at" \
-				'{pinged_seq:$seq}
+				--arg stuck "$stuck" --arg st "$st" --arg new "$stuck_new" \
+				'(if $st == "starting" and $new != "" then {} else {pinged_seq:$seq} end)
 				 + (if $gone == "" then {} else {gone:($gone|tonumber), gone_pinged:($gone|tonumber)} end)
+				 + (if $stuck == "" then {} else {inbox_stuck_pinged:($stuck|tonumber)} end)
 				 + (if $msg == "" then {} else {pair_message:""} end)
 				 + (if $esc then {attention_escalated_seq:$seq} else {} end)')" "$rawseq")
 		fi
@@ -5986,9 +6072,16 @@ ${(F)events}" || rc=$?
 	if (( rc == 0 )); then
 		for s a rawseq in "${(@)marks}"; do
 			apex_member_merge_cas "$manager" "$s" "$a" seq "$rawseq" || true
+			# `check` may have cleared the episode since it was read.
+			[[ $a != *inbox_stuck_pinged* ]] || apex_member_merge "$manager" "$s" '{}' \
+				'if .inbox_stuck == null then del(.inbox_stuck_pinged) else . end' || true
 		done
 	fi
 	if $mark; then apex_lock_release "$lock"; fi
+	if (( held )); then
+		print -u2 "tmux-apex: pending: $held event(s) held back, they cannot be marked delivered (disk full, or $(apex_members_dir "$manager") not writable)"
+		[[ -n $thread ]] && (( ${#events} )) || rc=74
+	fi
 	return $rc
 }
 
@@ -6214,22 +6307,177 @@ _reap_live_pr_state() {
 	fi
 }
 
-# _session_made_in <session> <dir> — was the session made in that directory? tmux
-# keeps the path it was made with, whatever it is called now and wherever its
-# panes are. To be asked while the directory is there: both can be symlinks to it.
-_session_made_in() {
-	local l dir
-	[[ -n $2 ]] || return 1
-	for l in ${(f)"$(tmux list-sessions -F '#{session_name}:#{session_path}' 2>/dev/null)"}; do
-		[[ ${l%%:*} == "$1" ]] || continue
-		dir=${l#*:}
-		[[ -n $dir && ${dir:A} == "${2:A}" ]] && return 0
+# _worktree_sessions <worktree> — the ids of the sessions made for or in it: by
+# tmux-delta's mark, and by the path tmux keeps, whatever they are called now.
+# Both can be symlinks to it.
+_worktree_sessions() {
+	local l id dir mark
+	[[ -n $1 ]] || return 0
+	for l in ${(f)"$(tmux list-sessions -F '#{session_id}:#{session_path}' 2>/dev/null)"}; do
+		id=${l%%:*} dir=${l#*:}
+		mark=$(tmux show-option -t "$id" -qv @delta_session_dir 2>/dev/null)
+		[[ $mark != "${1:A}" && ( -z $dir || ${dir:A} != "${1:A}" ) ]] || print -r -- "$id"
+	done
+}
+
+# _session_made_for <session id> <worktree> <tasks> — did tmux-delta make it for
+# that worktree? The mark says so. A session from before the mark has one only
+# where a spawn made it: the apex manager and the task it put in the session's
+# environment, which has to be one of <tasks> ("issue:1 pr:7").
+_session_made_for() {
+	local id=$1 wt=${2:A} tasks=" $3 " mark dir v
+	mark=$(tmux show-option -t "$id" -qv @delta_session_dir 2>/dev/null)
+	if [[ -n $mark ]]; then
+		[[ $mark == "$wt" ]]
+		return
+	fi
+	dir=$(tmux display-message -p -t "$id" '#{session_path}' 2>/dev/null)
+	[[ -n $dir && ${dir:A} == "$wt" ]] || return 1
+	v=$(tmux show-environment -t "$id" CODING_AGENT_APEX_SESSION 2>/dev/null)
+	[[ $v == CODING_AGENT_APEX_SESSION=?* ]] || return 1
+	v=$(tmux show-environment -t "$id" CODING_AGENT_ISSUE 2>/dev/null)
+	[[ $v != CODING_AGENT_ISSUE=?* || $tasks != *" issue:${v#*=} "* ]] || return 0
+	v=$(tmux show-environment -t "$id" CODING_AGENT_PR 2>/dev/null)
+	[[ $v == CODING_AGENT_PR=?* && $tasks == *" pr:${v#*=} "* ]]
+}
+
+# _pane_busy <pane> — what runs in it that closing it would end, or nothing for a
+# shell at its prompt and for the editor tmux-delta started. A pane is idle only
+# if everything needed to say so was read and agrees.
+_pane_busy() {
+	local info dead pane_pid tty cmd shell
+	info=$(tmux display-message -p -t "$1" \
+		'#{pane_dead}:#{pane_pid}:#{pane_tty}:#{pane_current_command}' 2>/dev/null) || info=""
+	IFS=: read -r dead pane_pid tty cmd <<< "$info"
+	[[ $dead != 1 ]] || return 0
+
+	# What is on its terminal. Not cut to $COLUMNS: the editor is known by the end
+	# of a line.
+	local pid ppid pgid tpgid stat args own_pgid="" own_tpgid="" own_args=""
+	local -i stopped=0 editor=0
+	local -A parent=() layout=()
+	if [[ $dead == 0 && $pane_pid == <-> && $tty == /dev/* && -n $cmd ]]; then
+		ps -ww -o pid=,ppid=,pgid=,tpgid=,stat=,args= -t "${tty#/dev/}" 2>/dev/null \
+			| while read -r pid ppid pgid tpgid stat args; do
+				[[ $pid != "$pane_pid" ]] || own_pgid=$pgid own_tpgid=$tpgid own_args=$args
+				[[ $stat != [Tt]* ]] || stopped=1
+				parent[$pid]=$ppid
+				[[ $args != (|*/)zsh\ (|*/)tmux-dev-layout.sh ]] || layout[$pid]=1
+			done
+	fi
+	# The script tmux-dev-layout.sh waits for its editor. So the editor is what
+	# runs when the script has the terminal, or started what has it: Emacs takes it
+	# for a process group of its own. A program started beside a suspended editor
+	# is the shell's.
+	pid=$own_tpgid
+	while [[ $pid == <2-> ]]; do
+		[[ -z ${layout[$pid]:-} ]] || { editor=1; break }
+		pid=${parent[$pid]:-}
+	done
+	if [[ $own_pgid != <1-> || $own_tpgid != <1-> || -z $own_args ]]; then
+		print -r -- "could not be checked for what runs in it"
+		return
+	fi
+	shell=$(tmux show-option -gqv default-shell 2>/dev/null)
+	local -i at_shell=0
+	(( ! ${_APEX_SHELLS[(Ie)$cmd]} )) && [[ $cmd != "${shell:t}" ]] || at_shell=1
+	# Of whatever name, as for _pane_agent_exited.
+	if (( stopped )); then
+		local front=""
+		(( at_shell )) || front=", and runs $cmd"
+		print -r -- "has a suspended program$front"
+		return
+	fi
+	(( ! editor )) || return 0
+
+	if (( ! at_shell )); then
+		print -r -- "runs $cmd"
+		return
+	fi
+	# A script goes by the name of its shell. Started at a prompt, it has the
+	# terminal, which a shell at its prompt keeps to itself. As the pane's own
+	# command it is told by its arguments: a shell at a prompt has only options.
+	local -a words=(${=own_args})
+	shift words
+	local word
+	local -i own_command=0
+	for word in $words; do
+		# Not an option, or a group of short ones with -c in it.
+		[[ $word == [-+]* && ( $word == --* || $word != *c* ) ]] || own_command=1
+	done
+	if [[ $own_tpgid != "$own_pgid" ]] || (( own_command )); then
+		print -r -- "runs something in $cmd"
+	fi
+}
+
+# _session_stays <session id> <worktree> <tasks> [pane ...] — why reap must not
+# close the session that goes with <worktree>, or nothing if it may. The panes
+# given are those of the members being reaped.
+#
+# When in doubt it stays: closing only a member's own pane loses nothing, and
+# what a closed session held is gone.
+_session_stays() {
+	local id=$1 wt=$2 tasks=$3 pane busy role
+	shift 3
+	if ! role=$(tmux show-option -t "$id" -qv @apex_role 2>/dev/null); then
+		print -r -- "its role could not be read"
+		return
+	fi
+	if [[ $role == manager ]]; then
+		print -r -- "it is the manager's"
+		return
+	fi
+	if ! _session_made_for "$id" "$wt" "$tasks"; then
+		print -r -- "nothing says tmux-delta made it for this worktree"
+		return
+	fi
+	local -a why=() panes=(${(f)"$(tmux list-panes -s -t "$id" -F '#{pane_id}' 2>/dev/null)"})
+	(( ${#panes} )) || why=("its panes could not be read")
+	for pane in $panes; do
+		(( ! ${@[(Ie)$pane]} )) || continue
+		if [[ -n $(tmux show-option -p -t "$pane" -qv @apex_role 2>/dev/null) ]]; then
+			why+=("pane $pane is a member's")
+		else
+			busy=$(_pane_busy "$pane")
+			[[ -z $busy ]] || why+=("pane $pane $busy")
+		fi
+	done
+	(( ! ${#why} )) || print -r -- "${(j:, :)why}"
+}
+
+# _member_task <manager> <member> — "issue:N pr:M", whichever its record has.
+_member_task() {
+	local v
+	v=$(apex_member_get "$1" "$2" issue);     [[ -z $v ]] || print -rn -- "issue:$v "
+	v=$(apex_member_get "$1" "$2" review_pr); [[ -z $v ]] || print -rn -- "pr:$v "
+}
+
+# _reap_own_pane <manager> <member> — its pane, if that is still its own: after a
+# tmux restart another member, or anyone, can have a dead one's pane id.
+_reap_own_pane() {
+	[[ $(_apex_pane_member "$1" "$(_member_pane "$2")") != "$(apex_member_key "$1" "$2")" ]] \
+		|| _member_pane "$2"
+}
+
+# _manager_in <manager> <worktree> — is the manager in that directory, or below
+# it: where `reap` runs, or a pane of its session that is not a member's?
+# Removing it would leave the manager with no repository to work from.
+_manager_in() {
+	[[ -n $2 && -d $2 ]] || return 1
+	local wt=${2:A} dir p
+	local -a dirs=("$PWD")
+	for p in ${(f)"$(_session_panes "$1")"}; do
+		[[ -n $(tmux show-option -p -t "$p" -qv @apex_role 2>/dev/null) ]] \
+			|| dirs+=("$(tmux display-message -p -t "$p" '#{pane_current_path}' 2>/dev/null)")
+	done
+	for dir in $dirs; do
+		[[ -z $dir || ( ${dir:A} != "$wt" && ${dir:A} != "$wt"/* ) ]] || return 0
 	done
 	return 1
 }
 
-# _reap_cleanup <worktree> — tear down a reaped member's worktree, and the session
-# that is called like it. Prints why and returns non-zero if the worktree is still
+# _reap_cleanup <worktree> — tear down a reaped member's worktree. Its sessions are
+# left to _cmd_reap. Prints why and returns non-zero if the worktree is still
 # there afterwards, so the caller can keep the member record rather than orphan it.
 #
 # The exit status of the cleanup itself is not the thing to trust: `gwtrm -f`
@@ -6242,7 +6490,7 @@ _session_made_in() {
 _reap_cleanup() {
 	local wt="$1" out
 	[[ -n $wt && -d $wt ]] || return 0
-	out=$(TMUX_DELTA_ASSUME_YES=1 "${SCRIPTS}/tmux-picker.sh" --delete-wt "wt:${wt}" 2>&1)
+	out=$(TMUX_DELTA_ASSUME_YES=1 TMUX_DELTA_KEEP_SESSION=1 "${SCRIPTS}/tmux-picker.sh" --delete-wt "wt:${wt}" 2>&1)
 	if [[ -d $wt ]]; then
 		print "  worktree survived cleanup: $wt"
 		[[ -n $out ]] && print -r -- "  ${out//$'\n'/$'\n'  }"
@@ -6266,7 +6514,8 @@ _cmd_reap() {
 
 	# By the keys they have now: cleaning up goes by the session in them.
 	local -a done_members=() held=() unknown=()
-	local s facts alive pr_state pr_unknown risk unclear
+	local -i in_use=0
+	local s facts alive pr_state pr_unknown risk unclear tree
 	for s in ${(f)"$(_apex_members_now "$manager")"}; do
 		[[ -z $s ]] && continue
 		if unclear=$(_member_unclear "$manager" "$s"); then
@@ -6284,6 +6533,14 @@ _cmd_reap() {
 		if [[ $alive == true && $pr_unknown == true ]]; then
 			unknown+=("$s")
 		elif [[ $alive == false || $pr_state == MERGED || $pr_state == CLOSED ]]; then
+			# Not even with --force, and the record stays, so that a later run can
+			# finish it.
+			tree=$(apex_member_get "$manager" "$s" worktree)
+			if _manager_in "$manager" "$tree"; then
+				(( ++in_use ))
+				print "  $s  — KEPT: the manager is in its worktree ($tree); run reap again once it is not."
+				continue
+			fi
 			risk=$(_reap_risk "$facts")
 			if [[ -n $risk ]] && ! $force; then
 				held+=("$s")
@@ -6313,7 +6570,7 @@ _cmd_reap() {
 	fi
 
 	if (( ${#done_members} == 0 )); then
-		if (( ${#held} )); then
+		if (( ${#held} || in_use )); then
 			print "\nNothing reaped."
 		elif (( ${#unknown} )); then
 			print "\nCould not determine PR state for ${#unknown} member(s); nothing else to reap."
@@ -6323,28 +6580,38 @@ _cmd_reap() {
 		return
 	fi
 
+	local wt id why pane user name
 	if ! $yes; then
+		local -a going=()
+		local -A tasks=()
+		for s in "${done_members[@]}"; do
+			going+=($(_reap_own_pane "$manager" "$s"))
+			wt=$(apex_member_get "$manager" "$s" worktree)
+			[[ -z $wt ]] || tasks[$wt]+=$(_member_task "$manager" "$s")
+		done
+		for wt in ${(k)tasks}; do
+			for id in $(_worktree_sessions "$wt"); do
+				why=$(_session_stays "$id" "$wt" "$tasks[$wt]" $going)
+				[[ -z $why ]] \
+					|| print "  Session $(tmux display-message -p -t "$id" '#S') would stay open: $why."
+			done
+		done
 		print "\n${#done_members} member(s) finished. Re-run with --yes to remove their worktrees and sessions."
 		return
 	fi
 
-	local wt session user
-	local -a made=()
+	local -aU gone=()
+	local -A tasks=()
+	local -i shared
 	for s in "${done_members[@]}"; do
 		wt=$(apex_member_get "$manager" "$s" worktree)
-		# The session of a member goes with its worktree, but only if it was made for
-		# it. The one in its key is the one its pane is in now, and that can be one of
-		# the human's, with the pane joined into it.
-		session=$(_member_session "$s")
-		if _session_made_in "$session" "$wt"; then made+=("$session" "$wt"); else session=""; fi
+		[[ -z $wt ]] || tasks[$wt]+=$(_member_task "$manager" "$s")
 
 		# Before the pane goes: from here until the record does, it is not a
 		# death to report (issue #117).
 		apex_member_merge_existing "$manager" "$s" "{\"reaping\":$(date +%s)}" || true
-		# Only its own: after a tmux restart another member, or anyone, can have a
-		# dead one's pane id.
-		[[ $(_apex_pane_member "$manager" "$(_member_pane "$s")") != "$(apex_member_key "$manager" "$s")" ]] \
-			|| tmux kill-pane -t "$(_member_pane "$s")" 2>/dev/null
+		pane=$(_reap_own_pane "$manager" "$s")
+		[[ -z $pane ]] || tmux kill-pane -t "$pane" 2>/dev/null
 
 		# Worktree first, member record second. The record carries
 		# agent_session_id, and that is the only thing `recover` can put a
@@ -6355,17 +6622,23 @@ _cmd_reap() {
 		# Only clean up the shared worktree once no other apex member (e.g. a
 		# worker, if we just reaped a reviewer) is at work in it. Its record says
 		# so, and not the name of the session, which may have been renamed since a
-		# dead member's key was made. Nor while one is in the session that goes too:
-		# its own, or the one called like the worktree, which the picker kills.
+		# dead member's key was made. Nor while one is in a session of the
+		# worktree.
+		shared=0
+		for id in $(_worktree_sessions "$wt"); do
+			! _session_has_apex_member "$(tmux display-message -p -t "$id" '#S')" || shared=1
+		done
 		if user=$(_worktree_user "$wt" "$s"); then
 			# One that is reaped next takes the worktree along.
 			(( ${done_members[(Ie)$user]} )) || print "  Kept the worktree of $s: $user is using it."
-		elif _session_has_apex_member "$session" || _session_has_apex_member "${${wt:t}//./_}"; then
+		elif (( shared )); then
 			print "  Kept the worktree of $s: another member is in the session that goes with it."
 		elif ! _reap_cleanup "$wt"; then
 			apex_member_merge_existing "$manager" "$s" '{"reaping":null}' || true
 			print "  Kept $s — its record is the only way \`recover\` can reach that work."
 			continue
+		else
+			gone+=("$wt")
 		fi
 
 		apex_member_remove "$manager" "$s"
@@ -6374,11 +6647,21 @@ _cmd_reap() {
 	done
 
 	# Last, because the two halves of a pair can have a session each, and the
-	# worktree only goes with the second. "=", or one whose name only begins with
-	# this would do.
-	for session wt in "${made[@]}"; do
-		[[ -d $wt ]] || _session_has_apex_member "$session" \
-			|| tmux kill-session -t "=$session" 2>/dev/null || true
+	# worktree only goes with the second. By id: another session can have taken
+	# a name by now.
+	for wt in $gone; do
+		[[ -n $wt && ! -d $wt ]] || continue
+		for id in $(_worktree_sessions "$wt"); do
+			why=$(_session_stays "$id" "$wt" "$tasks[$wt]")
+			if [[ -n $why ]]; then
+				name=$(tmux display-message -p -t "$id" '#S')
+				print "  Left session $name open: $why."
+				[[ $why == "it is the manager's" ]] \
+					|| print -r -- "  Once you are done with it: tmux kill-session -t ${(qq):-=$name}"
+			else
+				tmux kill-session -t "$id" 2>/dev/null || true
+			fi
+		done
 	done
 }
 
@@ -6711,7 +6994,7 @@ _cmd_recover() {
 		# extra-pane width the picker uses.
 		local pct=$DELTA_AGENT_PANE_PCT_EXTRA
 		if ! _session_alive "$session"; then
-			tmux new-session -ds "$session" -c "$wt" 2>/dev/null \
+			delta_new_session "$session" "$wt" 2>/dev/null \
 				|| { print -u2 "recover: could not create session '$session'"; continue }
 			_apex_session_label "$session" "$wt" "$pr"
 			pct=$DELTA_AGENT_PANE_PCT_NEW
@@ -6931,6 +7214,18 @@ _apex_pending_sig() {
 	# glob ever stops arriving in order. A sig that changes shape without the
 	# pending set changing is a spurious nudge into the manager's pane.
 	print -r -- "${(j:,:)${(@o)out}}"
+}
+
+# _apex_pending_markable <manager> — 1 when there are events and none of their
+# records takes a write, so `pending --mark-delivered` would hand over nothing.
+_apex_pending_markable() {
+	local s failed=0
+	for s in ${(f)"$(apex_members "$1")"}; do
+		jq -e "$_APEX_REPORTABLE_JQ"'reportable' "$(apex_member_file "$1" "$s")" >/dev/null 2>&1 || continue
+		apex_member_merge_existing "$1" "$s" '{}' && return 0
+		failed=1
+	done
+	return $failed
 }
 
 # _apex_watch_state <manager> <key> / _apex_watch_save <manager> <patch-json>
@@ -7206,6 +7501,12 @@ _apex_watch_codex() {
 		print -r -- "another delivery to $manager is under way; leaving it to that"
 		return 0
 	fi
+	if (( rc == 74 )); then
+		# Tried again after APEX_WATCH_RENUDGE, not on every tick.
+		_apex_watch_save "$manager" "$(jq -nc --arg s "$sig" --argjson t "$now" '{sig:$s, nudged_at:$t}')" || true
+		_apex_watch_blocked "$manager" "$sig" "$now" "they cannot be marked delivered"
+		return 0
+	fi
 	apex_event "$manager" "$(jq -nc --arg s "$sig" --arg t "$thread" --argjson rc "$rc" \
 		'{event:"watch-nudge", via:"codex queue", thread:$t, pending:$s, rc:$rc}')"
 	if (( rc && rc != 124 )); then
@@ -7372,8 +7673,24 @@ _apex_watch_tick() {
 		(( now - last_nudge < APEX_WATCH_RENUDGE )) && return 0
 	fi
 
+	# The nudge announces events that the prompt hook attaches, and it attaches
+	# none that it cannot mark delivered (issue #121).
+	if ! _apex_pending_markable "$manager"; then
+		_apex_watch_save "$manager" "$(jq -nc --arg s "$sig" --argjson t "$now" '{sig:$s, nudged_at:$t}')" || true
+		_apex_watch_blocked "$manager" "$sig" "$now" "they cannot be marked delivered"
+		print -r -- "events for $manager cannot be marked delivered; not typing"
+		return 0
+	fi
+
 	# Asked again, so that as little as possible can change before the keys go out.
 	(( codex == 2 )) && ! _codex_ready "$manager" "$pane" "$now" && return 0
+
+	# Saved first: a nudge that cannot be recorded would be typed on every tick.
+	if ! _apex_watch_save "$manager" "$(jq -nc --arg s "$sig" --argjson t "$now" \
+		'{sig:$s, nudged_at:$t, box:"", box_since:0}')"; then
+		print -u2 -- "watch: could not record the nudge; not typing"
+		return 0
+	fi
 
 	local rc=0
 	local agent
@@ -7382,8 +7699,6 @@ _apex_watch_tick() {
 		"[apex] a member just changed state — the pending events are attached to this message; review them and act." \
 		"$agent" || rc=$?
 
-	_apex_watch_save "$manager" "$(jq -nc --arg s "$sig" --argjson t "$now" \
-		'{sig:$s, nudged_at:$t, box:"", box_since:0}')"
 	apex_event "$manager" "$(jq -nc --arg s "$sig" --argjson rc "$rc" \
 		--arg cleared "${APEX_SEND_CLEARED:-}" \
 		'{event:"watch-nudge", pending:$s, rc:$rc}
@@ -7920,6 +8235,11 @@ _cmd_doctor() {
   The background hook that replaces this is not running in that session. It is
   picked up when Claude Code restarts (needs 2.1.287 or later)."
 		fi
+	fi
+	# codex's branch above says this itself. The poller's message sends every
+	# manager here.
+	if [[ -n $mgr && $wagent != codex && $(_apex_watch_state "$mgr" blocked_since) == <1-> && -n $(_apex_pending_sig "$mgr") ]]; then
+		watch_line+=$'\n'"Wakes: NOT WORKING, $(_apex_watch_state "$mgr" blocked_why). '${SELF} pending' shows the events."
 	fi
 
 	# Authority is advisory here too, and for the same reason as the poller: not

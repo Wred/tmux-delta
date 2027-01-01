@@ -802,6 +802,10 @@ closed. It never merges or closes anything itself. `UNCLEAR:` means it could not
 tell whether a member is alive, and left it alone: report it, and do not kill its
 pane or remove its worktree by hand.
 
+`reap` leaves a session open, and says why, when tmux-delta did not make it for
+that worktree, it is yours, or something else is running in it. Report that, and
+leave the session to the human.
+
 **After you merge a PR, reap without being asked.** Cleaning up finished work is
 already yours (see "Authority"), and `reap`'s `HOLD:` guard is what makes it safe
 to run unattended, so the human's sign-off is not a step. Run `reap` (dry), then
