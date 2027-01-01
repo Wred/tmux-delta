@@ -108,8 +108,9 @@ export function tmuxStatus(action: "set" | "notify" | "clear", sessionId?: strin
 function run(file: string, args: string[], sessionId?: string): Promise<string> {
 	if (!process.env.TMUX) return Promise.resolve("");
 	return new Promise((resolve) => {
-		const child = execFile(file, args, { env: envFor(sessionId), timeout: 10_000 }, (err, stdout) =>
+		const child = execFile(file, args, { env: envFor(sessionId), timeout: 10_000, maxBuffer: Infinity }, (err, stdout) =>
 			// What `check` printed before exiting 1 is still unread, and comes again.
+			// Ended by a signal (the timeout) it may be marked, so that is taken.
 			resolve(args[0] === "check" && err?.code === 1 ? "" : (stdout ?? "").toString().trim()),
 		);
 		// Nothing to send: close stdin so no hook script waits on it.

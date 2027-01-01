@@ -185,10 +185,14 @@ _manager_tick() {
 _member_tick() {
 	local out text
 	_changed "$(apex_inbox_file "$manager" "$member")" || return
-	out=$("$SCRIPTS/tmux-apex.sh" check --json "$member") \
-		|| { seen="" retry_at=$(( EPOCHSECONDS + RESCAN )); return }
+	integer rc=0
+	out=$("$SCRIPTS/tmux-apex.sh" check --json "$member") || rc=$?
+	# 1: still unread. Above 128 a signal ended it, maybe after it marked them.
+	(( rc != 1 )) || { seen="" retry_at=$(( EPOCHSECONDS + RESCAN )); return }
 	[[ -n $out ]] || return
-	text=$(print -r -- "$out" | jq -Rr 'fromjson? | .text // empty')
+	# They are marked by now: rather the raw lines than nothing.
+	text=$(print -r -- "$out" | jq -Rr '. as $raw | try (fromjson | .text // empty) catch $raw') \
+		|| text=$out
 	[[ -n $text ]] || return
 	# The manager learns it reached the conversation, not just the inbox.
 	"$SCRIPTS/tmux-apex.sh" event injected \
