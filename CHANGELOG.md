@@ -17,6 +17,7 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   `@apex_wake_mode` applies; `polite` also waits for a running turn to end. It is
   typed into only when no conversation is known or the call fails, and then only
   into an empty input box: codex's box used to read as empty whatever was in it.
+  When neither works, `doctor`, the event log and a tmux message say so.
 - **A blocked Claude Code worker is recognised by its hooks, not its screen**, so
   a release that draws dialogs differently no longer hides one. The ping quotes
   the command or question, and says which subagent asks. The report clears when

@@ -522,6 +522,12 @@ _box_text_of() {
 		_box_line_of "$1"
 		return
 	fi
+	_box_join
+}
+
+# _box_join — the box lines in `reply` as one line.
+_box_join() {
+	setopt localoptions extendedglob
 	local line
 	local -a out=()
 	for line in "${reply[@]}"; do
@@ -549,36 +555,130 @@ _claude_input() {
 	[[ $REPLY == *↑*more* ]]
 }
 
-# _codex_input <capture> — _claude_input for codex, whose box has the same two
-# rules and dim placeholder but a `›` caret, on the first visible line however
-# long the draft. Kept apart from it because the dialog checks take Claude Code's
-# box on screen to mean that no dialog is open, which is not known of codex.
-_codex_input() {
+# _shaded_box <capture> — _claude_box for a box that is a block of background
+# colour instead: sets `reply`, and `claude_box_first` / `claude_box_last` to the
+# blank rows that pad it. 1 when the lowest such block is not the input box.
+#
+# codex shades other things too. The input box is the lowest block and starts with a
+# blank row; a menu's selected row does not, and the `›` of a past message is dim.
+_shaded_box() {
 	setopt localoptions extendedglob
-	_claude_box "$1" || return 1
-	[[ ${reply[1]:-} == ›([[:space:]]*|) ]] || return 1
-	reply[1]=${reply[1]#›}
+	local line part sgr text bg="" first_bg run="" REPLY
+	local -a lines=("${(@f)1}")
+	integer i first=0 last=0
+	typeset -gi claude_box_first=0 claude_box_last=0
+	typeset -ga reply=()
+	for (( i = 1; i <= ${#lines}; i++ )); do
+		# A colour stays on until it is changed, across lines as well. What counts
+		# is the one the first character of a line has, or else the line's last.
+		line=${lines[i]} first_bg=""
+		[[ $line == [^$'\e']* ]] && first_bg=${bg:-none}
+		for part in "${(@)${(@ps:\e[:)line}[2,-1]}"; do
+			sgr=${part%%m*} text=${part#*m}
+			case $sgr in
+				(|0|0\;*|49)              bg="" ;;
+				(48[\;:]*|4[0-7]|10[0-7]) bg=$sgr ;;
+			esac
+			[[ -z $first_bg && -n $text ]] && first_bg=${bg:-none}
+		done
+		first_bg=${${first_bg:-$bg}:#none}
+		if [[ -z $first_bg ]]; then
+			run=""
+		elif [[ $first_bg == "$run" ]]; then
+			last=i
+		else
+			run=$first_bg first=i last=i
+		fi
+	done
+	(( first && last > first )) || return 1
+	_strip_escapes "$lines[first]"
+	[[ $REPLY == [[:space:]]# ]] || return 1
+	claude_box_first=first claude_box_last=last
+	for line in "${(@)lines[first+1,last]}"; do
+		_strip_dim "$line"
+		reply+=("$REPLY")
+	done
 }
 
-# _codex_working <capture> — does codex say, just above its input box, that a turn
-# is running ("• Working (9s • esc to interrupt)")?
-_codex_working() {
-	local line REPLY
-	local -a lines=("${(@f)1}")
-	_codex_input "$1" || return 1
-	integer from=$(( claude_box_first > 6 ? claude_box_first - 6 : 1 ))
-	for line in "${(@)lines[from,claude_box_first-1]}"; do
-		_strip_escapes "$line"
-		[[ $REPLY == *\(*"esc to interrupt)"* ]] && return 0
+# _codex_input <capture> [<cursor row>] — _claude_input for codex, which draws its
+# box in two ways: shaded where it could ask the terminal for its background, and
+# otherwise between two rules like Claude Code. The caret is `›`, or `»` at the
+# highest effort, on the first visible line however long the draft. In shell mode it
+# is `!`, which is left in, as what is entered there gets run.
+#
+# With a cursor row (from 1, 0 for a hidden cursor) the cursor must be in the box.
+# Nothing in codex's output can imitate that, and it is not so while a dialog or a
+# menu has the keyboard, even one that leaves the box visible.
+#
+# Kept apart from _claude_input because the dialog checks take Claude Code's box on
+# screen to mean that no dialog is open, which is not known of codex.
+_codex_input() {
+	setopt localoptions extendedglob
+	local find
+	for find in _shaded_box _claude_box; do
+		$find "$1" || continue
+		[[ ${reply[1]:-} == (›|»|!)([[:space:]]*|) ]] || continue
+		[[ -z ${2:-} ]] || (( claude_box_first < $2 && $2 <= claude_box_last )) || continue
+		reply[1]=${reply[1]#(›|»)}
+		return 0
 	done
 	return 1
 }
 
-# _codex_ready <capture> — may a codex manager be typed into? Only when its own
-# input box is recognised, with nothing in it and no turn running. A draft, a
-# dialog (where Enter could approve a command) or a screen it does not know is no.
+# _codex_look <pane> — what a codex pane shows, for the watcher:
+#   codex_box    1 when its input box is on screen and has the keyboard
+#   codex_draft  the text in it
+#   codex_turn   the line above it that says a turn is running, "• Working (9s • esc
+#                to interrupt)". Only output that is not indented can look like it;
+#                see _codex_turn_live for that.
+_codex_look() {
+	setopt localoptions extendedglob
+	typeset -g codex_box="" codex_draft="" codex_turn=""
+	local cap cursor line REPLY
+	# In one call, so that the cursor belongs to the screen.
+	cap=$(tmux capture-pane -e -p -t "$1" \; \
+		display-message -p -t "$1" '#{cursor_flag} #{cursor_y}' 2>/dev/null) || return 0
+	cursor=${cap##*$'\n'} cap=${cap%$'\n'*}
+	case $cursor in
+		(1\ <->) cursor=$(( ${cursor#1 } + 1 )) ;;
+		(*)      cursor=0 ;;
+	esac
+	_codex_input "$cap" $cursor || return 0
+	codex_box=1
+	codex_draft=$(_box_join)
+	local -a lines=("${(@f)cap}")
+	integer i
+	for (( i = claude_box_first - 1; i > 0 && i >= claude_box_first - 12; i-- )); do
+		_strip_escapes "$lines[i]"
+		[[ $REPLY == [^[:space:]]*\([0-9hms\ ]##\ •\ *\ to\ interrupt\)* ]] || continue
+		codex_turn=$REPLY
+		break
+	done
+}
+
+# _codex_turn_live <manager> <now> — is $codex_turn really a running turn's? That
+# line counts the seconds. One that has stood still for a while is a copy of it in
+# the agent's output, or belongs to a codex that hangs.
+_codex_turn_live() {
+	local last since
+	last=$(_apex_watch_state "$1" turn)
+	if [[ $codex_turn != "$last" ]]; then
+		_apex_watch_save "$1" "$(jq -nc --arg l "$codex_turn" --argjson t "$2" '{turn:$l, turn_since:$t}')" || true
+		[[ -n $codex_turn ]]
+		return
+	fi
+	[[ -n $codex_turn ]] || return 1
+	since=$(_apex_watch_state "$1" turn_since)
+	[[ $since == <1-> ]] && (( $2 - since < 10 ))
+}
+
+# _codex_ready <manager> <pane> <now> — may a codex manager be typed into? Only when
+# its own input box has the keyboard, with nothing in it and no turn running. A
+# draft, a dialog (where Enter could approve a command) or a screen it does not know
+# is no.
 _codex_ready() {
-	_codex_input "$1" && ! _codex_working "$1" && [[ -z $(_box_text_of "$1") ]]
+	_codex_look "$2"
+	[[ -n $codex_box && -z $codex_draft ]] && ! _codex_turn_live "$1" "$3"
 }
 
 # _box_line_of <capture> — _pane_input_line's parsing half, against a capture
@@ -1026,7 +1126,7 @@ _clear_pane_input() {
 		[[ -z $still ]] && break
 		# The raw lines: a round that removes only a newline leaves the text as
 		# it was.
-		_claude_box "$cap" || reply=()
+		_codex_input "$cap" || _claude_box "$cap" || reply=()
 		sig="$still"$'\n'"${(F)reply}"$'\n'"${#reply}"
 		(( i >= 3 )) && [[ $sig == "$before" ]] && break
 	done
@@ -2740,20 +2840,23 @@ _codex_manager_thread() {
 #
 # Bounded, because `pending` holds its lock meanwhile, and by a child of our own
 # for the reasons given at _git_bounded: a stock macOS has no timeout(1). KILL,
-# because a hung process need not heed TERM.
+# because a hung process need not heed TERM. That the time was up is taken from the
+# watchdog, not from the exit code: codex may handle TERM and exit as it likes.
 typeset -g _APEX_CODEX_QUEUE_SECS=8
 _codex_queue() {
-	local rc=0
+	local rc=0 fired
+	fired=$(mktemp "${TMPDIR:-/tmp}/tmux-apex-codex.XXXXXX") || return 1
 	(
 		codex queue --thread "$1" --message "$2" &
 		pid=$! qrc=0
-		{ sleep "$_APEX_CODEX_QUEUE_SECS"; kill -TERM $pid; sleep 1; kill -KILL $pid } &
+		{ sleep "$_APEX_CODEX_QUEUE_SECS"; print 1 > "$fired"; kill -TERM $pid; sleep 1; kill -KILL $pid } &
 		dog=$!
 		wait $pid || qrc=$?
 		kill -TERM $dog || true
 		exit $qrc
 	) >/dev/null 2>&1 || rc=$?
-	(( rc == 143 || rc == 137 )) && rc=124
+	[[ -s $fired ]] && rc=124
+	rm -f -- "$fired"
 	return $rc
 }
 
@@ -6807,8 +6910,8 @@ _apex_watch_gone() {
 # _apex_watch_codex <manager> <pane> <sig> <now> — the tick for a codex manager:
 # hand it the pending events with `codex queue`, which starts a turn and leaves
 # the input box alone. 1 when the manager is not codex. 2 when this cannot deliver,
-# because no conversation is on record or the call failed, and typing may, if
-# _codex_ready.
+# because no conversation is on record or the call failed, which `codex_why` then
+# says, and typing may, if _codex_ready.
 #
 # The message carries the events instead of leaving them to codex's prompt hook.
 # That hook does fire for a queued message, but it cannot be relied on: codex
@@ -6823,23 +6926,32 @@ _apex_watch_gone() {
 #   eager   at once
 #
 # What holds a wake back is read off the pane, so it can be wrong. It decides only
-# *when*: nothing here can touch the draft. For the same reason it stops counting
-# once it has not changed for APEX_POLITE_STALE seconds.
+# *when*: nothing here can touch the draft. For the same reason a draft stops
+# counting once it has not changed for APEX_POLITE_STALE seconds, and a running turn
+# once its clock stands still.
 _apex_watch_codex() {
 	local manager="$1" pane="$2" sig="$3" now="$4"
+	typeset -g codex_why=""
 	[[ $(jq -r '.agent // empty' "$(apex_file "$manager")" 2>/dev/null) == codex ]] || return 1
 
 	local wake
 	wake=$(tmux display-message -p -t "$pane" '#{@apex_wake_mode}' 2>/dev/null)
 	if [[ $wake == quiet ]]; then
 		print -r -- "wake mode is quiet; the events wait for $manager's next turn"
+		_apex_watch_unblocked "$manager"
 		return 0
 	fi
 
 	local thread failed
+	if ! thread=$(_codex_manager_thread "$manager"); then
+		codex_why="no codex conversation is on record"
+		return 2
+	fi
 	failed=$(_apex_watch_state "$manager" queue_failed_at)
-	[[ $failed == <-> ]] && (( now - failed < APEX_WATCH_RENUDGE )) && return 2
-	thread=$(_codex_manager_thread "$manager") || return 2
+	if [[ $failed == <-> ]] && (( now - failed < APEX_WATCH_RENUDGE )); then
+		codex_why="'codex queue' failed (exit $(_apex_watch_state "$manager" queue_rc))"
+		return 2
+	fi
 
 	# Delivered events are no longer pending, so the same ones again means that
 	# marking them failed. After a call that was not answered in time, codex may
@@ -6851,18 +6963,21 @@ _apex_watch_codex() {
 			|| $(_apex_watch_state "$manager" queue_rc) == 124 ]] && return 0
 
 	if [[ $wake != eager ]]; then
-		local cap held since
-		cap=$(tmux capture-pane -e -p -t "$pane" 2>/dev/null)
-		if _codex_working "$cap"; then held="(a turn is running)"; else held=$(_box_text_of "$cap"); fi
-		if [[ -n $held ]]; then
+		local since
+		_codex_look "$pane"
+		if _codex_turn_live "$manager" "$now"; then
+			print -r -- "$manager has a running turn; deferring"
+			return 0
+		fi
+		if [[ -n $codex_draft ]]; then
 			since=$(_apex_watch_state "$manager" box_since)
-			if [[ $held != "$(_apex_watch_state "$manager" box)" || $since != <1-> ]]; then
+			if [[ $codex_draft != "$(_apex_watch_state "$manager" box)" || $since != <1-> ]]; then
 				since=$now
 				_apex_watch_save "$manager" \
-					"$(jq -nc --arg b "$held" --argjson t "$now" '{box:$b, box_since:$t}')" || true
+					"$(jq -nc --arg b "$codex_draft" --argjson t "$now" '{box:$b, box_since:$t}')" || true
 			fi
 			if (( now - since < APEX_POLITE_STALE )); then
-				print -r -- "$manager has a draft or a running turn; deferring"
+				print -r -- "$manager has a draft; deferring"
 				return 0
 			fi
 		fi
@@ -6881,16 +6996,50 @@ _apex_watch_codex() {
 	if (( rc && rc != 124 )); then
 		_apex_watch_save "$manager" "{\"queue_failed_at\":$now, \"queue_rc\":$rc}"
 		print -r -- "codex queue failed for $manager (rc=$rc)"
+		codex_why="'codex queue' failed (exit $rc)"
 		return 2
 	fi
 	_apex_watch_save "$manager" "$(jq -nc --arg s "$sig" --argjson t "$now" --argjson rc "$rc" \
 		'{sig:$s, nudged_at:$t, box:"", box_since:0, queue_failed_at:0, queue_rc:$rc}')"
 	if (( rc == 124 )); then
 		print -r -- "codex queue did not answer in time for $manager; trying again later"
+		_apex_watch_blocked "$manager" "$sig" "$now" "'codex queue' does not answer"
 	else
 		print -r -- "queued for $manager: $sig"
+		_apex_watch_unblocked "$manager"
 	fi
 }
+
+# _apex_watch_blocked <manager> <sig> <now> <why> — the events cannot be delivered
+# to a codex manager at the moment. Nothing it shows would say so, so this is logged
+# when it starts, kept for `doctor`, and once it has lasted a few minutes shown to
+# whoever is attached: each once, until _apex_watch_unblocked.
+typeset -g _APEX_BLOCKED_TELL_SECS=180
+_apex_watch_blocked() {
+	local manager="$1" sig="$2" now="$3" why="$4" since c told=""
+	since=$(_apex_watch_state "$manager" blocked_since)
+	if [[ $since != <1-> ]]; then
+		since=$now
+		_apex_watch_save "$manager" "{\"blocked_since\":$now}" || return 0
+		apex_event "$manager" "$(jq -nc --arg r "events are not being delivered: $why" --arg s "$sig" \
+			'{event:"watch-degraded", reason:$r, pending:$s}')"
+	fi
+	_apex_watch_save "$manager" "$(jq -nc --arg w "$why" '{blocked_why:$w}')" || true
+	(( now - since >= _APEX_BLOCKED_TELL_SECS )) || return 0
+	[[ -z $(_apex_watch_state "$manager" blocked_told) ]] || return 0
+	for c in ${(f)"$(tmux list-clients -t "=$manager" -F '#{client_name}' 2>/dev/null)"}; do
+		tmux display-message -c "$c" -d 15000 \
+			"apex: events cannot be delivered to this manager, see 'tmux-apex.sh doctor'" \
+			2>/dev/null && told=1
+	done
+	[[ -z $told ]] || _apex_watch_save "$manager" '{"blocked_told":1}' || true
+}
+
+_apex_watch_unblocked() {
+	[[ -z $(_apex_watch_state "$1" blocked_since) ]] \
+		|| _apex_watch_save "$1" '{"blocked_since":"","blocked_why":"","blocked_told":""}' || true
+}
+
 
 # _apex_watch_tick <manager> — one poll. Prints a line per action taken so
 # `watch --once` is inspectable by hand; silent when there is nothing to do.
@@ -6908,7 +7057,8 @@ _apex_watch_tick() {
 		# Nothing outstanding: forget the box we were waiting on, so the next
 		# real event starts its grace window from scratch instead of inheriting
 		# a stale timestamp and clearing someone's draft immediately.
-		_apex_watch_save "$manager" '{"box":"","box_since":0}'
+		_apex_watch_save "$manager" '{"box":"","box_since":0,"turn":""}'
+		_apex_watch_unblocked "$manager"
 		return 0
 	fi
 
@@ -6927,6 +7077,13 @@ _apex_watch_tick() {
 	local codex=0
 	_apex_watch_codex "$manager" "$pane" "$sig" "$now" || codex=$?
 	(( codex == 0 )) && return 0
+	if (( codex == 2 )) && ! _codex_ready "$manager" "$pane" "$now"; then
+		print -r -- "$codex_why, and $manager shows no empty codex input box; not typing"
+		# A draft or a running turn passes. Anything else may stay like this.
+		[[ -n $codex_box ]] \
+			|| _apex_watch_blocked "$manager" "$sig" "$now" "$codex_why, and codex's input box is not recognised on screen"
+		return 0
+	fi
 	if _pane_dialog_open "$pane"; then
 		# A draft that sat under the dialog was not abandoned: time it afresh.
 		_apex_watch_save "$manager" '{"box":"","box_since":0}' || true
@@ -6999,11 +7156,8 @@ _apex_watch_tick() {
 		(( now - last_nudge < APEX_WATCH_RENUDGE )) && return 0
 	fi
 
-	# Asked last, so that as little as possible can change before the keys go out.
-	if (( codex == 2 )) && ! _codex_ready "$(tmux capture-pane -e -p -t "$pane" 2>/dev/null)"; then
-		print -r -- "$manager shows no empty codex input box; not typing"
-		return 0
-	fi
+	# Asked again, so that as little as possible can change before the keys go out.
+	(( codex == 2 )) && ! _codex_ready "$manager" "$pane" "$now" && return 0
 
 	local rc=0
 	_send_to_pane "$pane" \
@@ -7017,6 +7171,7 @@ _apex_watch_tick() {
 		'{event:"watch-nudge", pending:$s, rc:$rc}
 		 + (if $cleared != "" then {cleared_input:$cleared} else {} end)')"
 
+	(( rc == 0 )) && _apex_watch_unblocked "$manager"
 	case $rc in
 		0) print -r -- "nudged $manager for: $sig" ;;
 		2) print -r -- "nudged $manager for: $sig (typed but not confirmed submitted)" ;;
@@ -7509,9 +7664,15 @@ _cmd_doctor() {
 	if [[ -n $mgr && ( -z $wagent || $wagent == (claude|codex) ) ]] && mpane=$(_agent_pane "$mgr") && [[ -n $mpane ]]; then
 		mwake=$(tmux display-message -p -t "$mpane" '#{@apex_wake_mode}' 2>/dev/null) || mwake=""
 		if [[ $wagent == codex ]]; then
-			local qrc typed="Wakes: TYPED into $mpane by the poller, only while its input box is empty and no turn is running."
+			local qrc blocked typed="Wakes: TYPED into $mpane by the poller, only while its input box is empty and no turn is running."
 			qrc=$(_apex_watch_state "$mgr" queue_rc)
-			if ! wpid=$(_codex_manager_thread "$mgr"); then
+			blocked=$(_apex_watch_state "$mgr" blocked_since)
+			if [[ $blocked == <1-> && -n $(_apex_pending_sig "$mgr") ]]; then
+				watch_line+=$'\n'"Wakes: NOT WORKING. Events have been waiting for $(( ($(date +%s) - blocked) / 60 )) min and are not being delivered to $mpane:
+  $(_apex_watch_state "$mgr" blocked_why).
+  '${SELF} pending' shows them."
+				_codex_manager_thread "$mgr" >/dev/null || watch_line+=" '${SELF} init', run in codex, records its conversation."
+			elif ! wpid=$(_codex_manager_thread "$mgr"); then
 				watch_line+=$'\n'"$typed
   No codex conversation is on record for this manager. Run '${SELF} init' in it."
 			elif [[ $(_apex_watch_state "$mgr" queue_failed_at) == <1-> ]]; then

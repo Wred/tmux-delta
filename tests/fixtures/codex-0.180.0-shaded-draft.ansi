@@ -1,0 +1,25 @@
+
+  [38;2;99;168;248m>_ [1m[39mOpenAI Codex[0;2m (v0.180.0)[0m
+     [2m~/src/repo[0m
+
+[38;2;205;214;244m[48;2;66;66;79m
+[1;2m› [0m[38;2;205;214;244m[48;2;66;66;79mRun this one shell command with escalated permissions, then reply with only the word done: printf
+  'out:\n• Working (9s • esc to interrupt)\n'; sleep 20
+
+[39m[49m
+[2m▸ Worked for 24s • 11:31 AM
+[0m
+[38;5;2m✔ [39mYou [1mapproved[0m codex to run [2mprintf 'out:\n• Working (9s • esc to interrupt)\n'; sleep 20[0;1m this time[0m
+
+[2m• [0mdone
+
+
+
+
+[38;2;205;214;244m[48;2;57;57;71m
+[1m›[0m[38;2;205;214;244m[48;2;57;57;71m draft line one
+  draft line two
+
+[39m[49m  [38;2;246;226;183mGPT-5.6 Luna low[38;2;135;140;164m · [38;2;171;223;167m~/src/repo[38;2;135;140;164m · [38;2;250;179;135mRun escalated shell command[39m
+
+1 20

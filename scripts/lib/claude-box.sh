@@ -27,12 +27,22 @@ _strip_escapes() {
 	REPLY=${REPLY//$'\xc2\xa0'/ }
 }
 
+# _strip_dim <line> — _strip_escapes, and the text that is painted dim goes too.
+_strip_dim() {
+	setopt localoptions extendedglob
+	local esc=$'\e' line=$1
+	# Colours first, so that a dim run is one run whatever its colour.
+	line=${line//$esc\[[34][0-9;]#m/}
+	line=${line//$esc\[([0-9;]#\;|)2(\;[0-9;]#|)m[^$esc]#/}
+	_strip_escapes "$line"
+}
+
 # _claude_box <capture> — sets `reply` to the lines inside the input box, dim
 # text and escapes removed, and `claude_box_first` / `claude_box_last` to the
 # line numbers of its two rules. 1 when no two rules are on screen.
 _claude_box() {
 	setopt localoptions extendedglob
-	local esc=$'\e' line REPLY
+	local line REPLY
 	local -a lines=("${(@f)1}")
 	integer i
 	typeset -gi claude_box_first=0 claude_box_last=0
@@ -44,10 +54,7 @@ _claude_box() {
 	done
 	(( claude_box_first )) || return 1
 	for line in "${(@)lines[claude_box_first+1,claude_box_last-1]}"; do
-		# Colours first, so that a dim run is one run whatever its colour.
-		line=${line//$esc\[[34][0-9;]#m/}
-		line=${line//$esc\[([0-9;]#\;|)2(\;[0-9;]#|)m[^$esc]#/}
-		_strip_escapes "$line"
+		_strip_dim "$line"
 		reply+=("$REPLY")
 	done
 }

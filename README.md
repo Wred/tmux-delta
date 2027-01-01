@@ -1011,11 +1011,17 @@ Checked against codex 0.180.0. Things to know:
 - With no conversation on record, or when `codex queue` fails, the watcher types, but
   only while codex's own input box is on screen, empty, and no turn is running. With a
   draft, a dialog or a screen it does not know, it types nothing and the events stay
-  pending. `doctor` says when a manager is in this state, and why.
+  pending.
+- When neither way works, for another reason than a draft or a running turn, `doctor`
+  says so and why, the event log gets one `watch-degraded`, and after three minutes
+  the tmux clients of the manager show a message, once.
 - `polite` also waits for a running turn to end. codex would hold the message until
   then anyway, and this way several events make one turn. Both are read off the
-  pane, with the same `APEX_POLITE_STALE` limit as for Claude Code, here from the
-  environment of the watcher.
+  pane. A draft holds for at most `APEX_POLITE_STALE`, as for Claude Code, here from
+  the environment of the watcher; a turn for as long as its clock in "Working (9s •
+  esc to interrupt)" runs. While codex asks for an approval it does not show that
+  line, so events then go to its queue and become a turn each. When a turn is
+  interrupted with Esc, codex does not start the next one by itself.
 - Known problem: codex 0.180 runs every codex's hooks and commands in one shared
   daemon, with the `TMUX_PANE` of the pane that started it. So `init` can mark the
   wrong session, and a prompt in another codex can end the manager role. A codex
