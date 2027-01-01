@@ -6882,7 +6882,8 @@ _cmd_recover() {
 			continue
 		fi
 		exited=""
-		if _member_alive "$s"; then
+		# Alive under another name too, when its record could not be moved there.
+		if _member_alive "$s" || _member_alive_elsewhere "$manager" "$s"; then
 			_member_agent_exited "$manager" "$s" || continue
 			exited=$(_member_pane "$s")
 		fi
@@ -7015,7 +7016,6 @@ _cmd_recover() {
 			print -u2 "recover: could not create an agent pane in '$session'"
 			continue
 		fi
-		tmux set-option -t "$session" @agent_pane "$pane" 2>/dev/null
 
 		# `reap` compares spawned_at with when the member's PR closed, so it
 		# stays the original one: a PR that merged while the member was down is
@@ -7038,6 +7038,8 @@ _cmd_recover() {
 			print -u2 "recover: could not move the record of $old_key to its new pane (is the disk full?). It is as it was; try again."
 			continue
 		fi
+		# Only now, with the pane there to stay.
+		tmux set-option -t "$session" @agent_pane "$pane" 2>/dev/null
 		# The old pane keeps its scrollback but stops being the member.
 		[[ -n $exited ]] && _apex_pane_release "$exited"
 		[[ -z ${_APEX_SET_ASIDE[$new_key]:-} ]] \

@@ -1238,15 +1238,103 @@ print "\na recover whose agent is faster, and moves the record itself"
 pair Gy rev-gy
 apex send "Gy:$WP" "unread" >/dev/null
 tmux kill-session -t "=Gy"
-# The command it runs before is "set-option -t Gy @agent_pane <the new pane>".
-print -r -- "set-option -t Gy @agent_pane" > "$TMPROOT/on"
-print -r -- "( cd '$WT' && TMUX_PANE=\$5 '$SCRIPTS/tmux-apex.sh' relink --agent-session worker-conv >'$TMPROOT/relinked' 2>&1 )" > "$TMPROOT/hook"
+# The hook makes the pane itself, so that the agent runs once it is there.
+print -r -- "split-window" > "$TMPROOT/on"
+print -r -- "p=\$('$REAL_TMUX' -S '$SOCK' -f /dev/null \"\$@\")
+( cd '$WT' && TMUX_PANE=\$p '$SCRIPTS/tmux-apex.sh' relink --agent-session worker-conv >'$TMPROOT/relinked' 2>&1 )
+echo \"\$p\"; exit 0" > "$TMPROOT/hook"
 contains "is a recover like any other" "Recovered Gy:" "$(apex recover --yes 2>&1 || true)"
 eq "relinked meanwhile" yes "$([[ -e $TMPROOT/relinked ]] && print yes || print no)"
 W=$(records Gy)
 eq "one record, of a pane that is there" "${W#*:}" "$(pane "${W#*:}")"
 eq "the message is there" unread "$(read_inbox "$W")"
 drop Gy rev-gy
+
+# ─── what a failed move leaves behind (issue #123) ───────────────────
+
+# made_of <file> — is it there?
+made_of() { [[ -e $1 ]] && print yes || print no }
+# can_move — the note can be written again.
+can_move() { command rm -f "$APEX_ROOT/mgr/moved" }
+
+# An integration looks at the inbox under the name its session has now, and reads
+# it again at once when that file is written.
+print "\na move that fails leaves no copy of the inbox"
+pair Ha Har
+apex send "Ha:$WP" "unread" >/dev/null
+tmux rename-session -t "=Ha" now-ha
+no_room note
+eq "a check reads the message" unread "$(read_inbox "now-ha:$WP")"
+eq "nothing is under the new name" "no no" \
+	"$(made_of "$(inbox "now-ha:$WP")") $(made_of "$(inbox "now-ha:$WP").handled")"
+eq "the inbox and what was read of it stay where they were" "1 1" \
+	"$(wc -l < "$(inbox "Ha:$WP")" | tr -d ' ') $(<"$(inbox "Ha:$WP").handled")"
+apex send "now-ha:$WP" "later" >/dev/null
+eq "a message sent meanwhile arrives, once" "later|" \
+	"$(read_inbox "now-ha:$WP")|$(read_inbox "now-ha:$WP")"
+apex send "now-ha:$WP" "last" >/dev/null
+can_move
+eq "the move that works takes along what is unread, and no more" last "$(read_inbox "now-ha:$WP")"
+eq "under the new name" "now-ha:$WP" "$(records Ha now-ha)"
+drop now-ha Har
+
+# When a lock could not be had, what is under the new key may not be the copy.
+print "\na move that fails without its locks keeps what is under the new key"
+pair Hf Hfr
+apex send "Hf:$WP" "unread" >/dev/null
+tmux rename-session -t "=Hf" now-hf
+no_room note
+lib 'apex_lock_acquire() { return 1 }; _apex_member_move mgr "$1" "$2"' "Hf:$WP" "now-hf:$WP" >/dev/null 2>&1 || true
+eq "the copy is kept" yes "$(made_of "$(inbox "now-hf:$WP")")"
+eq "and the message is where it was" unread "$(read_inbox "now-hf:$WP")"
+can_move
+drop now-hf Hfr
+
+print "\na recover of a live member that cannot be moved"
+pair Hb Hbr
+tmux rename-session -t "=Hb" now-hb
+no_room note
+out=$(apex recover 2>&1 || true)
+lacks "does not list it" "Hb:$WP  — role" "$out"
+contains "there being nothing else" "Nothing to recover" "$out"
+# One whose agent has exited is to be recovered, renamed or not.
+kill_agent "$WP"
+out=$(apex recover 2>&1 || true)
+contains "but does once its agent is gone" "its agent has exited" "$out"
+can_move
+drop now-hb Hbr
+
+print "\na recover that cannot move the record of an exited agent"
+pair Hc Hcr
+apex send "Hc:$WP" "unread" >/dev/null
+tmux set-option -t "=Hc:" @agent_pane "$WP"
+kill_agent "$WP"
+no_room inbox
+contains "says so" "could not move the record of Hc:$WP" "$(apex recover --yes 2>&1 || true)"
+eq "leaves @agent_pane on the pane it named" "$WP" "$(tmux show-option -t "=Hc:" -qv @agent_pane)"
+drop Hc Hcr
+
+print "\na recover that cannot move the record, into a session it made"
+pair Hd rev-hd
+apex send "Hd:$WP" "unread" >/dev/null
+tmux kill-session -t "=Hd"
+no_room inbox
+contains "says so" "could not move the record of Hd:$WP" "$(apex recover --yes 2>&1 || true)"
+eq "leaves @agent_pane unset" "" "$(tmux show-option -t "=Hd:" -qv @agent_pane)"
+apex recover --yes >/dev/null 2>&1 || true
+W=$(records Hd)
+eq "the next one names the new pane" "${W#*:}" "$(tmux show-option -t "=Hd:" -qv @agent_pane)"
+drop Hd rev-hd
+
+print "\nreap of a renamed member without messages"
+pair He rev-he
+in_worktree tree-he "He:$WP"
+tmux rename-session -t "=He" now-he
+hook "$WP" set
+tmux kill-session -t "=now-he"
+contains "takes it" "Reaped now-he:$WP" "$(reap)"
+eq "and leaves no lock of its inbox" "" "$(print -r -- "$APEX_ROOT"/mgr/inbox/*-he:"$WP".jsonl*(ND:t))"
+drop rev-he
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))
