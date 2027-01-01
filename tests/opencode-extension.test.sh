@@ -38,7 +38,8 @@ print -r -- "$*" >> "$LOG/apex"
 exit 0
 STUB
 print '#!/bin/sh' > "$T/scripts/agent-tmux-status.sh"
-print '#!/bin/sh' > "$T/scripts/apex-manager-notify.sh"
+print -r -- '#!/bin/sh
+echo "$*" >> "$LOG/notify"' > "$T/scripts/apex-manager-notify.sh"
 chmod +x "$T/bin/tmux" "$T/scripts/"*.sh
 
 cat > "$T/run.mjs" <<'JS'
@@ -112,7 +113,11 @@ console.log("injection");
 	ok("injects the text as a text part", () =>
 		assert.deepEqual(x.prompts[0], { id: "ses_main", type: "text", text: "[apex from:mgr] early" }));
 
+	const starts = () => read("notify").match(/session-start/g)?.length ?? 0;
+	const before = starts();
+	assert.ok(before > 0, "the main session's start was not logged");
 	await x.event("session.created", { info: { id: "ses_sub", parentID: "ses_main" } });
+	ok("a subagent's session is not reported as a new start", () => assert.equal(starts(), before));
 	await x.hooks["chat.message"]({ sessionID: "ses_sub" });
 	await x.hooks["chat.message"]({ sessionID: "ses_user" });
 	await x.hooks["chat.message"]({ sessionID: "ses_sub" });

@@ -105,7 +105,9 @@ case "$event" in
 			. "$self_dir/lib/agent-session.sh"
 			agent_session=$(delta_agent_session_id) || agent_session=""
 		fi
-		"$self_dir/tmux-apex.sh" relink --agent-session "$agent_session" 2>/dev/null
+		started=
+		[ "$event" = session-start ] && started=--session-start
+		"$self_dir/tmux-apex.sh" relink $started --agent-session "$agent_session" 2>/dev/null
 		;;
 esac
 

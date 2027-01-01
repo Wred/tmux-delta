@@ -68,10 +68,10 @@ DELTA_AGENT_LIBDIR="${0:A:h}"
 # *pane* (pane_dead) from a dead *shell* is a real fix and a separate one; it
 # would change pruning for every dead pane.
 #
-# `status` classifies the flag rather than just reporting it (#63), and a
-# refused pane has no input box and no dialog, so it reports the reason as
-# `unknown` — which is a real answer there and never folds into `idle`. That is
-# the intended read: a member nobody can explain, not a member that is fine.
+# That holds for the launch grace period (APEX_RECOVER_NUDGE_WAIT), while a
+# `starting` member counts as still launching. After it, the dead pane is what
+# counts: `status` and `pending` read the member as `agent-exited`, whatever the
+# flag says, and the watcher reports it.
 #
 # All three writes are best-effort: the guard must still refuse without tmux.
 _delta_agent_refuse() {

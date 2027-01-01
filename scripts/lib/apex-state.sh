@@ -219,6 +219,35 @@ apex_member_merge() {
 	return $rc
 }
 
+# apex_member_merge_existing <manager> <session> <json-object> [<jq-filter>]
+# apex_member_merge for a record that may have just been removed (reap, relink,
+# recover): returns 1 instead of creating it again.
+apex_member_merge_existing() {
+	setopt localoptions no_err_return
+	local manager="$1" session="$2" patch="$3" file lock rc=1 held
+	file=$(apex_member_file "$manager" "$session")
+	[[ -f $file ]] || return 1
+	lock=$(apex_member_lockpath "$manager" "$session")
+	_apex_member_lock "$manager" "$session" && held=0 || held=1
+	if [[ -f $file ]]; then
+		_apex_member_write "$file" "$patch" "${4:-.}"
+		rc=$?
+	fi
+	if (( held == 0 )); then apex_lock_release "$lock"; fi
+	return $rc
+}
+
+# apex_member_remove <manager> <session> — under the lock, so no merge_existing
+# can land between its check and its write.
+apex_member_remove() {
+	setopt localoptions no_err_return
+	local held
+	_apex_member_lock "$1" "$2" && held=0 || held=1
+	rm -f "$(apex_member_file "$1" "$2")"
+	if (( held == 0 )); then apex_lock_release "$(apex_member_lockpath "$1" "$2")"; fi
+	apex_member_lock_forget "$1" "$2"
+}
+
 # apex_member_merge_bump <manager> <session> <json-object> [<jq-filter>]
 # Merges the patch and increments seq in the same critical section, printing the
 # new seq. Bumping outside the lock let two hook processes read the same seq and
@@ -244,7 +273,7 @@ apex_member_merge_bump() {
 
 # apex_member_merge_cas <manager> <session> <json-object> <key> <expected>
 # Merges only while <key> still holds <expected>, re-read under the lock.
-# Returns 1 without writing when it has changed — for writers whose correctness
+# Returns 1 without writing when it has changed, or the record is gone — for writers whose correctness
 # depends on a value they read earlier (`pending --mark-delivered` advancing
 # pinged_seq to a seq that may already be stale).
 apex_member_merge_cas() {
@@ -255,7 +284,7 @@ apex_member_merge_cas() {
 	lock=$(apex_member_lockpath "$manager" "$session")
 	_apex_member_lock "$manager" "$session" && held=0 || held=1
 	cur=$(jq -r --arg k "$key" '.[$k] // "" | tostring' "$file" 2>/dev/null)
-	if [[ "$cur" == "$want" ]]; then
+	if [[ -f $file && "$cur" == "$want" ]]; then
 		_apex_member_write "$file" "$patch"
 		rc=$?
 	else

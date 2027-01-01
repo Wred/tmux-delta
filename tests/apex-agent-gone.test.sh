@@ -334,6 +334,193 @@ contains "the ping says so too" "status=attention(agent-exited)" "$out"
 contains "with why" "its pane is gone" "$out"
 contains "status lists it" "its pane is gone" "$(apex status)"
 eq "and its JSON does not call it idle" exited "$(state)"
+command rm -f "$REC"
+
+# ─── 3. issue #117: restarted in place ───────────────────────────────
+
+# relink <args> — what the member's own hooks call, from its pane.
+relink() { ( cd "$WT" && TMUX_PANE=$PANE apex relink --agent-session s "$@" >/dev/null 2>&1 ) || true }
+flag() { tmux show-option -p -t "$PANE" -qv @agent_needs_attention }
+# killed_at_a_prompt <session> <pinged_seq> — and started again by hand.
+killed_at_a_prompt() {
+	new_member "$1"
+	patch "$blocked | .pinged_seq = $2 | .claude = {prompts: [{id: \"\", agent: \"\", title: \"x\"}]}"
+	tmux set-option -p -t "$PANE" @agent_needs_attention 1
+	kill_agent "$PANE"
+	start_agent "$PANE"
+}
+
+print "\nrestarted in the same pane, the attention already delivered"
+killed_at_a_prompt n 3
+relink
+eq "a prompt of a running agent is left alone" attention "$(field .status)"
+relink --session-start
+eq "a new session clears it" "idle 3 3 null" "$(field '"\(.status) \(.seq) \(.pinged_seq) \(.claude)"')"
+eq "and the flag" "" "$(flag)"
+eq "and the member is not raised again" "" "$(apex pending)"
+retire
+
+print "\nrestarted in the same pane, the event not yet delivered"
+killed_at_a_prompt o 2
+relink --session-start
+out=$(apex pending --mark-delivered)
+contains "it is still delivered" "status=idle —" "$out"
+contains "saying what happened" "started again in the same pane" "$out"
+eq "once" "" "$(apex pending)"
+retire
+
+print "\na new session mid-turn, as codex reports a compaction"
+new_member p
+patch '.status = "working" | .seq = 2'
+relink --session-start
+eq "is left alone" working "$(field .status)"
+retire
+
+print "\nan agent run by the member's agent"
+killed_at_a_prompt q 2
+"$BIN/claude" -e 'system($ARGV[0], "-e", q(system(@ARGV)), @ARGV[1..$#ARGV])' "$BIN/claude" \
+	zsh -fc "cd '$WT' && TMUX_PANE=$PANE '$SCRIPTS/tmux-apex.sh' relink --session-start --agent-session n" >/dev/null 2>&1 || true
+eq "clears nothing" attention "$(field .status)"
+retire
+
+# ─── 4. issue #117: the watcher reports a death ──────────────────────
+
+tick() { apex watch mgr --once >/dev/null 2>&1 || true }
+gone_events() { grep -c "\"agent-gone\",\"session\":\"$KEY\"" "$APEX_ROOT/mgr/events.jsonl" || true }
+
+print "\nkilled while working"
+new_member r
+patch '.status = "working" | .seq = 2'
+tick
+eq "a running agent is not reported" "" "$(apex pending)"
+kill_agent "$PANE"
+eq "nor is anything said before the watcher looks" "" "$(apex pending)"
+tick
+out=$(apex pending --mark-delivered)
+contains "then the ping says it is gone" "status=working(agent-exited)" "$out"
+contains "and points to recover" "recover $KEY" "$out"
+contains "with its task" "role=worker task=issue:1" "$out"
+tick; tick
+eq "once" "" "$(apex pending)"
+eq "marked once" 1 "$(gone_events)"
+start_agent "$PANE"
+relink --session-start
+eq "heard from again" null "$(field .gone)"
+kill_agent "$PANE"
+tick
+contains "its next death is reported too" "agent-exited" "$(apex pending)"
+retire
+
+print "\nthe pane closed, mid-turn"
+new_member s
+patch '.status = "working" | .seq = 2'
+tmux kill-session -t s
+tick; tick
+out=$(apex pending --mark-delivered)
+contains "is reported" "its pane is gone" "$out"
+contains "with the role and task from the record" "role=worker task=issue:1" "$out"
+tick
+eq "once" "" "$(apex pending)"
+command rm -f "$REC"
+
+print "\nthe manager hears of a death before the watcher does"
+new_member t
+patch "$blocked | .pinged_seq = 2"
+kill_agent "$PANE"
+contains "from pending" "agent-exited" "$(apex pending --mark-delivered)"
+tick
+eq "and not a second time" "" "$(apex pending)"
+retire
+
+print "\nfinished members"
+for case in '.status = "idle"' '.status = "attention" | .pair_state = "complete" | .pair_done_seq = 1'; do
+	new_member u
+	patch "$case"
+	tmux kill-session -t u
+	tick
+	eq "a closed pane is not reported: $case" "" "$(apex pending)"
+	command rm -f "$REC"
+done
+new_member u
+patch '.status = "idle" | .pair_state = "active"'
+tmux kill-session -t u
+tick
+contains "one waiting on its partner is not finished" "agent-exited" "$(apex pending)"
+command rm -f "$REC"
+
+print "\nlaunching"
+new_member v
+kill_agent "$PANE"
+patch ".status = \"starting\" | .seq = 0 | .pinged_seq = -1 | .spawned_at = $(date +%s)"
+tick
+eq "is not reported" "" "$(apex pending)"
+retire
+
+# ─── 5. issue #117: a member being reaped ────────────────────────────
+
+# The tmux wrapper runs $TMPROOT/hook, once, before a command matching $TMPROOT/on.
+print -r -- "#!/bin/sh
+if [ -f '$TMPROOT/on' ]; then
+  case \"\$*\" in *\"\$(cat '$TMPROOT/on')\"*) rm '$TMPROOT/on'; . '$TMPROOT/hook' ;; esac
+fi
+exec '$REAL_TMUX' -S '$SOCK' -f /dev/null \"\$@\"" > "$BIN/tmux"
+
+print "\nreaped"
+two_records w
+PANE=$RPANE REC=$RREC KEY="w:$RPANE"
+patch '.status = "attention" | .seq = 2'
+# The reviewer's pane goes, then reap kills it: between that and removing the
+# record, where cleanup sits, is when the hook looks.
+tmux kill-pane -t "$RPANE"
+print -r -- "'$SCRIPTS/tmux-apex.sh' watch mgr --once >/dev/null 2>&1
+'$SCRIPTS/tmux-apex.sh' pending > '$TMPROOT/during'" > "$TMPROOT/hook"
+print -r -- "kill-pane -t $RPANE" > "$TMPROOT/on"
+apex reap --yes --force >/dev/null 2>&1 || true
+[[ -f $TMPROOT/during ]] && ok "looked during the reap" || bad "looked during the reap" "hook never ran"
+lacks "not reported as dead meanwhile" "w:$RPANE" "$(<$TMPROOT/during)"
+eq "not marked" 0 "$(gone_events)"
+[[ ! -f $RREC ]] && ok "reaped" || bad "reaped" "record still there"
+drop w
+
+print "\nremoved while pending is reading it"
+new_member x
+patch '.status = "attention" | .seq = 2'
+tmux kill-session -t x
+print -r -- "rm '$REC'" > "$TMPROOT/hook"
+print -r -- "@apex_task" > "$TMPROOT/on"
+out=$(apex pending --mark-delivered)
+[[ ! -f $TMPROOT/on ]] && ok "removed mid-read" || bad "removed mid-read" "hook never ran"
+eq "nothing is reported from it" "" "$out"
+[[ ! -e $REC ]] && ok "and it is not created again" || bad "and it is not created again" "$(<$REC)"
+(
+	source "$SCRIPTS/lib/apex-state.sh"
+	apex_member_merge_cas mgr "$KEY" '{"pinged_seq":0}' seq "" || true
+	apex_member_merge_existing mgr "$KEY" '{"gone":1}' || true
+)
+[[ ! -e $REC ]] && ok "nor by a late write" || bad "nor by a late write" "$(<$REC)"
+
+# ─── 6. issue #117: the partner of a relinked member ─────────────────
+
+print "\nrelink of half a pair"
+print -r -- "#!/bin/sh
+exit 1" > "$BIN/gh"; chmod +x "$BIN/gh"
+two_records y
+old="y:$WPANE"
+PANE=$WPANE REC=$WREC
+patch ".pair = \"y:$RPANE\" | .pair_role = \"worker\" | .pair_state = \"active\" | .pair_turn = \"reviewer\" | .pair_pr = \"7\""
+PANE=$RPANE REC=$RREC
+patch ".pair = \"$old\" | .pair_role = \"reviewer\" | .pair_state = \"active\" | .pair_turn = \"reviewer\" | .pair_pr = \"7\"
+	| .pair_round = 1 | .verdict_round = 1 | .verdict_findings = 0 | .pair_defer_from = \"$old\""
+tmux kill-pane -t "$WPANE"
+by_hand y worker-conv
+new="y:$PANE"
+eq "the partner names the new pane" "$new $new" "$(field '"\(.pair) \(.pair_defer_from)"')"
+apex _settle "y:$RPANE" mgr 1 >/dev/null 2>&1 || true
+out=$(apex pending)
+contains "so the loop carries on" "READY FOR HUMAN REVIEW" "$out"
+lacks "not stuck" "STUCK" "$out"
+[[ ! -e $APEX_ROOT/mgr/members/$old.json ]] && ok "no record under the old key" || bad "no record under the old key" "there is one"
+drop y
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))
