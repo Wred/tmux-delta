@@ -66,6 +66,7 @@ cat > "$T/bin/codex" <<'STUB'
 #!/usr/bin/env zsh
 print -rl -- "$@" >> "$LOG/codex"
 [[ ! -e $LOG/hang ]] || exec sleep 20
+[[ ! -e $LOG/dawdle ]] || sleep 2
 exit $(<"$LOG/exit")
 STUB
 chmod +x "$T/bin/"*
@@ -98,7 +99,7 @@ dialog_of() { local REPLY; _codex_dialog "$(sed '$d' "$FIX/codex-0.180.0-$1.ansi
 send_rc() { local rc=0; _send_to_pane %7 hello ${1:-} 2>/dev/null || rc=$?; print $rc }
 
 APPROVALS=(shaded-dialog dialog shaded-patch-dialog narrow-dialog)
-FORMS=({shaded,narrow}-{mcp,elicit,question}-dialog)
+FORMS=({shaded,narrow}-{mcp,elicit,question,notes}-dialog)
 DIALOGS=($APPROVALS $FORMS)
 
 for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
@@ -111,7 +112,7 @@ for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 	for f in {shaded,narrow}-elicit-dialog; do
 		eq "$f is one" "yes: Server: demo Which name should the note have? name" "$(dialog_of $f)"
 	done
-	for f in {shaded,narrow}-question-dialog; do eq "$f is one" "yes: Which one?" "$(dialog_of $f)"; done
+	for f in {shaded,narrow}-{question,notes}-dialog; do eq "$f is one" "yes: Which one?" "$(dialog_of $f)"; done
 	contains "…and says what is asked" '$ touch made.txt' "$(dialog_of dialog)"
 	for f in shaded-list shaded-idle shaded-working shaded-slash shaded-trust shaded-model; do
 		[[ -e $FIX/codex-0.180.0-$f.ansi ]] || continue
@@ -190,9 +191,25 @@ for sender target turn in w:%1 w:%7 reviewer w:%7 w:%1 worker; do
 	eq "…with the turn passed on" "$next $round" \
 		"$(apex_member_get $MGR $target pair_turn) $(apex_member_get $MGR $target pair_round)"
 	contains "…the manager is told" "PAIRED REVIEW UNCONFIRMED" "$(apex_member_get $MGR $sender pair_message)"
-	eq "…and not yet as delivered" 2 "$(apex_member_get $MGR $sender pinged_seq)"
+	eq "…by a ping that counts as new" -1 "$(apex_member_get $MGR $sender pinged_seq)"
 	contains "…and it is logged" '"event":"pair-relay-unanswered"' "$(events)"
 done
+
+# The relay runs a while after the turn ended, so the plain idle event has most
+# likely been delivered by then.
+pending() { ( unsetopt err_return; _require_manager() { print mgr }; _cmd_pending --mark-delivered ) 2>/dev/null }
+for sender turn in w:%1 reviewer w:%7 worker; do
+	reset; touch "$LOG/hang"; pair worker reviewer $turn
+	apex_member_merge $MGR $sender '{"pinged_seq":3}'
+	( unsetopt err_return; _pair_advance $MGR $sender ) >/dev/null 2>&1 || true
+	contains "from the $turn, idle event delivered: pending says it" "PAIRED REVIEW UNCONFIRMED" "$(pending)"
+	eq "…once" 0 "$(pending | grep -c UNCONFIRMED || true)"
+done
+reset; pair worker reviewer worker
+apex_member_merge $MGR w:%7 '{"pinged_seq":3,"pair_worker_head":"abc"}'
+( unsetopt err_return; _pair_pushed_head() { print abc }; _pair_advance $MGR w:%7 ) >/dev/null 2>&1 || true
+contains "so is a worker that pushed nothing" "PAIRED REVIEW WAITING" "$(pending)"
+eq "…once" 0 "$(pending | grep -c WAITING || true)"
 
 print "recover's nudge"
 nudge() {
@@ -208,10 +225,24 @@ contains "is typed once the box is there" "[apex from:recover]" "$(typed)"
 contains "…and says so" "Nudged it" "$out"
 eq "…without printing each try" 0 "$(print -r -- "$out" | grep -c 'not typing' || true)"
 reset; print 2 > "$LOG/exit"; screen dialog
-out=$(nudge 1)
-contains "one that never gets there says why" "nothing was typed: codex is asking for an approval" "$out"
+start=$SECONDS
+out=$(nudge 30)
+eq "one at a dialog is not waited for" 1 $(( SECONDS - start < 15 ))
+contains "…and says why" "nothing was typed: codex is asking for an approval" "$out"
 eq "…not that it waits at an empty prompt" 0 "$(print -r -- "$out" | grep -c 'empty prompt' || true)"
 eq "…and types nothing" "" "$(typed)"
+reset; print 2 > "$LOG/exit"; print 'starting' > "$LOG/screen"
+{ sleep 2; screen shaded-idle } &
+out=$(nudge 1m)
+wait
+contains "a wait that is not a number does not end recover" "[apex from:recover]" "$(typed)"
+# The wait is in seconds, however long a try takes.
+reset; print 2 > "$LOG/exit"; touch "$LOG/dawdle"; print 'starting' > "$LOG/screen"
+_APEX_CODEX_QUEUE_SECS=8
+out=$(nudge 3)
+eq "a slow codex queue does not stretch the wait" 1 $(( $(grep -c '^queue$' "$LOG/codex") <= 2 ))
+contains "…which ends saying why" "input box is not recognised" "$out"
+_APEX_CODEX_QUEUE_SECS=1
 # As recover registers it: no turn yet.
 reset; touch "$LOG/hang"; apex_member_merge $MGR w:%7 '{"status":"starting","seq":0}'
 out=$(nudge)

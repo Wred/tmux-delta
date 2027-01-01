@@ -13,6 +13,10 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   while one is open.
 - `recover` no longer gives up on nudging a codex member whose input box is not
   drawn yet, and a nudge that fails no longer claims the member is at an empty prompt.
+- The `PAIRED REVIEW WAITING` note, that a worker went idle without pushing, reaches
+  the manager also when its idle ping was already delivered.
+- apex no longer types into an MCP approval of a codex that runs as `node` and is
+  not a member.
 - When unsent text in a codex box cannot be cleared, neither the message nor the
   event log claims that it was appended to.
 - `doctor` says when events wait for apex to see which conversation the manager's

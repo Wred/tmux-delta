@@ -695,7 +695,8 @@ _codex_ready() {
 #   - an approval of a command, an edit or more permissions: "press enter to
 #     confirm or esc to cancel", and the caret on a numbered choice
 #   - a form, as for an MCP tool's approval, an MCP server's question or codex's
-#     own: "enter to submit … esc to cancel", or "… to interrupt". It need not
+#     own: "enter to submit … esc to cancel", or "… to interrupt", or with its
+#     notes field open "… esc to clear notes | enter to submit …". It need not
 #     have choices, so the footer is all there is to go by.
 #
 # Only for knowing and saying what a pane shows. What may be typed into is decided
@@ -724,7 +725,8 @@ _codex_dialog() {
 			[[ $lines[i] == "Would you like"* ]] && break
 		done
 		(( i > 0 )) || i=$(( first > 4 ? first - 4 : 1 ))
-	elif [[ $foot == *"enter to submit"*"esc to "(cancel|interrupt) ]]; then
+	elif [[ $foot == *"enter to submit"*"esc to "(cancel|interrupt)
+		|| $foot == *"esc to clear notes"*"enter to submit"* ]]; then
 		# What is asked is between the field count and the answer.
 		for (( i = ${#lines}; i > 0; i-- )); do
 			[[ $lines[i] == (Field|Question)\ <->/<->* ]] && break
@@ -3578,7 +3580,8 @@ _cmd_check() {
 # 3 pane is not running a coding agent; 4 the send itself failed; 5 the text
 # was typed into the pane but never confirmed submitted (see _send_to_pane);
 # 6 the pane has a dialog open, or a codex one shows no empty input box, so
-# nothing was typed; APEX_SEND_BLOCKED says which for codex.
+# nothing was typed; APEX_SEND_BLOCKED says which for codex; 7 'codex queue' did
+# not answer in time, so codex may have the message and nothing was typed.
 # 5 is deliberately distinct from 4: the message *is* sitting in the member's
 # input box, so an operator has something to act on, and `send` reports that
 # rather than a flat failure. Non-interactive callers (the pair loop) still
@@ -3858,7 +3861,7 @@ _pair_reviewer_msg() {
 # Returns 0 delivered, 1 undelivered (caller escalates), 2 *deferred* — the box
 # still holds the relay but the pane is repainting, so delivery is neither
 # confirmed nor refuted yet and the caller must arm a re-check rather than
-# decide (issue #49).
+# decide (issue #49), 3 codex may or may not have it (_deliver rc 7).
 #
 # Whatever the box held before the send (APEX_SEND_CLEARED, see _send_to_pane)
 # is recorded as cleared_input on the event, the same as `send` does — and on
@@ -3976,7 +3979,7 @@ _pair_relay() {
 _pair_unanswered() {
 	apex_member_merge "$1" "$2" "$(jq -nc --arg m \
 		"PAIRED REVIEW UNCONFIRMED: 'codex queue' did not answer while relaying to $3 on PR #$4. codex may have the message, so it was not typed as well, and the loop stays armed. If $3 is working, nothing is needed. If it is idle, send it the message, which the event log has as pair-relay-unanswered." \
-		'{pair_message:$m}')"
+		'{pair_message:$m, pinged_seq:-1}')"
 }
 
 # _pair_rollback <manager> <member> <pair> <round> <turn>
@@ -4752,7 +4755,7 @@ _pair_advance() {
 		msg=$(_pair_worker_msg "$pr" "$next" "$findings" "$note" "$voverride" "$vchannel")
 		_pair_relay "$manager" "$pair" "$msg" || rrc=$?
 		if (( rrc == 3 )); then
-			# The ping is not consumed, so `pending` takes the note to the manager.
+			# `pending` takes the note to the manager.
 			_pair_unanswered "$manager" "$member" "$pair" "$pr"
 			return 1
 		elif (( rrc == 2 )); then
@@ -4792,11 +4795,13 @@ _pair_advance() {
 			head_now=$(_pair_pushed_head "$(apex_member_get "$manager" "$member" worktree)") || head_now=""
 		fi
 		if [[ -n $head_base && -n $head_now && $head_now == "$head_base" ]]; then
-			# Do not consume the round and do not consume the ping. This is a
+			# Do not consume the round, and have the ping delivered. This is a
 			# worker that stopped without doing the work — a manager-shaped
 			# problem, not a reviewer-shaped one — so let the transition fall
 			# through to `pending` the way an unlinked member's idle does, with
-			# a line saying why rather than a bare "worker went idle".
+			# a line saying why rather than a bare "worker went idle". That idle
+			# has most likely been delivered by now, this running APEX_QUIET_SECS
+			# after it, hence pinged_seq.
 			#
 			# The turn stays with the worker and the loop stays active, so a
 			# later push and idle relays normally with no operator action. Only
@@ -4806,7 +4811,7 @@ _pair_advance() {
 			local stall
 			stall=$(print -r -- "PAIRED REVIEW WAITING: the worker on PR #${pr} went idle in round ${round} without pushing anything — the branch tip on the remote is unchanged since the findings were relayed. No re-review was requested and no round was spent. Read the worker's pane and its PR body: it has most likely stopped on a decision only you or the human can make. Once it is unblocked and has pushed, its next idle continues the loop on its own.")
 			apex_member_merge "$manager" "$member" \
-				"$(jq -nc --arg m "$stall" '{pair_message:$m}')"
+				"$(jq -nc --arg m "$stall" '{pair_message:$m, pinged_seq:-1}')"
 			apex_event "$manager" "$(jq -nc --arg s "$member" --arg pr "$pr" \
 				--argjson r "$round" --arg h "$head_base" \
 				'{event:"pair-no-push", session:$s, review_pr:$pr, round:$r, head:$h}')"
@@ -6900,15 +6905,21 @@ _apex_continue_resumed() {
 
 	# codex is up as a process before it has drawn its input box, and is typed into
 	# only once that is there (_pane_refuses). Refused (6) means nothing was typed,
-	# so try again for a while; only the last refusal is worth printing.
-	local -i tries=0
-	[[ $(apex_member_get "$manager" "$member" agent) != codex ]] || tries=$APEX_RECOVER_NUDGE_WAIT
+	# so try again for a while, unless it is at a dialog, which only a person
+	# answers. Only the last refusal is worth printing.
+	local -i wait=0 deadline
+	if [[ $(apex_member_get "$manager" "$member" agent) == codex ]]; then
+		wait=60
+		[[ $APEX_RECOVER_NUDGE_WAIT != <-> ]] || wait=$APEX_RECOVER_NUDGE_WAIT
+	fi
+	(( deadline = SECONDS + wait ))
 	local err
 	err=$(mktemp "${TMPDIR:-/tmp}/tmux-apex-nudge.XXXXXX") || err=/dev/null
 	while true; do
 		rc=0
 		_deliver "$member" recover "$text" 2>|"$err" || rc=$?
-		(( rc == 6 && tries-- > 0 )) || break
+		(( rc == 6 && SECONDS < deadline )) || break
+		! _pane_codex_dialog "$pane" || break
 		sleep 1
 	done
 	[[ $err == /dev/null ]] || { cat "$err" >&2; rm -f -- "$err" }
