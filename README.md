@@ -1422,14 +1422,18 @@ them:
 - directories that an ignore rule names (`node_modules/`), or that ignore
   themselves with their own `.gitignore` (`.venv/`), with all that is in them. A
   directory that no rule names still holds, even if every file in it is ignored.
-- files a tool writes again by itself: `.coverage`, `.coverage.*`,
-  `*.tsbuildinfo`, `next-env.d.ts`, `.eslintcache` and `.DS_Store`. A file of
-  yours under one of these names is deleted as well.
+  A bare wildcard names nothing, so what `/tmp/*` and `/log/*` match in a Rails
+  project holds.
+- what a tool writes again by itself: `.coverage`, `.coverage.*`,
+  `coverage.xml`, `*.pyc`, `*.tsbuildinfo`, `next-env.d.ts`, `.eslintcache`,
+  `.DS_Store`, `.pnp.cjs`, `.pnp.loader.mjs`, `.yarn/install-state.gz`,
+  `.yarn/cache/` and `.yarn/unplugged/`. A file of yours under one of these names
+  is deleted as well.
 
 An ignored file that the main tree has with the same content, such as a copied
 `.envrc`, does not hold and is not named.
 
-`reap --yes` judges each member again right before removing it, and keeps one
+`reap --yes` names what it deletes too, and judges each member again right before removing it, and keeps one
 that changed after the list was printed.
 
 `reap` and `recover` also never act on a guess about who is alive. A worktree stays

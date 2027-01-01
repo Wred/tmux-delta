@@ -172,17 +172,100 @@ git -C "$WT" push -q origin "b$N" 2>/dev/null
 put data/big
 held "a tracked .gitignore" data/big
 
+# commit_rules <file> <line...> — add them to an ignore file of $WT's branch.
+commit_rules() {
+	local file=$1; shift
+	mkdir -p "$WT/${file:h}"
+	print -rl -- "$@" >> "$WT/$file"
+	git -C "$WT" add -f "$file"
+	git -C "$WT" commit -qm rules
+	git -C "$WT" push -q origin "b$N" 2>/dev/null
+}
+
+print "\ndirectories that only a wildcard matches"
+worktree
+commit_rules data/.gitignore '*' '!.gitignore'
+put data/sub/big
+held "data/.gitignore with *" data/sub/
+worktree
+commit_rules results/.gitkeep
+commit_rules .gitignore '/results/*' '!/results/.gitkeep'
+put results/run1/out.csv
+held "/results/*" results/run1/
+worktree
+commit_rules .gitignore '/*' '!/src/' '!/.gitignore'
+put notes/plan.md
+held "/*" notes/
+worktree
+commit_rules .gitignore 'deep/**'
+put deep/in/side
+held "deep/**" deep/in/
+
 print "\nfiles a tool writes again"
 worktree
 names=(.coverage .coverage.host.1 tsconfig.tsbuildinfo next-env.d.ts .eslintcache src/.DS_Store)
 for name in $names; do put "$name"; done
 goes "regenerated files" $names
 worktree
+commit_rules .gitignore '*.pyc' coverage.xml '.pnp.*' '.yarn/*'
+names=(src/mod.pyc coverage.xml .pnp.cjs .pnp.loader.mjs .yarn/install-state.gz)
+for name in $names; do put "$name"; done
+put .yarn/cache/pkg.zip
+put .yarn/unplugged/pkg/index.js
+goes "Python and Yarn files" $names .yarn/cache/ .yarn/unplugged/
+worktree
+commit_rules .gitignore coverage.out '.yarn/*' '/tool'
+put coverage.out
+put tool
+put .yarn/other/x
+put sub/install-state.gz.local
+held "names that are not on the list" coverage.out tool .yarn/other/
+worktree
 put .coverage
 put notes.local
 out=$(reap)
 contains "one beside a real file still holds for the real one" "HOLD: ignored" "$out"
 lacks "and does not hold for itself" "HOLD: ignored file(s) not in the main tree: .coverage" "$out"
+
+print "\nwhat goes with --yes is named"
+worktree
+put node_modules/pkg/index.js
+out=$(reap --yes)
+contains "by --yes too" "also deletes, ignored by git: node_modules/" "$out"
+
+print "\nnames that print would read"
+worktree
+odd='x\n  team:%9  — gone\e[31m.local'
+put "$odd"
+put 'a\b/a.local'
+for flag in "" --yes; do
+	out=$(reap $flag)
+	contains "$flag: the name is as it is" "$odd" "$out"
+	contains "$flag: so is the one with a directory" 'a\b/a.local' "$out"
+	lacks "$flag: no line of its own" $'\n  team:%9' "$out"
+	lacks "$flag: no escape code" $'\e' "$out"
+done
+# The same in the line for a member that changed after the list.
+worktree; first=$WT
+N=$(( N + 1 )); WT="$TMPROOT/wt$N"
+git -C main worktree add -q -b "b$N" "$WT"
+git -C "$WT" push -q origin "b$N" 2>/dev/null
+pr_cache_write "$WT" "b$N" '{"pr_number":50,"state":"OPEN","icons":""}'
+member %2 "$WT"
+print -r -- "printf x > '$WT/$odd'" > on-kill
+out=$(reap --yes)
+contains "a kept member's line has the name as it is" "$odd" "$out"
+lacks "and no line of its own" $'\n  team:%9' "$out"
+command rm -f on-kill.ran
+
+print "\ngit cannot say what is there"
+worktree
+print -r -- junk > "$(git -C "$WT" rev-parse --absolute-git-dir)/index"
+out=$(reap)
+contains "holds" "team:%1  — HOLD: could not read git state" "$out"
+out=$(reap --yes)
+lacks "and is not reaped" "Reaped" "$out"
+there "its worktree stays" "$WT"
 
 print "\na link into the main tree"
 mkdir -p main/linked

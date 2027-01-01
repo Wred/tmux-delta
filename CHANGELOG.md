@@ -7,8 +7,9 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 - **`reap` no longer deletes ignored files without saying so.** An ignored file
   that the main tree does not have, with the same content, now holds the member,
-  unless it is in an ignored directory or is one a tool writes again by itself
-  (such as `.coverage` or `*.tsbuildinfo`). The dry run names what is removed.
+  unless it is in an ignored directory that a rule names or that ignores itself,
+  or a tool writes it again by itself (such as `.coverage` or `*.pyc`). `reap`
+  names the ignored files it removes.
 - `reap --yes` checks each member again right before removing it, so work done
   after the list was printed is kept.
 - `reap` says when it could not read a merged PR's head, and no longer calls the

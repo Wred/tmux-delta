@@ -6134,17 +6134,21 @@ _in_main_tree() {
 # _reap_ignored <worktree> — what removing it would take that `git status` does
 # not show. Sets:
 #   _ignored_held   ignored files found nowhere else: these hold the member
-#   _ignored_gone   ignored directories and regenerated files: only named
+#   _ignored_gone   ignored directories and what a tool writes again: only named
 #   _ignored_dirty  1 if anything is modified or untracked
 # Returns 1 if git cannot say. Goes by names: no content is printed.
 _reap_ignored() {
 	local wt="$1" main out entry file dir part
-	# Files that a tool writes again by itself, matched by name. Only such files
-	# belong here: they are deleted without asking.
+	# What a tool writes again by itself, and nothing else: it is deleted without
+	# asking. With a "/" it is the end of a path, a directory if it ends in one;
+	# without, the name of a file.
 	local -a regenerated=('.coverage' '.coverage.*' '*.tsbuildinfo' 'next-env.d.ts'
-		'.eslintcache' '.DS_Store')
+		'.eslintcache' '.DS_Store' '*.pyc' 'coverage.xml' '.pnp.cjs' '.pnp.loader.mjs'
+		'.yarn/install-state.gz' '.yarn/cache/' '.yarn/unplugged/')
 	local -A itself=()
-	local pattern found
+	local found
+	local -a dirs=() hits=()
+	local -i i
 	typeset -ga _ignored_held=() _ignored_gone=()
 	typeset -g _ignored_dirty=0
 	# `matching` keeps a directory that a rule names as one entry. The default
@@ -6162,7 +6166,10 @@ _reap_ignored() {
 		file=${entry#'!! '}
 		# In a directory that ignores itself, and that no rule names?
 		found="" dir=""
-		for part in ${(s:/:)${${file%/}:h}}; do
+		# A directory can be the one that does.
+		local within=${file%/}
+		[[ $file == */ ]] || within=${file:h}
+		for part in ${(s:/:)within}; do
 			[[ $part != . ]] || continue
 			dir+=${dir:+/}$part
 			if [[ -z ${itself[$dir]:-} ]]; then
@@ -6173,20 +6180,55 @@ _reap_ignored() {
 		if [[ -n $found ]]; then
 			(( ${_ignored_gone[(Ie)$found]} )) || _ignored_gone+=("$found")
 		elif [[ $file == */ ]]; then
-			_ignored_gone+=("$file")
+			dirs+=("$file")
 		elif ! _in_main_tree "$wt" "$main" "$file"; then
-			found=""
-			for pattern in $regenerated; do
-				[[ ${file:t} != ${~pattern} ]] || { found=yes; break }
-			done
-			if [[ -n $found && -f $wt/$file ]]; then
+			if [[ -f $wt/$file ]] && _is_regenerated "$file" $regenerated; then
 				_ignored_gone+=("$file")
 			else
 				_ignored_held+=("$file")
 			fi
 		fi
 	done
+	# `matching` also keeps as one entry a directory that only a wildcard matches,
+	# as `dir/*` does for those in it. Only a rule that names it lets it go.
+	(( ${#dirs} )) || return 0
+	out=$(print -rN -- "${dirs[@]}" | git -C "$wt" check-ignore -v -z --stdin 2>/dev/null) || return 1
+	# Source, line, rule and path for each, and the end of the last.
+	hits=("${(@0)out}")
+	(( ${#hits} == 4 * ${#dirs} + 1 )) || return 1
+	for (( i = 1; i <= ${#dirs}; i++ )); do
+		file=$dirs[i]
+		[[ $hits[4*i] == "$file" ]] || return 1
+		part=${${hits[4*i-1]%/}##*/}
+		if [[ -n ${part//[*?.]} ]] || _is_regenerated "$file" $regenerated; then
+			_ignored_gone+=("$file")
+		else
+			_ignored_held+=("$file")
+		fi
+	done
 	return 0
+}
+
+# _is_regenerated <path> <pattern> ... — is it on the list in _reap_ignored?
+_is_regenerated() {
+	local file=$1 pattern
+	shift
+	for pattern in "$@"; do
+		if [[ $pattern == */* ]]; then
+			[[ /$file != */${~pattern} ]] || return 0
+		elif [[ $file != */ ]]; then
+			[[ ${file:t} != ${~pattern} ]] || return 0
+		fi
+	done
+	return 1
+}
+
+# _reap_say_lost <worktree> — name what git ignores that goes with it.
+_reap_say_lost() {
+	[[ -d $1 ]] && _reap_ignored "$1" || return 0
+	local -a lost=("${_ignored_held[@]}" "${_ignored_gone[@]}")
+	(( ! ${#lost} )) \
+		|| print -r -- "  Removing $1 also deletes, ignored by git: $(_reap_names 10 "${lost[@]}")."
 }
 
 # _reap_names <most> <name> ... — "a, b and 3 more", fit to print.
@@ -6710,7 +6752,7 @@ _cmd_reap() {
 			reap)    done_members+=("$s") ;;
 			"")      continue ;;
 		esac
-		print "  $s  — $reply[2]"
+		print -r -- "  $s  — $reply[2]"
 	done
 
 	if (( ${#held} )); then
@@ -6750,13 +6792,8 @@ _cmd_reap() {
 			wt=$(apex_member_get "$manager" "$s" worktree)
 			[[ -z $wt ]] || tasks[$wt]+=$(_member_task "$manager" "$s")
 		done
-		local -a lost=()
 		for wt in ${(k)tasks}; do
-			if [[ -d $wt ]] && _reap_ignored "$wt"; then
-				lost=("${_ignored_held[@]}" "${_ignored_gone[@]}")
-				(( ! ${#lost} )) \
-					|| print -r -- "  Removing $wt also deletes, ignored by git: $(_reap_names 10 "${lost[@]}")."
-			fi
+			_reap_say_lost "$wt"
 			for id in $(_worktree_sessions "$wt"); do
 				why=$(_session_stays "$id" "$wt" "$tasks[$wt]" $going)
 				[[ -z $why ]] \
@@ -6770,20 +6807,12 @@ _cmd_reap() {
 	local -aU gone=()
 	local -A tasks=()
 	local -i shared
-	# A held member's worktree stays, whoever else is done with it.
-	local -A held_trees=()
-	for s in "${held[@]}"; do
-		wt=$(apex_member_get "$manager" "$s" worktree)
-		[[ -z $wt ]] || held_trees[${wt:A}]=$s
-	done
 	for s in "${done_members[@]}"; do
 		# Again, right before it goes: the list took time, and a member or the user
 		# can have worked since.
 		_reap_judge "$manager" "$s" $force
 		if [[ $reply[1] != reap ]]; then
-			wt=$(apex_member_get "$manager" "$s" worktree)
-			[[ -z $wt ]] || held_trees[${wt:A}]=$s
-			print "  Kept $s — it changed after the list above: ${reply[2]:-it is not finished any more}"
+			print -r -- "  Kept $s — it changed after the list above: ${reply[2]:-it is not finished any more}"
 			continue
 		fi
 		wt=$(apex_member_get "$manager" "$s" worktree)
@@ -6813,11 +6842,9 @@ _cmd_reap() {
 		if user=$(_worktree_user "$wt" "$s"); then
 			# One that is reaped next takes the worktree along.
 			(( ${done_members[(Ie)$user]} )) || print "  Kept the worktree of $s: $user is using it."
-		elif [[ -n $wt && -n ${held_trees[${wt:A}]:-} ]]; then
-			print "  Kept the worktree of $s: $held_trees[${wt:A}] is held back."
 		elif (( shared )); then
 			print "  Kept the worktree of $s: another member is in the session that goes with it."
-		elif ! _reap_cleanup "$wt"; then
+		elif _reap_say_lost "$wt"; ! _reap_cleanup "$wt"; then
 			apex_member_merge_existing "$manager" "$s" '{"reaping":null}' || true
 			print "  Kept $s — its record is the only way \`recover\` can reach that work."
 			continue
