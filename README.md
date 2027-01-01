@@ -1418,6 +1418,32 @@ remote-tracking view when the remote cannot be reached) rather than reading
 `commits_ahead`, because a worker branch often has no local remote-tracking ref
 under a narrow `remote.origin.fetch` — exactly the member whose work is at stake.
 
+Once a PR is merged, its commits up to the PR's head count as merged. Two cases
+are held although nothing would be lost, and only `--force` takes them: the base
+was merged into the branch after the PR was merged, and the PR was rebased or
+force-pushed from somewhere else.
+
+**Ignored files** go with the worktree too, so one that is only there holds the
+member, and the `HOLD:` line names it. These do not hold, and the dry run names
+them:
+
+- directories that an ignore rule names (`node_modules/`), or that ignore
+  themselves with their own `.gitignore` (`.venv/`), with all that is in them. A
+  directory that no rule names still holds, even if every file in it is ignored.
+  A bare wildcard names nothing, so what `/tmp/*` and `/log/*` match in a Rails
+  project holds.
+- what a tool writes again by itself: `.coverage`, `.coverage.*`,
+  `coverage.xml`, `*.pyc`, `*.tsbuildinfo`, `next-env.d.ts`, `.eslintcache`,
+  `.DS_Store`, `.pnp.cjs`, `.pnp.loader.mjs`, `.yarn/install-state.gz`,
+  `.yarn/cache/` and `.yarn/unplugged/`. A file of yours under one of these names
+  is deleted as well.
+
+An ignored file that the main tree has with the same content, such as a copied
+`.envrc`, does not hold and is not named.
+
+`reap --yes` names what it deletes too, and judges each member again right before removing it, and keeps one
+that changed after the list was printed.
+
 `reap` and `recover` also never act on a guess about who is alive. A worktree stays
 as long as any live member's record names it, whatever its session is called now,
 and `reap` says who is using it.
