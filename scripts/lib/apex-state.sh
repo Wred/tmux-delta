@@ -398,8 +398,8 @@ apex_member_remove() {
 # about the member, and sees to it that <new> is free.
 #
 # No write may land beside the move, so it holds every lock a writer of either
-# would take: both inboxes, then both records. Nothing else takes two, so the
-# order is only for its own sake. Like other writers it goes on after a timeout.
+# would take: both inboxes, then both records. `check` takes two as well, its
+# inbox and then the record, so keep that order. Like others it goes on after a timeout.
 #
 # The `mv` of the record is the whole move, and everything else only prepares it or
 # cleans up after it, because a hook process can be killed at any point. A note
