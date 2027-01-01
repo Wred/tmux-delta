@@ -13,6 +13,7 @@
 source "${0:A:h}/lib/hermetic.zsh"
 
 set -u
+zmodload zsh/datetime
 emulate -L zsh
 setopt err_return extendedglob
 
@@ -158,8 +159,12 @@ advertised
 print -r -- $'mgr\t%1\t\t\t\t' > "$LOG/ident"; ends "…exits" 0
 contains "…and takes its advertisement back" "set-option -p -u -t %1 @apex_native_delivery" "$(<"$LOG/tmux")"
 
-reset; event; APEX_WAIT_MIN=4 start; holds "it does not fire within its minimum lifetime"
-ends "…only after it" 2
+# Timed rather than looked at midway, where a busy machine can be late (issue
+# #132). Whole seconds, as the script counts them.
+reset; event; t0=$EPOCHSECONDS; APEX_WAIT_MIN=4 start
+ends "it fires once its minimum lifetime is over" 2
+(( EPOCHSECONDS - t0 >= 4 )) && ok "…and not before" \
+	|| bad "…and not before" "fired after $(( EPOCHSECONDS - t0 ))s"
 
 print "\nmember"
 reset "$MEMBER"; print -r -- "$(box "❯${N}half a thou")" > "$LOG/screen"

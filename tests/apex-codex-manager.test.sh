@@ -153,8 +153,13 @@ for s in working-empty shaded-working; do
 	reset; screen $s; tick >/dev/null; later turn_since 700
 	sed 's/([0-9]*s/(11m 40s/' "$LOG/screen" > "$LOG/s"; mv "$LOG/s" "$LOG/screen"; tick >/dev/null
 	eq "$s: holds for as long as its clock runs" 0 "$(sent)"
-	later turn_since 4; tick >/dev/null; eq "$s: …which may hang for a moment" 0 "$(sent)"
+	# The limit is 10s, too short for a margin: the clock stands still instead
+	# (issue #132).
+	frozen=$(date +%s)
+	date() { [[ "$*" == +%s ]] && print -r -- $frozen || command date "$@" }
+	later turn_since 9; tick >/dev/null; eq "$s: …which may hang for a moment" 0 "$(sent)"
 	later turn_since 10; tick >/dev/null; eq "$s: …but not longer" 1 "$(sent)"
+	unfunction date
 done
 reset; screen working; tick >/dev/null
 screen draft; tick >/dev/null; eq "a draft that replaces a running turn still holds" 0 "$(sent)"
