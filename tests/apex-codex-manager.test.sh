@@ -13,6 +13,7 @@
 # Run: tests/apex-codex-manager.test.sh
 
 source "${0:A:h}/lib/hermetic.zsh"
+source "${0:A:h}/lib/codex-locks.zsh"
 
 set -u
 emulate -L zsh
@@ -21,7 +22,7 @@ setopt err_return
 ROOT="${0:A:h:h}"
 FIX="$ROOT/tests/fixtures"
 T=$(mktemp -d "${TMPDIR:-/tmp}/apex-codex-manager-test.XXXXXX")
-trap 'rm -rf "$T"' EXIT
+trap 'close_locks; rm -rf "$T"' EXIT
 
 typeset -i PASS=0 FAIL=0
 ok()  { print -- "  ok   $1"; PASS=$(( PASS + 1 )) }
@@ -112,6 +113,7 @@ screen() {
 	return 0
 }
 reset() {
+	close_locks
 	rm -rf "$LOG" "$(apex_dir $MGR)" "$CODEX_HOME"; mkdir -p "$LOG"; apex_init_dirs $MGR
 	touch "$LOG"/{wake,keys,codex,clients,told}
 	screen idle
@@ -283,7 +285,9 @@ zmodload zsh/datetime
 # aged <file> <seconds> — as if last written that long ago. locked <conversation>
 # <seconds> — open since then, which is what codex's lock files say.
 aged()   { touch "$1"; TZ=UTC touch -t "$(TZ=UTC strftime %Y%m%d%H%M.%S $(( EPOCHSECONDS - $2 )))" "$1" }
-locked() { mkdir -p "$CODEX_HOME/thread-writer-locks"; aged "$CODEX_HOME/thread-writer-locks/$1.lock" $2 }
+locked() { open_lock $1; aged "$CODEX_HOME/thread-writer-locks/$1.lock" $2 }
+# killed <conversation> <seconds> — its codex was killed, which left the lock file.
+killed() { locked $1 $2; kill_lock $1 }
 # used <seconds> <event>… — the last turn of thread-1 was that long ago.
 used()   { turns "${@:2}"; aged "$CODEX_HOME"/sessions/2027/01/01/*-thread-1.jsonl $1 }
 for w in polite eager; do
@@ -293,6 +297,12 @@ for w in polite eager; do
 	eq "$w: …and the event stays pending" 2 "$(pinged)"
 	contains "$w: …which is logged, with the reason" "the codex conversation that ran 'init' is closed" "$(<"$(apex_events_file $MGR)")"
 	locked thread-1 0; tick >/dev/null; eq "$w: once it is resumed the event is sent" 1 "$(sent)"
+
+	for last in "$started $complete" "$started"; do
+		reset; print $w > "$LOG/wake"; used 300 ${=last}; killed thread-1 300; locked other 300; tick >/dev/null
+		eq "$w: nor is one whose codex was killed${${last:#*$complete}:+ in a turn}" "0 2" "$(sent) $(pinged)"
+		contains "$w: …which is logged too" "the codex conversation that ran 'init' is closed" "$(<"$(apex_events_file $MGR)")"
+	done
 
 	reset; print $w > "$LOG/wake"; used 300 $started $complete; locked thread-1 300; tick >/dev/null
 	eq "$w: one that is open is sent it" 1 "$(sent)"
@@ -311,6 +321,10 @@ for w in polite eager; do
 done
 reset; used 5 $started $complete; locked other 400; locked thread-1 300; tick >/dev/null
 eq "one that was opened earlier does not matter" 1 "$(sent)"
+reset; used 300 $started $complete; locked thread-1 300; killed other 5; tick >/dev/null
+eq "nor does one whose codex was killed" 1 "$(sent)"
+reset; used 300 $started $complete; locked thread-1 300; killed other 5; locked another 10; tick >/dev/null
+eq "…though one behind it may" 0 "$(sent)"
 reset; used 300 $started $complete; locked thread-1 300; locked other 5
 print -r -- '{"status":"idle","seq":3,"pinged_seq":2,"pair_message":"","agent_session_id":"other"}' > "$(apex_member_file $MGR w:%7)"; tick >/dev/null
 eq "nor does a member's own" 1 "$(sent)"
@@ -412,7 +426,7 @@ talk thread-sub thread-w 5
 eq "…of which a subagent is a part" thread-w "$(to_worker)"
 has r:%8 ""
 eq "…and none when there are two" "none: 0" "$(to_worker)"
-rm "$CODEX_HOME/thread-writer-locks/thread-r.lock"
+kill_lock thread-r
 eq "…unless only one is open" thread-w "$(to_worker)"
 has w:%7 thread-r
 eq "a closed one, which would keep the message, is sent nothing" "none: 0" "$(to_worker)"

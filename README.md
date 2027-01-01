@@ -371,6 +371,12 @@ new or changed hooks before it runs them. The older `notify` line in `~/.codex/c
 `UserPromptSubmit` and `Stop` were seen firing in codex 0.180.0; the other two are
 wired from its hook schema.)*
 
+When two or more codex sessions run without `--no-daemon`, they get no pill. codex 0.180
+runs their hooks in one shared server and does not say which pane a hook is for, so
+tmux-delta leaves the pills alone instead of changing the wrong one. Codex sessions
+outside tmux count too. Start them with `codex --no-daemon` to get pills for each; a
+single codex works either way.
+
 ### 4. Apex mode skills
 
 Installed by the same installer, for every agent: it links each skill under
@@ -1005,8 +1011,8 @@ Checked against codex 0.180.0. Things to know:
 
 - The message goes to the conversation that ran `tmux-apex.sh init`. codex also takes
   one for a conversation that is no longer open, and holds it until that is resumed.
-  The watcher sees in codex's lock files that it was closed, and then sends and types
-  nothing. So after `/new`, or a restart without resuming, run `init` again. `doctor`
+  The watcher sees by codex's lock files that it was closed, or its codex killed, and
+  then sends and types nothing. So after `/new`, or a restart without resuming, run `init` again. `doctor`
   says when events wait for that.
 - codex closes a conversation only a minute after the last pane has left it. So when
   another one was opened meanwhile, in any codex, events wait until that minute is
@@ -1045,8 +1051,13 @@ conversation. So apex goes by that:
   conversation on record for that pane is still open. All codex processes of yours
   count, also those outside tmux, except the ones started with `--no-daemon`.
 - Otherwise it is not clear which pane is meant, and nothing is changed: no role ends,
-  no status or pill is written, no event counts as delivered. `init` and every other
-  command run from there stop with an error that says so.
+  no status or pill is written, no event counts as delivered. `init` and the other
+  commands stop with an error that says so. Only `doctor` and `help` still run.
+
+A conversation is open while a codex holds its lock file, which apex reads from
+`/proc/locks`, or with `lsof` where there is none. It never takes the lock itself. With
+neither, apex takes the recorded conversation of the only codex to be closed, so that a
+single codex can always run `init`.
 
 A codex started with `--no-daemon` runs its own hooks, with the right pane, and `codex
 queue` still reaches it. Members are started that way when their codex has the option.
@@ -1060,7 +1071,13 @@ that pane goes over to a conversation that another codex already had open, event
 still go to the one it left until that is closed.
 
 A codex that an agent runs itself, such as `codex exec` in a tool call, fires the same
-hooks in that agent's pane. They are ignored.
+hooks in that agent's pane. They are ignored. A wrapper that is called `codex` too, such
+as Volta's, is not taken for one, because it shares the terminal of the real codex.
+
+**In codex's sandbox** (such as `-s workspace-write`) the codex that runs a
+command cannot be seen, so there `tmux-apex.sh` refuses too, except for `doctor` and
+`help`. That also goes for a codex with `--no-daemon`. Let codex run `tmux-apex.sh`
+outside the sandbox. Its hooks do not run in the sandbox and are not affected.
 
 `send`, pair relays and `recover` nudges to an advertising *member* go into
 its inbox (`$XDG_CACHE_HOME/tmux-delta/apex/<manager>/inbox/<member>.jsonl`,

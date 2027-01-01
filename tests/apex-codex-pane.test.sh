@@ -4,12 +4,13 @@
 # delta_codex_caller, and the two hook scripts.
 #
 # tmux is real, on a server of its own, so panes, ttys and options are too. The
-# codexes are processes of that name that do nothing. Their conversations are the
-# lock files that codex keeps for open ones, with the name only.
+# codexes are processes of that name that do nothing. Their conversations are lock
+# files, held by something as codex holds them, or left behind.
 #
 # Run: tests/apex-codex-pane.test.sh
 
 source "${0:A:h}/lib/hermetic.zsh"
+source "${0:A:h}/lib/codex-locks.zsh"
 
 set -u
 emulate -L zsh
@@ -37,7 +38,7 @@ print -r -- "#!/bin/sh
 case \"\$1\" in -U) '$REAL_PS' \"\$@\" | grep -F '$TMPROOT'; exit 0 ;; esac
 exec '$REAL_PS' \"\$@\"" > "$BIN/ps"
 # Copies, not links or scripts: the processes have to have these names.
-for a in codex claude; do cp "$(whence -p perl)" "$BIN/$a"; done
+for a in codex claude codex-linux-sandbox; do cp "$(whence -p perl)" "$BIN/$a"; done
 chmod +x "$BIN/"*
 # What `codex app-server … -- <command>` runs here: the command, as its child.
 print -r -- 'shift @ARGV while @ARGV && $ARGV[0] ne "--"; shift @ARGV; exit(system(@ARGV) >> 8);' > "$TMPROOT/app-server.pl"
@@ -58,7 +59,7 @@ PA=$(tmux display-message -p -t A '#{pane_id}') PB=$(tmux display-message -p -t 
 # Stands in for A's watcher. Real ones would type into the panes.
 perl -e 'sleep 900' tmux-apex-stand-in &
 WATCHER=$!
-trap 'kill $WATCHER 2>/dev/null; tmux kill-server 2>/dev/null; rm -rf "$TMPROOT"' EXIT
+trap 'close_locks; kill $WATCHER 2>/dev/null; tmux kill-server 2>/dev/null; rm -rf "$TMPROOT"' EXIT
 
 # wait_cmd <pane> <command>
 wait_cmd() {
@@ -88,7 +89,7 @@ hook() { payload "$3" | "$1" "$2" "${@:4}" 2>/dev/null }
 typeset -a IDS=(conv-a conv-b conv-new conv-title)
 # reset — A is a manager with conv-a, B its member with conv-b, both are open.
 reset() {
-	command rm -rf "$APEX_ROOT"; command rm -f "$LOCKS"/*(N)
+	command rm -rf "$APEX_ROOT"
 	mkdir -p "$APEX_ROOT/A/members"
 	local p o
 	for p in $PA $PB; do
@@ -105,7 +106,7 @@ reset() {
 	print -r -- '{"event":"manager-init","session":"A","at":1}' > "$APEX_ROOT/A/events.jsonl"
 	print -r -- "{\"session\":\"B:$PB\",\"role\":\"worker\",\"agent\":\"codex\",\"worktree\":\"$REPO\",\"status\":\"idle\",\"seq\":1,\"pinged_seq\":0,\"agent_session_id\":\"conv-b\"}" > "$APEX_ROOT/A/members/B:$PB.json"
 	print -r -- "$WATCHER" > "$APEX_ROOT/A/watch.pid"
-	: > "$LOCKS/conv-a.lock"; : > "$LOCKS/conv-b.lock"; : > "$LOCKS/conv-new.lock"
+	open_lock conv-a; open_lock conv-b; open_lock conv-new
 }
 field() { jq -r "$1" "$APEX_ROOT/A/members/B:$PB.json" }
 role()  { tmux show-option -t A -qv @apex_role }
@@ -188,6 +189,20 @@ eq "a subagent's command belongs to the session it is in" "" "$(role)"
 out=$(tool "$PA" conv-new profiles 2>&1)
 eq "a command that needs no pane still runs" "" "${(M)out:#*cannot tell*}"
 
+# In codex's sandbox neither the server nor the other codexes can be seen.
+reset; before=$(all)
+sandboxed() { CODEX_THREAD_ID=conv-a shared "$PB" codex-linux-sandbox -e 'exit(system(@ARGV) >> 8)' "$SCRIPTS/tmux-apex.sh" "$@" 2>&1 }
+out=$(sandboxed init); rc=$?
+eq "init refuses in codex's sandbox" 1 $rc
+contains "and says to run it outside" "Run it outside the sandbox." "$out"
+sandboxed stop >/dev/null
+eq "nothing is changed from there" "$before" "$(all)"
+contains "help is still shown" "apex mode for tmux-delta" "$(sandboxed help)"
+out=$(tool "$PB" conv-new doctor)
+contains "doctor still runs, and says whose pane it looks at" "What follows is about $PB, which may be another one's." "$out"
+contains "…also from the sandbox" "What follows is about $PB" "$(sandboxed doctor)"
+contains "…and goes on" "apex pings will not reach" "$(sandboxed doctor)"
+
 reset
 ( cd "$REPO" && TMUX_PANE=$PA "$BIN/codex" app-server --listen unix:// -- sleep 60 ) &
 SERVER=$!
@@ -213,7 +228,7 @@ eq "its hooks are for the pane they name" "working conv-new" "$(field '"\(.statu
 
 print "\none codex session"
 pane_of() { shared "$PB" "$SCRIPTS/tmux-apex.sh" _codex-pane "$1" 2>/dev/null }
-reset; command rm "$LOCKS/conv-a.lock"
+reset; close_lock conv-a
 eq "a new conversation is in the only pane it can be in" "$PA" "$(pane_of conv-new)"
 hook shared "$PB" conv-new $NOTIFY prompt json >/dev/null
 eq "so the role ends as it always did" "" "$(role)"
@@ -226,7 +241,13 @@ eq "and the role stays until it is closed" manager "$(role)"
 out=$(tool "$PA" conv-new init)
 contains "init then says to try again" "try again in a minute" "$out"
 
-reset; command rm "$LOCKS/conv-a.lock"
+kill_lock conv-a
+eq "one whose codex was killed is not open, though its lock file is there" "$PA" "$(pane_of conv-new)"
+out=$(tool "$PB" conv-new init)
+contains "so init takes over at once" "pane    : $PA" "$out"
+eq "…for the conversation that runs it" conv-new "$(jq -r .agent_session "$APEX_ROOT/A/apex.json")"
+
+reset; close_lock conv-a
 eq "a conversation that is not open has no pane" "" "$(pane_of conv-title)"
 command mv "$LOCKS" "$LOCKS.off"
 eq "a codex without lock files is found all the same" "$PA" "$(pane_of conv-new)"
@@ -238,18 +259,37 @@ eq "without a codex in a pane there is none to find" "" "$(pane_of conv-new)"
 
 print "\nnested"
 tui "$PA" --no-daemon
-# within <agent> <pane> <command…> — <agent> runs a codex, which runs the command.
-within() {
-	( cd "$REPO" && TMUX_PANE=$2 "$1" -e 'exit(system(@ARGV) >> 8)' -- \
-		codex -e 'exit(system(@ARGV) >> 8)' -- "${@:3}" )
+# within_claude <pane> <command…> — claude runs a codex, which runs the command.
+within_claude() {
+	( cd "$REPO" && TMUX_PANE=$1 claude -e 'exit(system(@ARGV) >> 8)' -- \
+		codex -e 'exit(system(@ARGV) >> 8)' -- "${@:2}" )
 }
-for a in claude codex; do
-	reset; before=$(all)
-	payload conv-new | within $a "$PA" $NOTIFY prompt json >/dev/null 2>&1
-	eq "a codex run by $a does not end the manager's role" "$before" "$(all)"
-	payload conv-new | within $a "$PB" $STATUS set >/dev/null 2>&1
-	eq "nor write the status of the member that ran it" "$before" "$(all)"
+reset; before=$(all)
+payload conv-new | within_claude "$PA" $NOTIFY prompt json >/dev/null 2>&1
+eq "a codex run by claude does not end the manager's role" "$before" "$(all)"
+payload conv-new | within_claude "$PB" $STATUS set >/dev/null 2>&1
+eq "nor write the status of the member that ran it" "$before" "$(all)"
+
+# in_terminal <pane> <perl> — a codex with a terminal of its own runs this. A tool
+# call and a hook have none: detached() in there.
+DETACHED='use POSIX; sub detached { my $p = fork; if (!$p) { setsid(); exec @_ } waitpid($p, 0); } '
+in_terminal() {
+	local done="$TMPROOT/done"; command rm -f "$done"
+	print -r -- "$DETACHED$2" > "$TMPROOT/outer.pl"
+	tmux new-window -d -t B: "cd ${(q)REPO}; TMUX_PANE=$1 PATH=${(q)PATH} codex ${(q)TMPROOT}/outer.pl; touch ${(q)done}"
+	local -i i; for (( i = 0; i < 100; i++ )); do [[ -e $done ]] && return 0; sleep 0.1; done
+	return 1
+}
+payload conv-new > "$TMPROOT/payload"
+for h in "$STATUS set" "$NOTIFY prompt json"; do
+	print -r -- "$DETACHED detached('sh', '-c', '$h < $TMPROOT/payload');" > "$TMPROOT/${${h%% *}:t}.pl"
 done
+reset; before=$(all); in_terminal "$PA" "detached('codex', '$TMPROOT/${NOTIFY:t}.pl')"
+eq "a codex run by codex does not end the manager's role" "$before" "$(all)"
+in_terminal "$PB" "detached('codex', '$TMPROOT/${STATUS:t}.pl')"
+eq "nor write the status of the member that ran it" "$before" "$(all)"
+in_terminal "$PB" "system('codex', '$TMPROOT/${STATUS:t}.pl')"
+eq "a wrapper that is called codex too does, as that is the member" "working 1" "$(field .status) $(pill "$PB")"
 
 print "\nanother codex in the manager's session"
 PC=$(tmux split-window -d -t A -P -F '#{pane_id}')
@@ -263,7 +303,7 @@ eq "one in the manager's own pane still ends it" "" "$(role)"
 tmux kill-pane -t "$PC"
 
 print "\nnotify"
-reset; command rm -f "$LOCKS/conv-title.lock"
+reset
 hook own "$PB" conv-b $STATUS set
 own "$PB" $STATUS clear '{"type":"agent-turn-complete","thread-id":"conv-title"}' </dev/null
 eq "a title that codex thought up does not end the member's turn" "working conv-b 1" \

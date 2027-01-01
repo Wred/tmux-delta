@@ -8320,10 +8320,10 @@ _cmd_doctor() {
 
 # ─── dispatch ────────────────────────────────────────────────────────
 
-# What tmux and our own scripts run is told its pane or member, and `profiles` needs
-# neither.
+# What tmux and our own scripts run is told its pane or member, and `profiles` and
+# help need neither.
 case "${1:-}" in
-	""|_*|profiles) ;;
+	""|_*|profiles|help|-h|--help) ;;
 	*) _codex_own_pane "$1" ;;
 esac
 

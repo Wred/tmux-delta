@@ -77,7 +77,7 @@ self_dir=$(dirname "$(readlink -f "$0")")
 # nothing happens: not even a look at which events are pending.
 . "$self_dir/lib/agent-session.sh"
 codex_caller=$(delta_codex_caller)
-[ "$codex_caller" = nested ] && exit 0
+case "$codex_caller" in nested | sandboxed) exit 0 ;; esac
 
 # Re-derive @apex_role (and, for a worker, @apex_session/@apex_task) if this
 # session's tmux options didn't survive a kill-and-recreate — e.g. this same

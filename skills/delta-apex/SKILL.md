@@ -293,9 +293,10 @@ never does, `polite` (the default) only while the human has no draft in the inpu
 box (in codex, nor a turn running), `eager` at once. If the human says pings
 interrupt them, offer `tmux set-option @apex_wake_mode quiet`. In codex, run `init`
 again after `/new`: pings go to the conversation that ran it. If `init` or another
-command says in codex that it cannot tell which pane it is in, nothing was done: give
-the human the `codex --no-daemon resume` command it prints, and do not set `TMUX_PANE`
-or tmux options yourself to get around it. A claude, pi or
+command says in codex that it cannot tell which pane it is in, nothing was done. If it
+names the sandbox, run the command outside it. Otherwise give the human the `codex
+--no-daemon resume` command it prints. Do not set `TMUX_PANE`, other variables or tmux
+options yourself to get around it. A claude, pi or
 opencode member's messages go to its inbox instead of its pane and are injected
 from there; `tmux-apex.sh check --peek <member>` shows what it has not read yet.
 

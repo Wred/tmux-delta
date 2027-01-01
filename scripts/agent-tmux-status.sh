@@ -63,7 +63,7 @@ read_payload() {
 # nothing is written anywhere.
 codex_caller=$(delta_codex_caller)
 case "$codex_caller" in
-  nested) exit 0 ;;
+  nested | sandboxed) exit 0 ;;
   shared)
     read_payload "${2:-}"
     # What the server inherited says nothing about this conversation either.

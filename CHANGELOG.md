@@ -16,6 +16,10 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - `send` to a codex member goes to that member's conversation. It went to the newest in
   the worktree, which could be its reviewer's.
 - `codex exec` run by a manager or member no longer acts as if it were that agent.
+- `tmux-apex.sh` refuses to run in codex's sandbox, where it cannot tell which codex
+  runs it. Let codex run it outside the sandbox. `doctor` and `help` still work there.
+- Two or more codex sessions that run without `--no-daemon` no longer get a pill, as it
+  could appear on the wrong pane. Start them with `codex --no-daemon` to get one each.
 - **`reap` closes fewer sessions.** Never the manager's, none of your own, and
   none where a program or script of yours is running or suspended; it names those
   and says why. A member whose worktree the manager is in is not reaped at all.

@@ -19,7 +19,7 @@ _codex_ttys() {
 	local line
 	local -a w
 	reply=()
-	for line in ${(f)"$(ps -U "$UID" -o tty= -o args= 2>/dev/null)"}; do
+	for line in ${(f)"$(ps -U "$UID" -ww -o tty= -o args= 2>/dev/null)"}; do
 		w=(${=line})
 		[[ ${${w[2]:-}:t} == codex && ${w[3]:-} != app-server && $w[1] != \?* ]] || continue
 		(( ${w[(Ie)--no-daemon]} )) || reply+=("/dev/$w[1]")
@@ -91,15 +91,24 @@ _codex_pane() {
 
 # _codex_own_pane <command> — when codex's shared server runs this command, point
 # TMUX_PANE at the pane it came from, which decides what everything else here acts
-# on. Ends the command when that is unclear.
+# on. Ends the command when that is unclear, except `doctor`, which only looks.
 _codex_own_pane() {
-	[[ -n ${CODEX_THREAD_ID:-} && $(delta_codex_caller) == shared ]] || return 0
-	local id
+	[[ -n ${CODEX_THREAD_ID:-} ]] || return 0
+	local id caller
+	caller=$(delta_codex_caller)
+	[[ $caller == (shared|sandboxed) ]] || return 0
 	id=$(delta_agent_session_id codex) || id=""
-	if _codex_pane "$id"; then
+	if [[ $caller == shared ]] && _codex_pane "$id"; then
 		export TMUX_PANE=$codex_pane
 		return 0
 	fi
+	if [[ $1 == doctor ]]; then
+		print -u2 "tmux-apex: cannot tell which pane this codex is in. What follows is about ${TMUX_PANE:-no pane}, which may be another one's."
+		return 0
+	fi
+	[[ $caller == shared ]] || _die "$1: cannot tell which pane this codex is in, so nothing was done:
+  the command runs in codex's sandbox, where the codex that runs it cannot be seen.
+  Run it outside the sandbox."
 	_die "$1: cannot tell which pane this codex is in, so nothing was done:
   $codex_unclear.
   codex runs the commands of all open codex sessions in one shared server, which
@@ -117,7 +126,7 @@ _codex_shared_pane() {
 	tty=$(tmux display-message -p -t "$1" '#{pane_tty}' 2>/dev/null)
 	_codex_ttys
 	[[ -n $tty ]] && (( ${reply[(Ie)$tty]} )) || return 1
-	ps -U "$UID" -o args= 2>/dev/null | grep -qE '^([^ ]*/)?codex app-server '
+	ps -U "$UID" -ww -o args= 2>/dev/null | grep -qE '^([^ ]*/)?codex app-server '
 }
 
 # _codex_shared_warning <manager> — for `doctor`: which codex sessions of this apex
@@ -177,6 +186,7 @@ _codex_member_thread() {
 	local -a log files=("$APEX_ROOT"/*/apex.json(N) "$APEX_ROOT"/*/members/*.json(N))
 	local -aU found=()
 	for f in "$home"/thread-writer-locks/*.lock(N); do
+		delta_codex_open "${f:t:r}" || (( $? == 2 )) || continue
 		log=("$home"/sessions/*/*/*/rollout-*-"${f:t:r}".jsonl(N[1]))
 		(( ${#log} )) || continue
 		# A subagent has a file of its own, which names the session it is in.
@@ -196,11 +206,13 @@ _codex_member_thread() {
 #      opened later, so once there is one, wait and see: codex closes the one that
 #      was left after a minute, or that long after a turn still running in it.
 #      Having outlived that is remembered, so each new conversation costs one wait.
-#      One of a member costs none, as that is in the member's pane.
+#      One of a member costs none, as that is in the member's pane. (A conversation
+#      resumed on a lock file left by a killed codex keeps the time of that file, so
+#      it can pass for an older one.)
 # 0 as well when codex's files do not tell: no lock files, or no such conversation.
 typeset -g _CODEX_CLOSE_SECS=65
 _codex_viewed() {
-	local manager="$1" thread="$2" now="$3" home="${CODEX_HOME:-$HOME/.codex}" seen
+	local manager="$1" thread="$2" now="$3" home="${CODEX_HOME:-$HOME/.codex}" seen f
 	local -a log=("$home"/sessions/*/*/*/rollout-*-"$thread".jsonl(Nom[1])) newer own opened used members
 	(( ${#log} )) || return 0
 	_codex_closed "$thread" && return 1
@@ -210,13 +222,17 @@ _codex_viewed() {
 	newer=(${newer:#*/(${(j:|:)~members:-}|$thread).lock})
 	(( ${#newer} )) || return 0
 	zmodload -F zsh/stat b:zstat 2>/dev/null || return 0
-	zstat -A opened +mtime "$newer[1]" 2>/dev/null || return 2
 	zstat -A own +mtime "$home/thread-writer-locks/$thread.lock" 2>/dev/null || return 2
 	zstat -A used +mtime "$log[1]" 2>/dev/null || return 2
 	seen=$(_apex_watch_state "$manager" codex_seen)
-	(( opened[1] >= own[1] && opened[1] > ${seen:-0} )) || return 0
-	[[ $(_codex_last_turn "$thread") != *'"payload":{"type":"'(task|turn)'_started"'* ]] || return 2
-	(( now - opened[1] >= _CODEX_CLOSE_SECS && now - used[1] >= _CODEX_CLOSE_SECS )) || return 2
-	_apex_watch_save "$manager" "{\"codex_seen\":$opened[1]}" || true
+	for f in $newer; do # the newest first
+		zstat -A opened +mtime "$f" 2>/dev/null || continue
+		(( opened[1] >= own[1] && opened[1] > ${seen:-0} )) || return 0
+		delta_codex_open "${f:t:r}" || (( $? == 2 )) || continue
+		[[ $(_codex_last_turn "$thread") != *'"payload":{"type":"'(task|turn)'_started"'* ]] || return 2
+		(( now - opened[1] >= _CODEX_CLOSE_SECS && now - used[1] >= _CODEX_CLOSE_SECS )) || return 2
+		_apex_watch_save "$manager" "{\"codex_seen\":$opened[1]}" || true
+		return 0
+	done
 	return 0
 }
