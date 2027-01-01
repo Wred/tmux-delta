@@ -153,17 +153,60 @@ _agent_pane() {
 
 # Only ever send keys into a pane that is actually running an interactive agent —
 # sending into a shell would execute the message as a command.
-_pane_is_agent() {
-	local pane="$1" cmd allow
-	[[ -n $pane ]] || return 1
-	tmux list-panes -a -F '#{pane_id}' 2>/dev/null | grep -qxF "$pane" || return 1
-	cmd=$(tmux display-message -p -t "$pane" '#{pane_current_command}' 2>/dev/null)
+_agent_cmds() {
+	local allow
 	allow=$(tmux show-option -gqv @tmux_delta_apex_agent_cmds 2>/dev/null)
 	# pi is a node script — `node` on macOS, its process title `pi` where
 	# tmux reports that instead. opencode is its own binary.
-	[[ -z $allow ]] && allow="node claude codex gemini pi opencode"
-	local -a allowed=(${=allow})
+	print -r -- "${allow:-node claude codex gemini pi opencode}"
+}
+
+_pane_is_agent() {
+	local pane="$1" cmd
+	[[ -n $pane ]] || return 1
+	tmux list-panes -a -F '#{pane_id}' 2>/dev/null | grep -qxF "$pane" || return 1
+	cmd=$(tmux display-message -p -t "$pane" '#{pane_current_command}' 2>/dev/null)
+	local -a allowed=(${=$(_agent_cmds)})
 	(( ${allowed[(Ie)$cmd]} ))
+}
+
+# _pane_agent_exited <pane> — the pane is there but its agent is not: it is dead
+# (remain-on-exit), or back at a shell. Stricter than "not _pane_is_agent",
+# because `recover` starts another agent on the strength of it: the foreground
+# job must be all shells (a wrapper script reads as a shell too), and no agent
+# may be on the tty at all (a suspended one is still there). Anything that
+# cannot be read counts as still running.
+_pane_agent_exited() {
+	local pane="$1" cmd tty line comm
+	[[ -n $pane ]] || return 1
+	[[ $(tmux display-message -p -t "$pane" '#{pane_dead}' 2>/dev/null) == 1 ]] && return 0
+	local -a shells=(sh bash zsh fish dash ash ksh mksh tcsh csh nu) f
+	cmd=$(tmux display-message -p -t "$pane" '#{pane_current_command}' 2>/dev/null)
+	(( ${shells[(Ie)$cmd]} )) || return 1
+	local -a agents=(${=$(_agent_cmds)})
+	(( ${agents[(Ie)$cmd]} )) && return 1
+	tty=$(tmux display-message -p -t "$pane" '#{pane_tty}' 2>/dev/null)
+	[[ $tty == /dev/* ]] || return 1
+	local -a procs=(${(f)"$(ps -o pgid=,tpgid=,comm= -t "${tty#/dev/}" 2>/dev/null)"})
+	(( ${#procs} )) || return 1
+	for line in $procs; do
+		f=(${=line})
+		comm=${${f[3]#-}:t}
+		(( ${agents[(Ie)$comm]} )) && return 1
+		[[ $f[1] == $f[2] ]] && (( ! ${shells[(Ie)$comm]} )) && return 1
+	done
+	return 0
+}
+
+# _member_agent_exited <manager> <member> — _pane_agent_exited for a member,
+# except while it is still launching: its pane is a shell until the agent execs.
+_member_agent_exited() {
+	_pane_agent_exited "$(_agent_pane "$2")" || return 1
+	[[ $(apex_member_get "$1" "$2" status) == starting ]] || return 0
+	local since
+	since=$(apex_member_get "$1" "$2" recovered_at)
+	[[ -n $since ]] || since=$(apex_member_get "$1" "$2" spawned_at)
+	[[ $since != <-> ]] || (( $(date +%s) - since >= APEX_RECOVER_NUDGE_WAIT ))
 }
 
 # _apex_utf8_locale — name of a UTF-8 locale to run multibyte pattern matches
@@ -1218,8 +1261,11 @@ _member_facts() {
 		fi
 	fi
 
+	local exited=false
+	$alive && _member_agent_exited "$APEX_SESSION" "$session" && exited=true
+
 	local pane_input=""
-	if $want_pane_input && $alive; then
+	if $want_pane_input && $alive && ! $exited; then
 		local mpane
 		mpane=$(_agent_pane "$session" 2>/dev/null)
 		[[ -n $mpane ]] && pane_input=$(_pane_input_line "$mpane" 2>/dev/null)
@@ -1244,7 +1290,9 @@ _member_facts() {
 	# prompt and cleared when the human looks at the session. It does hang on
 	# the agent: once the pane is back at a shell, whatever asked is gone.
 	local attn_reason="" attn_detail="" attn_pair="" apane="" cap="" onscreen=""
-	if $alive; then
+	# Nothing is working or waiting where no agent runs, whatever the flags say.
+	$exited && working="" attention=""
+	if $alive && ! $exited; then
 		apane=$(_agent_pane "$session" 2>/dev/null)
 		attn_pair=$(_claude_waiting "$APEX_SESSION" "$session" 2>/dev/null)
 		if [[ -n $attn_pair ]] && ! _pane_is_agent "$apane"; then attn_pair=""; fi
@@ -1281,7 +1329,7 @@ _member_facts() {
 		--arg session "$session" --arg wt "$wt" --arg branch "$branch" \
 		--arg pr "$pr_number" --arg pr_state "$pr_state" --arg pr_draft "$pr_draft" \
 		--arg icons "$icons" --argjson ahead "${ahead:-null}" \
-		--argjson dirty "$dirty" --argjson alive "$alive" \
+		--argjson dirty "$dirty" --argjson alive "$alive" --argjson exited "$exited" \
 		--arg working "$working" --arg attention "$attention" \
 		--arg attn_reason "$attn_reason" --arg attn_detail "$attn_detail" \
 		--arg pane_input "$pane_input" \
@@ -1290,7 +1338,8 @@ _member_facts() {
 		  attention_reason:$attn_reason, attention_detail:$attn_detail,
 		  pr_number:$pr, pr_state:$pr_state, pr_draft:$pr_draft, pr_icons:$icons,
 		  commits_ahead:$ahead, dirty:$dirty,
-		  agent: (if $attention != "" then "needs-attention"
+		  agent: (if $exited then "exited"
+		          elif $attention != "" then "needs-attention"
 		          elif $working != "" then "working" else "idle" end)}'
 }
 
@@ -1306,7 +1355,8 @@ _facts_line() {
 		   elif .commits_ahead == null then "commits_ahead=unknown(unpushed?)"
 		   else "commits_ahead=" + (.commits_ahead|tostring) end),
 		  (if .dirty then "uncommitted-changes" else empty end),
-		  (if .alive|not then "SESSION-DEAD" else empty end)
+		  (if .alive|not then "SESSION-DEAD"
+		   elif .agent == "exited" then "AGENT-EXITED" else empty end)
 		] | join(" ")'
 }
 
@@ -1874,19 +1924,24 @@ _cmd_relink() {
 	# one member previously registered for this session can't be
 	# disambiguated from here, and is left for manual recovery (respawn).
 	[[ -z $pane ]] && return 0
-	local f wt
+	local f wt old_key
 	local -a matches=()
 	for f in "$APEX_ROOT"/*/members/"${session}:"*.json(N); do
 		wt=$(jq -r '.worktree // empty' "$f" 2>/dev/null)
 		# Compare resolved paths: the recorded worktree and $PWD can be the same
 		# directory spelled differently (symlinked /tmp, doubled slashes).
 		[[ -n $wt && ${wt:A} != ${PWD:A} ]] && continue
+		# A record whose own pane is still a member is not looking for one:
+		# this is some other pane, such as the shell `recover` left behind.
+		old_key="${f:t:r}"
+		[[ ${old_key#*:} != "$pane" ]] && _member_alive "$old_key" \
+			&& [[ -n $(tmux show-option -p -t "${old_key#*:}" -qv @apex_role 2>/dev/null) ]] && continue
 		matches+=("$f")
 	done
 	(( ${#matches} == 1 )) || return 0
 
 	f="${matches[1]}"
-	local manager role issue review_pr task old_key new_key
+	local manager role issue review_pr task new_key
 	manager="${f:h:h:t}"
 	role=$(jq -r '.role // "worker"' "$f" 2>/dev/null)
 	issue=$(jq -r '.issue // empty' "$f" 2>/dev/null)
@@ -1914,7 +1969,14 @@ _cmd_relink() {
 	fi
 	# The pane had no role, so the agent that raised a prompt on record is gone.
 	# SessionStart drops it too, but may have run before the role was back.
-	apex_member_merge "$manager" "$new_key" '{"claude":null}'
+	# The new pane is idle, so a member recorded as waiting or working is too.
+	# seq stays: an event the manager has not seen is still reported, and one it
+	# has is not repeated.
+	apex_member_merge "$manager" "$new_key" "{\"claude\":null,\"dialog\":null,\"_now\":$(date +%s)}" '
+		._now as $t | del(._now)
+		| if .status == "attention" or .status == "working"
+		  then .relinked = {seq: (.seq // 0), was: .status} | .status = "idle" | .updated_at = $t
+		  else . end'
 
 	_refresh_agent_icons "$session"
 	tmux refresh-client -S 2>/dev/null
@@ -4543,6 +4605,7 @@ _cmd_status() {
 			[ .session,
 			  (.role // "?"),
 			  (if .alive|not then "dead"
+			    elif .agent == "exited" then "agent-exited"
 			    elif .agent == "needs-attention" then
 			      "needs-attention(" + (if (.attention_reason // "") != "" then .attention_reason else "unknown" end) + ")"
 			    else (.agent // "?") end),
@@ -4625,6 +4688,23 @@ _cmd_status() {
 		print "  (pi) member. Read the text, then answer in its pane — declining is often"
 		print "  the right call. An"
 		print "  interrupted member is alive but done responding: '${SELF##*/} send' it."
+	fi
+
+	local gone=()
+	for r in "${rows[@]}"; do
+		u=$(printf '%s' "$r" | jq -r '
+			if .alive|not then "\(.session)\tits pane is gone"
+			elif .agent == "exited" then "\(.session)\tits pane is still there, with no agent in it"
+			else empty end')
+		[[ -n $u ]] && gone+=("$u")
+	done
+	if (( ${#gone} )); then
+		print "\nMembers with no running agent:"
+		for r in "${gone[@]}"; do
+			printf '  %-32s %s\n' "${r%%$'\t'*}" "${r#*$'\t'}"
+		done
+		print "  They will not answer or move on by themselves. '${SELF##*/} recover' lists"
+		print "  what it can restart, and 'recover --yes' does it."
 	fi
 
 	# Said here, not only in --json, because a member in a stricter mode than
@@ -4885,7 +4965,23 @@ _cmd_pending() {
 			jq -e "$_APEX_REPORTABLE_JQ"'stalled_attention' \
 				"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 && esc=true
 		fi
-		case "$attn_reason" in
+		local gone="" relinked=""
+		case "$(printf '%s' "$facts" | jq -r 'if .alive|not then "dead" else .agent end')" in
+			dead)   gone="its pane is gone" ;;
+			exited) gone="its pane is still there, with no agent in it" ;;
+		esac
+		if [[ -n $gone ]]; then
+			gone=" No agent is running for it (${gone}), so it will not answer or move on by itself, and may not have finished. '${SELF} recover ${s}' shows how it would be restarted; add --yes to do it."
+			attn_reason="" attn_note=""
+		elif [[ $st == idle ]]; then
+			relinked=$(jq -r 'select(.relinked.seq == (.seq // 0)) | .relinked.was' \
+				"$(apex_member_file "$manager" "$s")" 2>/dev/null)
+			case $relinked in
+				attention) relinked=" Its pane was lost while it was waiting on someone, and its conversation was continued in a new pane. Nothing is waiting there now, but it has not necessarily finished." ;;
+				working)   relinked=" Its pane was lost mid-turn, and its conversation was continued in a new pane. It has not necessarily finished." ;;
+			esac
+		fi
+		[[ -n $gone ]] || case "$attn_reason" in
 			permission-prompt)
 				attn_note=" It is stopped at a permission/safety dialog it cannot dismiss itself, so it will not move or report again until someone answers it. \`bypassPermissions\` does not override the safety classifier. Read the dialog text, then answer in its pane — declining is often the right call.${attn_detail:+ Dialog: ${attn_detail}}" ;;
 			dialog)
@@ -4897,13 +4993,15 @@ _cmd_pending() {
 		esac
 		# Only the escalation says how long, because only there is the
 		# duration the reason for the line existing at all.
-		if $esc; then
+		if $esc && [[ -z $gone ]]; then
 			since=$(apex_member_get "$manager" "$s" updated_at)
 			[[ $since == <-> ]] && attn_note=" It has been waiting $(( $(date +%s) - since ))s and has not transitioned since, which is why this is being raised without being asked — a blocked member generates no further pings.${attn_note}"
 		fi
 
 		if [[ -n $pair_msg ]]; then
-			print "[apex] session=${s} role=${role} ${task:+task=${task} }— ${pair_msg} (${summary})"
+			print "[apex] session=${s} role=${role} ${task:+task=${task} }— ${pair_msg} (${summary})${gone:+.${gone}}"
+		elif [[ -n $gone ]]; then
+			print "[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}(agent-exited) — ${summary}.${gone}"
 		elif [[ $st == starting ]]; then
 			# A stalled start needs a different line from every other report,
 			# because the manager's usual reflex — read the member's facts, decide
@@ -4920,7 +5018,7 @@ _cmd_pending() {
 			# attention carries its reason inline: from the ping line alone,
 			# "blocked at a dialog nobody can answer" and "ended its turn at
 			# an empty prompt" used to read identically (issue #63).
-			print "[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}${attn_reason:+(${attn_reason})} — ${summary}.${attn_note} Full state: ${SELF} status --json"
+			print "[apex] session=${s} role=${role} ${task:+task=${task} }status=${st}${attn_reason:+(${attn_reason})} — ${summary}.${attn_note}${relinked} Full state: ${SELF} status --json"
 		fi
 
 		# pair_message is a one-shot escalation, not a status field: clearing
@@ -5465,7 +5563,8 @@ _apex_continue_resumed() {
 }
 
 # recover [--yes] [member ...] — put crashed members back, with their
-# conversations intact.
+# conversations intact: those whose pane is gone, and those whose pane is left
+# without an agent.
 #
 # When the tmux server dies, every member's session and pane die with it. The
 # work does not: worktrees, branches, uncommitted diffs and the agents' own
@@ -5502,7 +5601,11 @@ _cmd_recover() {
 	for s in ${(f)"$(apex_members "$manager")"}; do
 		[[ -z $s ]] && continue
 		(( ${#want} )) && [[ ${want[(Ie)$s]} == 0 ]] && continue
-		_member_alive "$s" && continue
+		local exited=""
+		if _member_alive "$s"; then
+			_member_agent_exited "$manager" "$s" || continue
+			exited=$(_member_pane "$s")
+		fi
 
 		local wt role mode model perm agent profile issue pr sid task session note
 		wt=$(apex_member_get "$manager" "$s" worktree)
@@ -5536,6 +5639,7 @@ _cmd_recover() {
 		if _session_alive "$session"; then
 			local p dup=""
 			for p in ${(f)"$(tmux list-panes -t "$session" -F '#{pane_id}' 2>/dev/null)"}; do
+				[[ $p == "$exited" ]] && continue
 				if [[ -n $task ]]; then
 					[[ $(tmux show-option -p -t "$p" -qv @apex_task 2>/dev/null) == "$task" ]] \
 						&& dup="$p" && break
@@ -5573,7 +5677,8 @@ _cmd_recover() {
 		fi
 		[[ -z $sid ]] && note="fresh (no resumable conversation found)"
 
-		plan+=("${s}"$'\t'"${session}"$'\t'"${wt}"$'\t'"${role}"$'\t'"${task}"$'\t'"${sid}"$'\t'"${agent}"$'\t'"${mode}"$'\t'"${model}"$'\t'"${perm}"$'\t'"${profile}"$'\t'"${issue}"$'\t'"${pr}")
+		plan+=("${s}"$'\t'"${session}"$'\t'"${wt}"$'\t'"${role}"$'\t'"${task}"$'\t'"${sid}"$'\t'"${agent}"$'\t'"${mode}"$'\t'"${model}"$'\t'"${perm}"$'\t'"${profile}"$'\t'"${issue}"$'\t'"${pr}"$'\t'"${exited}")
+		[[ -n $exited ]] && note+="; its agent has exited, so a new pane is added and ${exited} is left to you"
 		print "  $s  — role=${role} ${task:+task=${task} }worktree=${wt}  ${note}"
 	done
 
@@ -5592,7 +5697,7 @@ _cmd_recover() {
 		local -a f=("${(@s:	:)row}")
 		local old_key="${f[1]}" session="${f[2]}" wt="${f[3]}" role="${f[4]}" task="${f[5]}"
 		local sid="${f[6]}" agent="${f[7]}" mode="${f[8]}" model="${f[9]}" perm="${f[10]}"
-		local profile="${f[11]}" issue="${f[12]}" pr="${f[13]}"
+		local profile="${f[11]}" issue="${f[12]}" pr="${f[13]}" exited="${f[14]}"
 
 		# Pane width follows the shape of the session, so a recovered layout is
 		# the layout the human is used to: a session we just made gets the
@@ -5617,6 +5722,13 @@ _cmd_recover() {
 			continue
 		fi
 		tmux set-option -t "$session" @agent_pane "$pane" 2>/dev/null
+		# The old pane keeps its scrollback but stops being the member.
+		if [[ -n $exited ]]; then
+			local opt
+			for opt in @apex_role @apex_session @apex_task @agent_present @agent_working @agent_needs_attention @agent_prompt; do
+				tmux set-option -u -p -t "$exited" "$opt" 2>/dev/null
+			done
+		fi
 
 		# `reap` compares spawned_at with when the member's PR closed, so it
 		# stays the original one: a PR that merged while the member was down is
@@ -6660,7 +6772,7 @@ case "${1:-}" in
 		print "  reap [--yes] [--force]         clean up finished/dead members"
 		print "                                 (--force also takes members with"
 		print "                                  uncommitted or unpushed work)"
-		print "  recover [--yes] [member ...]   re-create dead members' panes, resuming"
+		print "  recover [--yes] [member ...]   restart members whose agent is gone, resuming"
 		print "                                 their conversations (after a tmux crash)"
 		print "                                 and nudging each resumed agent to continue"
 		print "  profiles                       list available spawn profiles"

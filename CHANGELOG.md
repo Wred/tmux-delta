@@ -22,6 +22,10 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - An event can no longer reach a manager twice when two of its hooks ask at once.
 - A session pill's agent icons are redrawn when apex registers or relinks a
   member. Before, that only happened when `tmux-apex.sh` was run from `scripts/`.
+- A member relinked to a new pane is no longer raised again as
+  `attention(unknown)`. One whose pane has closed, or is back at a shell, is
+  reported as `agent-exited` by pings and `status`, and `recover` now restarts
+  those left at a shell too.
 
 ## 0.1.0 — 2026-12-22
 

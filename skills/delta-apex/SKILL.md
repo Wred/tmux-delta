@@ -710,6 +710,11 @@ tmux-apex.sh recover --yes     # recreate those panes, resuming their conversati
 agent **on the original conversation**, not with a blank context — so a worker
 does not re-do work it has already done. Pass member keys to limit it to those.
 
+It also takes a member whose pane is still there with no agent in it. A ping or
+`status` saying `agent-exited` means exactly that, or that the pane is gone: do
+not `send` to it, run `recover`. An agent dying raises no ping by itself, so
+check `status` when a worker has been quiet for too long.
+
 **A resumed agent comes back waiting, not working.** Restoring a conversation
 restores context and then leaves the agent at an empty prompt: it is never
 re-handed its task prompt, because that would re-run "assign the issue, comment

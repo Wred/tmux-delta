@@ -19,8 +19,9 @@
 #   blocked after the countdown  PostToolBatch
 #   its subagent is killed       nothing; Stop no longer lists the subagent, or
 #                                the workflow it was part of
-#   Claude Code dies             nothing; registering or relinking the member
-#                                starts afresh, and so does SessionStart
+#   Claude Code dies             nothing; the pane then has no agent, and
+#                                registering or relinking the member starts
+#                                afresh, and so does SessionStart
 #
 # Subagents run alongside the main conversation, so an event only settles the
 # prompts of the agent it came from. While an approved tool runs, only the
