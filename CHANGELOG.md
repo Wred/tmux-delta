@@ -8,6 +8,13 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - Messages and pings are no longer delivered again and again while apex cannot
   save that it delivered them (disk full, state directory not writable). They are
   held back until it can, and `status` lists held member messages.
+- **Nothing is typed into a codex pane unless its empty input box is on screen.**
+  codex's approval dialog was not recognised, so a typed message could approve a
+  command. `send` and pair relays now say why they typed nothing, a draft in a
+  codex member's box is left alone unless apex left it there, `status` shows a codex approval as
+  `permission-prompt`, and `polite` holds a codex manager's ping back while it asks.
+- `send` to a codex member whose codex has no `queue` command falls back to typing
+  instead of failing.
 - **Apex no longer types into Claude Code.** Pings to a Claude manager, and `send`
   and pair relays to a Claude member, used to go through the input box, where they
   could be spliced into or clear a draft. They are now delivered in-process by a
