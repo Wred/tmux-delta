@@ -1224,6 +1224,13 @@ those records, and for each one whose pane is gone it recreates the session and
 pane and restarts the agent **on its original conversation** rather than from a
 blank context.
 
+It does the same for a member whose pane is still there but whose agent has
+exited (one started by hand from a shell, or a dead pane kept by
+`remain-on-exit`). It adds a new pane and leaves the old one, with its
+scrollback, as a plain pane. Pings and `status` report both cases as
+`agent-exited` or `dead`. Nothing watches for an agent dying: a ping says so only
+for a member that has one to send, and `status` shows it at any time.
+
 It can do that because each member record carries an `agent_session_id`: the
 id of the conversation it is in, for every supported agent. The member's own
 hooks report it, read from the agent's session variable

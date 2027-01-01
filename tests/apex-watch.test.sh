@@ -39,7 +39,12 @@ cat > "$BIN/tmux" <<'STUB'
 #!/usr/bin/env zsh
 case "$1" in
 	capture-pane) cat "$PANE_FILE" ;;
-	list-panes)   printf '%s\n' "$MGR_PANE" ;;
+	list-panes)
+		# The member-liveness probe asks for session:pane. w:%7 is running.
+		case "$*" in
+			*session_name*) printf '%s\n' 'w:%7' ;;
+			*)              printf '%s\n' "$MGR_PANE" ;;
+		esac ;;
 	list-clients) [ -n "${CLIENT_ACTIVITY:-}" ] && printf '%s\n' "client-0" ;;
 	has-session)  exit 0 ;;
 	display-message)
