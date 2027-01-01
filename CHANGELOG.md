@@ -15,8 +15,9 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - **Apex no longer types into a codex manager.** Pings are handed over with `codex
   queue`, which starts a turn and leaves a draft in the input box alone.
   `@apex_wake_mode` applies; `polite` also waits for a running turn to end. It is
-  typed into only when no conversation is known or the call fails, and then only
-  into an empty input box: codex's box used to read as empty whatever was in it.
+  typed into only when no conversation is known, its last turn was interrupted (codex
+  then leaves its queue alone) or the call fails, and then only into an empty input
+  box: codex's box used to read as empty whatever was in it.
   When neither works, `doctor`, the event log and a tmux message say so.
 - **A blocked Claude Code worker is recognised by its hooks, not its screen**, so
   a release that draws dialogs differently no longer hides one. The ping quotes

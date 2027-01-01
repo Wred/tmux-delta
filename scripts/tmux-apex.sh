@@ -2833,6 +2833,19 @@ _codex_manager_thread() {
 	jq -er '.agent_session // "" | select(. != "")' "$(apex_file "$1")" 2>/dev/null
 }
 
+# _codex_interrupted <thread> — was that conversation's last turn interrupted, as
+# with Esc? Until another one starts codex then runs nothing from its queue, and
+# still takes messages for it. 1 also when there is no telling. codex records turns
+# in the rollout file, and little can follow the last one, so its end will do.
+_codex_interrupted() {
+	local f last=""
+	for f in "${CODEX_HOME:-$HOME/.codex}"/sessions/*/*/*/rollout-*-"$1".jsonl(Nom[1]); do
+		last=$(tail -c 262144 "$f" 2>/dev/null | LC_ALL=C grep -E \
+			'"type":"event_msg","payload":\{"type":"(task|turn)_(started|complete|aborted)"' | tail -n 1)
+	done
+	[[ $last == *'"type":"turn_aborted"'*'"reason":"'(interrupted|budget_limited)'"'* ]]
+}
+
 # _codex_queue <thread> <text> — add a message to a codex conversation from
 # outside. An idle codex starts a turn for it, a busy one when its turn ends, and
 # the input box is left alone. 0 once it is queued, 124 when codex did not answer in
@@ -6910,8 +6923,8 @@ _apex_watch_gone() {
 # _apex_watch_codex <manager> <pane> <sig> <now> — the tick for a codex manager:
 # hand it the pending events with `codex queue`, which starts a turn and leaves
 # the input box alone. 1 when the manager is not codex. 2 when this cannot deliver,
-# because no conversation is on record or the call failed, which `codex_why` then
-# says, and typing may, if _codex_ready.
+# because no conversation is on record, the last turn was interrupted or the call
+# failed, which `codex_why` then says, and typing may, if _codex_ready.
 #
 # The message carries the events instead of leaving them to codex's prompt hook.
 # That hook does fire for a queued message, but it cannot be relied on: codex
@@ -6967,6 +6980,7 @@ _apex_watch_codex() {
 		_codex_look "$pane"
 		if _codex_turn_live "$manager" "$now"; then
 			print -r -- "$manager has a running turn; deferring"
+			_apex_watch_unblocked "$manager"
 			return 0
 		fi
 		if [[ -n $codex_draft ]]; then
@@ -6978,9 +6992,15 @@ _apex_watch_codex() {
 			fi
 			if (( now - since < APEX_POLITE_STALE )); then
 				print -r -- "$manager has a draft; deferring"
+				_apex_watch_unblocked "$manager"
 				return 0
 			fi
 		fi
+	fi
+
+	if _codex_interrupted "$thread"; then
+		codex_why="codex was interrupted and leaves its queue alone until the next turn"
+		return 2
 	fi
 
 	local rc=0
@@ -7057,8 +7077,8 @@ _apex_watch_tick() {
 		# Nothing outstanding: forget the box we were waiting on, so the next
 		# real event starts its grace window from scratch instead of inheriting
 		# a stale timestamp and clearing someone's draft immediately.
-		_apex_watch_save "$manager" '{"box":"","box_since":0,"turn":""}'
-		_apex_watch_unblocked "$manager"
+		_apex_watch_save "$manager" \
+			'{"box":"","box_since":0,"turn":"","blocked_since":"","blocked_why":"","blocked_told":""}'
 		return 0
 	fi
 
@@ -7680,9 +7700,11 @@ _cmd_doctor() {
 				watch_line+=$'\n'"$typed
   The last 'codex queue' call failed (exit ${qrc:-unknown}), for conversation $wpid.
   It is tried again every ${APEX_WATCH_RENUDGE}s while there is something to deliver."
+			elif _codex_interrupted "$wpid"; then
+				watch_line+=$'\n'"$typed
+  codex was interrupted and leaves its queue alone until the next turn."
 			else
 				watch_line+=$'\n'"Wakes: through 'codex queue', nothing is typed into $mpane (mode ${mwake:-polite}, conversation $wpid)."
-				[[ $qrc == 124 ]] && watch_line+=$'\n'"  The last call was not answered in time, so those events are sent again."
 			fi
 		elif _pane_native_delivery "$mpane"; then
 			wpid=$(_claude_waiter "$mpane") && wpid="waiter pid $wpid" \

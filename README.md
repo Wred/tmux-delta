@@ -1008,10 +1008,14 @@ Checked against codex 0.180.0. Things to know:
   it, so this does not depend on codex's hooks being trusted. When codex does not
   answer within 8 seconds it may or may not have it: the events stay pending and are
   sent again after `APEX_WATCH_RENUDGE`, so that one can arrive twice.
-- With no conversation on record, or when `codex queue` fails, the watcher types, but
-  only while codex's own input box is on screen, empty, and no turn is running. With a
-  draft, a dialog or a screen it does not know, it types nothing and the events stay
-  pending.
+- After an interrupt (Esc) codex runs nothing from its queue until another turn starts,
+  though it still takes messages. `codex queue --resume` does not change that. The
+  watcher sees it in codex's rollout file and does not use the queue then. What was
+  already in the queue waits for that turn.
+- With no conversation on record, after an interrupt, or when `codex queue` fails, the
+  watcher types, but only while codex's own input box is on screen, empty, and no turn
+  is running. With a draft, a dialog or a screen it does not know, it types nothing and
+  the events stay pending.
 - When neither way works, for another reason than a draft or a running turn, `doctor`
   says so and why, the event log gets one `watch-degraded`, and after three minutes
   the tmux clients of the manager show a message, once.
@@ -1020,8 +1024,7 @@ Checked against codex 0.180.0. Things to know:
   pane. A draft holds for at most `APEX_POLITE_STALE`, as for Claude Code, here from
   the environment of the watcher; a turn for as long as its clock in "Working (9s •
   esc to interrupt)" runs. While codex asks for an approval it does not show that
-  line, so events then go to its queue and become a turn each. When a turn is
-  interrupted with Esc, codex does not start the next one by itself.
+  line, so events then go to its queue and become a turn each.
 - Known problem: codex 0.180 runs every codex's hooks and commands in one shared
   daemon, with the `TMUX_PANE` of the pane that started it. So `init` can mark the
   wrong session, and a prompt in another codex can end the manager role. A codex

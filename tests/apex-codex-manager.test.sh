@@ -236,6 +236,44 @@ done
 reset; touch "$LOG/refuse"; screen shaded-after; tick >/dev/null; later turn_since 10; tick >/dev/null
 eq "output that looks like a running turn does not keep it from typing" 1 "$(grep -c typed: "$LOG/keys")"
 
+print "\nafter an interrupt"
+# turns <event>… — thread-1's rollout file with these turn events, written as codex
+# 0.180.0 does, and something else after the last one.
+turns() {
+	local d="$CODEX_HOME/sessions/2027/01/01" e
+	mkdir -p "$d"
+	for e in "$@" '"type":"token_count","info":null'; do
+		print -r -- '{"timestamp":"2027-01-01T16:42:10.339Z","ordinal":1,"type":"event_msg","payload":{'"$e"'}}'
+	done > "$d/rollout-2027-01-01T11-23-50-thread-1.jsonl"
+}
+started='"type":"task_started","turn_id":"t"' complete='"type":"task_complete","turn_id":"t","last_agent_message":"ok"'
+aborted='"type":"turn_aborted","root_turn_id":"t","turn_id":"t","reason":"interrupted"'
+for w in polite eager; do
+	reset; print $w > "$LOG/wake"; screen shaded-idle; turns $started $complete $started $aborted; tick >/dev/null
+	eq "$w: the queue, which would not run, is not used" 0 "$(sent)"
+	eq "$w: …but the nudge typed, as that starts a turn" 1 "$(grep -c typed: "$LOG/keys")"
+	eq "$w: …and the event left pending for it" 2 "$(pinged)"
+	tick >/dev/null; eq "$w: …once" 1 "$(grep -c typed: "$LOG/keys")"
+	reset; print $w > "$LOG/wake"; screen shaded-draft; turns $started $aborted; tick >/dev/null; later box_since 601; tick >/dev/null
+	eq "$w: with a draft neither is done, however old it is" "0 " "$(sent) $(<"$LOG/keys")"
+	eq "$w: …and the event stays pending" 2 "$(pinged)"
+done
+reset; screen unknown; turns $started $aborted; tick >/dev/null
+contains "on a screen it does not know, the log says why" "codex was interrupted" "$(grep watch-degraded "$(apex_events_file $MGR)")"
+reset; print quiet > "$LOG/wake"; turns $started $aborted; tick >/dev/null
+eq "quiet stays quiet" "0 " "$(sent) $(<"$LOG/keys")"
+reset; turns $started "${aborted/interrupted/budget_limited}"; tick >/dev/null
+eq "a turn that ran out of budget counts too" 0 "$(sent)"
+reset; turns $started $aborted $started $complete; tick >/dev/null
+eq "the next turn makes the queue usable again" 1 "$(sent)"
+reset; turns $started "${aborted/interrupted/replaced}"; tick >/dev/null
+eq "other ends of a turn do not stop it" 1 "$(sent)"
+quoted=$(jq -Rn --arg l "{\"type\":\"event_msg\",\"payload\":{$aborted}}" '$l')
+reset; turns $started "${complete/\"ok\"/$quoted}"; tick >/dev/null
+eq "nor does a message that quotes an interrupt" 1 "$(sent)"
+reset; turns; print -r -- "not json" > "$CODEX_HOME/sessions/2027/01/01/rollout-2027-01-01T11-23-50-thread-1.jsonl"; tick >/dev/null
+eq "a file it cannot read leaves the queue in use" 1 "$(sent)"
+
 print "\nwhen nothing can be delivered"
 for why in "a failed call" "no conversation"; do
 	reset; screen unknown; print /dev/pts/1 > "$LOG/clients"; print /dev/pts/2 >> "$LOG/clients"
@@ -261,6 +299,10 @@ reset; screen unknown; touch "$LOG/refuse"; tick >/dev/null; _cmd_pending --mark
 eq "so does a prompt hook that takes the events" "" "$(_apex_watch_state $MGR blocked_since)"
 reset; screen unknown; touch "$LOG/refuse"; tick >/dev/null; print quiet > "$LOG/wake"; tick >/dev/null
 eq "and choosing quiet" "" "$(_apex_watch_state $MGR blocked_since)"
+for s in draft shaded-working; do
+	reset; screen unknown; touch "$LOG/refuse"; tick >/dev/null; screen $s; later queue_failed_at 61; tick >/dev/null
+	eq "$s: and having a normal reason to wait" "1 " "$(degraded) $(_apex_watch_state $MGR blocked_since)"
+done
 for s in draft shaded-draft working shaded-working; do
 	reset; screen $s; touch "$LOG/refuse"; print eager > "$LOG/wake"; print /dev/pts/1 > "$LOG/clients"
 	tick >/dev/null; tick >/dev/null
@@ -347,6 +389,11 @@ _apex_watch_save $MGR '{"queue_rc":127}'
 contains "…and what that means when codex is not found" "no codex on the poller's PATH" "$(wakes)"
 reset; touch "$LOG/slow"; tick >/dev/null
 contains "a late answer is reported" "'codex queue' does not answer" "$(wakes)"
+_cmd_pending --mark-delivered >/dev/null 2>&1; tick >/dev/null
+lacks "…until the prompt hook has taken the events" again "$(wakes)"
+reset; turns $started $aborted
+contains "after an interrupt it says that it types" "Wakes: TYPED into %1" "$(wakes)"
+contains "…and why" "codex was interrupted" "$(wakes)"
 reset; screen unknown; touch "$LOG/refuse"; tick >/dev/null; later blocked_since 125
 contains "when nothing can be delivered it says so, and since when" "Wakes: NOT WORKING. Events have been waiting for 2 min and are not being delivered to %1" "$(wakes)"
 contains "…and why" "'codex queue' failed (exit 1), and codex's input box is not recognised on screen" "$(wakes)"
