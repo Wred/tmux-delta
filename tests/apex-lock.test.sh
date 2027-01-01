@@ -167,16 +167,69 @@ eq "a wedged lockdir is not claimed, but is cleared for the next writer" \
 	"refused cleared" "$r"
 
 # ── lock cleanup ─────────────────────────────────────────────────────
-# reap, relink and recover re-keying all drop the lock state of a record that
-# is going away; the glob has to catch the fallback's sibling directory too.
-print "\napex_member_lock_forget"
+# A record that is destroyed or moved to another key takes its lock along.
+print "\napex_lock_retire"
+for fallback in 0 1; do
+	reset
+	(
+		APEX_HAVE_FLOCK=$fallback
+		(( fallback )) || zmodload zsh/system
+		apex_member_create "$MGR" "$M" '{}'
+		apex_member_remove "$MGR" "$M"
+	)
+	eq "nothing left behind${${fallback:#0}:+ by the fallback}" "" \
+		"$(print -r -- "$(apex_members_dir "$MGR")"/.*.lock*(N))"
+done
+
+# Issue #119: a session renamed and renamed back uses its first key again. One who
+# still waits for the lock that key had then would hold a lock on a removed file,
+# beside whoever has the new one.
+print "\na lock file replaced while another waits for it"
+rm -f "$TMPROOT"/{holding,occupied,overlap,won}
+(
+	apex_lock_acquire "$LOCK"
+	touch "$TMPROOT/holding"
+	sleep 0.5
+	apex_lock_retire "$LOCK"
+	apex_lock_acquire "$LOCK"
+	touch "$TMPROOT/occupied"
+	sleep 1
+	rm -f "$TMPROOT/occupied"
+	apex_lock_release "$LOCK"
+) &
+while [[ ! -e $TMPROOT/holding ]]; do sleep 0.02; done
+for w in 1 2 3; do
+	(
+		apex_lock_acquire "$LOCK" || exit 0
+		print -r -- "w$w" >> "$TMPROOT/won"
+		[[ ! -e $TMPROOT/occupied ]] || print -r -- "w$w" >> "$TMPROOT/overlap"
+		sleep 0.6
+		[[ ! -e $TMPROOT/occupied ]] || print -r -- "w$w" >> "$TMPROOT/overlap"
+		apex_lock_release "$LOCK"
+	) &
+done
+wait
+eq "every waiter gets it"      3 "$(grep -c . "$TMPROOT/won" 2>/dev/null || print 0)"
+eq "none beside the new holder" 0 "$(grep -c . "$TMPROOT/overlap" 2>/dev/null || print 0)"
+
+# The same, with the file gone at the moment before it is opened.
 reset
-apex_lock_acquire "$(apex_member_lockpath "$MGR" "$M")"
-apex_lock_release "$(apex_member_lockpath "$MGR" "$M")"
-mkdir -p "$(apex_member_lockpath "$MGR" "$M").d"
-apex_member_lock_forget "$MGR" "$M"
-eq "nothing left behind" "" \
-	"$(print -r -- "$(apex_members_dir "$MGR")"/.*.lock*(N))"
+apex_member_create "$MGR" "$M" '{}'
+r=$(
+	zsystem() {
+		if [[ $1 == flock && $2 == -t && ! -e $TMPROOT/removed ]]; then
+			touch "$TMPROOT/removed"
+			rm -f "${@[-1]}"
+		fi
+		builtin zsystem "$@"
+	}
+	apex_member_merge "$MGR" "$M" '{"status":"working"}'
+	apex_lock_acquire "$LOCK"; rm -f "$TMPROOT/removed"; apex_lock_release "$LOCK"
+	apex_lock_acquire "$LOCK" && print held || print "gave up"
+)
+eq "a file removed before it was opened is no timeout" held "$r"
+eq "nor logged as one" 0 "$(cat "$(apex_events_file "$MGR")" 2>/dev/null | grep -c lock_timeout || true)"
+eq "the write is there" working "$(get status)"
 
 # ── merge_bump ───────────────────────────────────────────────────────
 # Every concurrent bump must get a number of its own: _cmd_event arms a settle

@@ -715,6 +715,12 @@ It also takes a member whose pane is still there with no agent in it. A ping or
 not `send` to it, run `recover`. The watcher pings you once when a member's
 agent dies, unless its work was already reported as finished.
 
+A recovered member has a new pane, so a new key. It keeps its unread messages and
+its place in a paired review: do not `link` it again. The old key still works in
+every command, as it does for a member whose session was renamed. A key ending in
+`-dead` is a member that is down and whose pane id went to another one: `recover`
+it like any other.
+
 **A resumed agent comes back waiting, not working.** Restoring a conversation
 restores context and then leaves the agent at an empty prompt: it is never
 re-handed its task prompt, because that would re-run "assign the issue, comment
@@ -787,7 +793,9 @@ branch, and that is not undoable. See "After a tmux crash" above before reaching
 for `--force`.
 
 `reap` targets members whose session has died or whose PR is already merged or
-closed. It never merges or closes anything itself.
+closed. It never merges or closes anything itself. `UNCLEAR:` means it could not
+tell whether a member is alive, and left it alone: report it, and do not kill its
+pane or remove its worktree by hand.
 
 **After you merge a PR, reap without being asked.** Cleaning up finished work is
 already yours (see "Authority"), and `reap`'s `HOLD:` guard is what makes it safe

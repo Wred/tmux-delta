@@ -995,7 +995,8 @@ that, and what is waiting shows as a footer count.
 `send`, pair relays and `recover` nudges to an advertising *member* go into
 its inbox (`$XDG_CACHE_HOME/tmux-delta/apex/<manager>/inbox/<member>.jsonl`,
 format in the `tmux-apex.sh` header), which its integration drains and injects.
-`tmux-apex.sh check [--peek] <member>` prints the unread messages.
+`tmux-apex.sh check [--peek] <member>` prints the unread messages. The inbox moves
+with the member when its key changes (see [Crash recovery](#crash-recovery)).
 
 **opencode members get the same inbox delivery** (issue #86). While its pane is
 an apex member, the opencode plugin advertises `@apex_native_delivery`, drains
@@ -1205,6 +1206,7 @@ them when launching the agent:
 |--------|--------|-------|
 | `@apex_role` | manager + members | `manager` \| `worker` \| `monitor` |
 | `@apex_session` | members | manager's session name |
+| `@apex_member` | members (pane-scoped) | the member's key, `<session>:<pane>`, by which a renamed one is recognised |
 | `@apex_task` | members | `issue:42` or `pr:17` |
 | `@apex_wake_mode` | manager session or global | pi manager wake mode: `quiet` \| `polite` (default) \| `eager` |
 | `@apex_native_delivery` | agent panes (pane-scoped) | pid of an extension that takes apex delivery in-process (pi; opencode members) |
@@ -1239,7 +1241,19 @@ and delivered outside a running pair loop, or part of a completed pair).
 An agent started again by hand in the same pane clears an `attention` left on
 record by the earlier one. An event the manager has not seen is still delivered.
 
-It can do that because each member record carries an `agent_session_id`: the
+A member is known by its key, `<session>:<pane>`, and keeps everything when that
+changes: its record, its inbox with its read position, and its place in a paired
+review, a relay that is still undecided included. That goes for `recover`, for
+`relink`, and for a session that was renamed or a pane that was moved to another
+one. tmux tells nobody about a rename, so the next hook, `send` or relay that
+concerns the member notices it. Both names work in every command, and
+`events.jsonl` gets a `member-moved` entry.
+
+A restarted tmux server numbers its panes from `%0` again, so a recovered member
+can get the key that another dead one still has. That one is then kept as
+`<session>:<pane>-dead`, where `recover` still finds it.
+
+`recover` can resume a conversation because each member record carries an `agent_session_id`: the
 id of the conversation it is in, for every supported agent. The member's own
 hooks report it, read from the agent's session variable
 (`CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID`, `CODEX_THREAD_ID`, or
@@ -1287,6 +1301,18 @@ directly (`git ls-remote origin refs/heads/<branch>`, falling back to the local
 remote-tracking view when the remote cannot be reached) rather than reading
 `commits_ahead`, because a worker branch often has no local remote-tracking ref
 under a narrow `remote.origin.fetch` — exactly the member whose work is at stake.
+
+`reap` and `recover` also never act on a guess about who is alive. A worktree stays
+as long as any live member's record names it, whatever its session is called now,
+and `reap` says who is using it. A session goes with the worktree it was made in
+(tmux's `session_path`). One of your own that a member's pane was joined into stays,
+and only that pane is closed.
+
+A member marked `UNCLEAR` is left alone by both, and `status` shows it too: its pane
+may be its own, renamed, or that of another member with the same pane id and the
+same task. That can only happen to a pane registered before panes carried their key
+and renamed before its agent's next hook. The message has the command that tells the
+pane whose it is, and that settles it for both.
 
 For the same reason, `commits_ahead` in `status`, `status --json` and the manager
 ping lines is **nullable**. Where the count cannot be determined it is `null`,
@@ -1344,6 +1370,7 @@ tests/apex-send.test.sh
 tests/apex-pair.test.sh
 tests/apex-watch.test.sh
 tests/apex-recover.test.sh
+tests/apex-move.test.sh
 tests/apex-lock.test.sh
 tests/agent-icons.test.sh
 tests/status-format.test.sh
@@ -1351,9 +1378,9 @@ tests/keys.test.sh
 tests/clean-install.test.sh
 ```
 
-None of them needs a live agent. All but `clean-install.test.sh` also work
-without a tmux server — they stub `tmux`, and `apex-lock.test.sh` never calls
-it. `keys.test.sh` also starts a private tmux server, on a socket of its own, to
+None of them needs a live agent. All but `clean-install.test.sh` and
+`apex-move.test.sh` also work without a tmux server — they stub `tmux`, and
+`apex-lock.test.sh` never calls it. `keys.test.sh` also starts a private tmux server, on a socket of its own, to
 evaluate one format string when `tmux` is installed.
 
 Covers apex ping delivery: which output channel `apex-manager-notify.sh` picks
@@ -1420,8 +1447,16 @@ already has a member landing in its own new pane without rewriting that
 session's `CODING_AGENT_*` env, and colliding task numbers (PR 4 vs 43, issue 4
 vs 42) not matching each other's transcripts. `tmux`, `gh` and `git` are stubbed.
 
-`apex-lock.test.sh` covers the per-member mutex (see below). It is the one suite
-that runs real concurrent processes, because the claim being tested is a
+`tests/apex-move.test.sh` covers a member whose key changes, against a real tmux
+server on a private socket: sessions renamed and panes moved during a running
+pair loop, `recover` of either half or both, also after the server died, a relay
+that is undecided at the time, and sends, hooks, reads and renames all at once,
+where each message has to arrive exactly once. Moves are also killed, and records
+moved under a reader, at fixed points. It runs `reap` on real worktrees, for what
+it must not delete.
+
+`apex-lock.test.sh` covers the per-member mutex (see below). It runs real
+concurrent processes, because the claim being tested is a
 concurrency claim: sixteen writers of disjoint fields must all survive, the pair
 race must keep both halves, four contending processes must never overlap in the
 critical section (each holder checks for itself and fails loudly), a SIGKILLed
@@ -1481,9 +1516,26 @@ removed under it, and the next writer then runs alongside it. That is the one
 multi-holder path left, and it needs a two-`jq`-fork critical section to hang for
 half a minute.
 
-`reap`, `relink` and `recover` re-keying call `apex_member_lock_forget`, since a
-record that is destroyed or re-keyed leaves behind a lock nothing will ever take
-again.
+A record that is destroyed or given another key takes its lock file along, removed
+by whoever holds the lock (`apex_lock_retire`). Someone may still be waiting on the
+removed file, and the key can come back, as when a session is renamed and renamed
+back. So `apex_lock_acquire` checks that what it locked is still the file at that
+path, and starts over if not.
+
+`apex_member_rekey` is the only thing that gives a member another key. It holds the
+locks of both records and both inboxes, copies the inbox to the new key and leaves a
+note under the old one, in `moved/`, that says what the new one is. Then it renames
+the record, and that one `mv` is the move: killed before it, the member still has
+everything under the old key, and killed after it, everything under the new one.
+Whatever is left on the other side is nobody's and is replaced or cleared later.
+Every read or write by the old key follows the note, and one that was waiting for a
+lock looks up the key again once it has it. So a hook, a `send` or a relay that
+arrives during a move lands in the record or inbox that is in use.
+
+Reads take no lock, so read a record with `apex_member_get` or `apex_member_jq`, not
+with `jq` on a path looked up earlier. The record can move in between, and the error
+looks like an empty field. For the same reason, ask `apex_member_exists` whether a
+member is still there, rather than testing for the file.
 
 Two writers need more than a merge. `apex_member_merge_bump` increments `seq` in
 the same critical section as the status write, because `_settle` arms a callback

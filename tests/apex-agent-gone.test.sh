@@ -469,12 +469,14 @@ print "\nreaped"
 two_records w
 PANE=$RPANE REC=$RREC KEY="w:$RPANE"
 patch '.status = "attention" | .seq = 2'
-# The reviewer's pane goes, then reap kills it: between that and removing the
-# record, where cleanup sits, is when the hook looks.
+# The reviewer's pane goes, then reap takes the member: between its mark for that
+# and removing the record, where cleanup sits, is when the hook looks.
 tmux kill-pane -t "$RPANE"
-print -r -- "'$SCRIPTS/tmux-apex.sh' watch mgr --once >/dev/null 2>&1
-'$SCRIPTS/tmux-apex.sh' pending > '$TMPROOT/during'" > "$TMPROOT/hook"
-print -r -- "kill-pane -t $RPANE" > "$TMPROOT/on"
+print -r -- "if grep -q '\"reaping\": *[0-9]' '$RREC'; then
+'$SCRIPTS/tmux-apex.sh' watch mgr --once >/dev/null 2>&1
+'$SCRIPTS/tmux-apex.sh' pending > '$TMPROOT/during'
+else echo list-panes > '$TMPROOT/on'; fi" > "$TMPROOT/hook"
+print -r -- "list-panes" > "$TMPROOT/on"
 apex reap --yes --force >/dev/null 2>&1 || true
 [[ -f $TMPROOT/during ]] && ok "looked during the reap" || bad "looked during the reap" "hook never ran"
 lacks "not reported as dead meanwhile" "w:$RPANE" "$(<$TMPROOT/during)"
@@ -603,19 +605,16 @@ print "\na renamed session, or a pane moved to another"
 new_member F
 patch '.status = "working" | .seq = 2'
 tmux rename-session -t F F2
-# What a hook of the renamed member writes, under the key it has now.
-print -r -- '{"status":"working","seq":1,"pinged_seq":-1}' > "$APEX_ROOT/mgr/members/F2:$PANE.json"
 tick
 eq "is not gone" 0 "$(gone_events)"
 eq "nor reported" "" "$(apex pending)"
 eq "nor offered to recover" "Nothing to recover." "$(apex recover)"
-command rm -f "$APEX_ROOT/mgr/members/F2:$PANE.json"
 tmux new-session -d -s G -x 200 -y 50
 tmux join-pane -s "$PANE" -t G
 tick
 eq "moved, not gone either" 0 "$(gone_events)"
 eq "nor offered" "Nothing to recover." "$(apex recover)"
-tmux kill-session -t G; command rm -f "$REC"
+tmux kill-session -t G; command rm -f "$APEX_ROOT"/mgr/members/{F,F2,G}:$PANE.json
 
 # closed <session> <jq> — a member with that record and no pane. Sets REC.
 closed() {
@@ -708,12 +707,14 @@ pair S '.pair_turn = "worker"' \
 	'.pair_turn = "reviewer" | .seq = 2 | .verdict_round = 1 | .verdict_findings = 2'
 tmux new-session -d -s S2 -x 200 -y 50
 tmux join-pane -s "$WPANE" -t S2
+tmux set-option -p -t "$WPANE" @apex_native_delivery $$
 apex _settle "$R" mgr 2 >/dev/null 2>&1 || true
-contains "says it is stuck" "PAIRED REVIEW STUCK" "$(apex pending)"
-contains "and it cannot be sent to" "not running" "$(apex send "$W" hello 2>&1 || true)"
+lacks "does not end the loop" "STUCK" "$(apex pending)"
+contains "it arrives" "PAIRED REVIEW round 2" "$(apex check "S2:$WPANE")"
+contains "and it can be sent to by its old name" "Stored in S2:$WPANE's inbox" "$(apex send "$W" hello 2>&1 || true)"
 tick
-eq "though it is not dead" 0 "$(grep -cF "\"agent-gone\",\"session\":\"$W\"" "$APEX_ROOT/mgr/events.jsonl" || true)"
-tmux kill-session -t S2; drop S
+eq "nor is it dead, by either key" 0 "$(grep -cE "\"agent-gone\",\"session\":\"S2?:$WPANE\"" "$APEX_ROOT/mgr/events.jsonl" || true)"
+tmux kill-session -t S2; drop S; command rm -f "$APEX_ROOT/mgr/members/S2:$WPANE.json"
 
 print "\nnode run in a dead member's pane"
 for agent in claude pi; do
@@ -774,6 +775,7 @@ new_member Z
 tmux rename-session -t Z Z2
 hook set
 eq "a renamed member still reports" working "$(of "Z2:$PANE" .status)"
+eq "from the one record it has" no "$(exists "$KEY")"
 tmux kill-session -t Z2; command rm -f "$REC" "$APEX_ROOT/mgr/members/Z2:$PANE.json"
 
 # ─── 9. the third review ─────────────────────────────────────────────
