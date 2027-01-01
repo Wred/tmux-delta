@@ -13,6 +13,7 @@
 source "${0:A:h}/lib/hermetic.zsh"
 
 set -u
+zmodload zsh/datetime
 emulate -L zsh
 setopt err_return extendedglob
 
@@ -114,6 +115,16 @@ advertised() {
 	done
 }
 
+# called <pattern> <file> — wait for the first such call, which a loaded machine
+# can be late with.
+called() {
+	local -i i
+	for (( i = 0; i < 100; i++ )); do
+		grep -q -- "$1" "$2" 2>/dev/null && break
+		sleep 0.1
+	done
+}
+
 print "where it stays out"
 reset; event; TMUX= start;                          ends "outside tmux it does nothing" 0
 reset; event; AI_AGENT= start;                      ends "an unidentified Claude Code is left alone" 0
@@ -158,8 +169,12 @@ advertised
 print -r -- $'mgr\t%1\t\t\t\t' > "$LOG/ident"; ends "…exits" 0
 contains "…and takes its advertisement back" "set-option -p -u -t %1 @apex_native_delivery" "$(<"$LOG/tmux")"
 
-reset; event; APEX_WAIT_MIN=4 start; holds "it does not fire within its minimum lifetime"
-ends "…only after it" 2
+# Timed rather than looked at midway, where a busy machine can be late (issue
+# #132). Whole seconds, as the script counts them.
+reset; event; t0=$EPOCHSECONDS; APEX_WAIT_MIN=4 start
+done_in 20 || true; eq "it fires once its minimum lifetime is over" 2 "$RC"
+(( EPOCHSECONDS - t0 >= 4 )) && ok "…and not before" \
+	|| bad "…and not before" "fired after $(( EPOCHSECONDS - t0 ))s"
 
 print "\nmember"
 reset "$MEMBER"; print -r -- "$(box "❯${N}half a thou")" > "$LOG/screen"
@@ -203,7 +218,7 @@ print -r -- '{}' > "$A/members/w:%1.json"
 print -r -- '{"at":1,"from":"mgr","text":"fix the tests"}' > "$A/inbox/w:%1.jsonl"
 : > "$A/inbox/w:%1.jsonl.lock"
 chmod 500 "$A/inbox"
-start; holds "the waiter does not wake the session"
+start; called '^check ' "$LOG/apex"; holds "the waiter does not wake the session"
 advertised
 eq "…and has said nothing" "" "$(<"$LOG/err")"
 eq "…nor asked again every second" 1 "$(grep -c '^check ' "$LOG/apex")"
@@ -222,7 +237,7 @@ reset; event; : > "$LOG/pending.keep"
 cp "$T/scripts/apex-manager-notify.sh" "$T/notify.stub"
 print -r -- '#!/usr/bin/env zsh
 print -r -- "$*" >> "$LOG/notify"' > "$T/scripts/apex-manager-notify.sh"
-start; holds "a manager whose events are held back is not woken"
+start; called . "$LOG/notify"; holds "a manager whose events are held back is not woken"
 eq "…and they are not polled for every second" 1 "$(grep -c . "$LOG/notify")"
 cp "$T/notify.stub" "$T/scripts/apex-manager-notify.sh"
 
