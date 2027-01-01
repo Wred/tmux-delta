@@ -41,9 +41,13 @@
 #   handled  <path>.handled holds the count of leading lines already handled;
 #            everything after it is unread. Writers and `check` serialise on
 #            the flock <path>.lock. While the count cannot be saved (disk full,
-#            inbox/ or the lock not writable) `check` exits 1, and the member
-#            record holds `inbox_stuck`, for `pending` to report. Whatever it
-#            printed before exiting 1 is still unread: a reader discards it.
+#            inbox/ or the lock not writable), or the messages cannot be
+#            printed, `check` exits 1, and the member record holds
+#            `inbox_stuck`, for `pending` to report.
+#   status   of `check`: 0, what it printed is handled; 1, it is still unread,
+#            and a reader discards it. Ended by a signal (above 128, or no
+#            status at all), it may be either: a reader takes what it printed,
+#            as a message twice is better than one lost.
 #   moves    with the member, .handled and all, when its key changes: it is at
 #            the path of the key it has now (see _apex_member_move)
 #   read it  tmux-apex.sh check [--peek] [--json] <member>, by any key it had
@@ -3439,7 +3443,8 @@ _inbox_stuck() {
 }
 
 # _inbox_held <manager> <member> — how many unread messages are held back because
-# the read position cannot be saved, or the inbox cannot be locked for `check`.
+# `check` put that on record, the read position cannot be saved, or the
+# inbox cannot be locked.
 # Nothing when none are.
 _inbox_held() {
 	local file seen total tmp ok=false
@@ -3449,6 +3454,11 @@ _inbox_held() {
 	[[ $seen == <-> ]] || seen=0
 	total=$(wc -l < "$file")
 	(( total > seen )) || return 0
+	# `check` could not print them, which nothing here can try for itself.
+	if [[ -n $(apex_member_get "$1" "$2" inbox_stuck) ]]; then
+		print -r -- $(( total - seen ))
+		return 0
+	fi
 	# A lock that is only busy is writable.
 	if [[ ( ! -e $file.lock || -w $file.lock ) ]] \
 		&& tmp=$(mktemp "$file.probe.XXXXXX" 2>/dev/null); then
@@ -3461,8 +3471,14 @@ _inbox_held() {
 # check [--peek] [--json] <member> — print the member's unread inbox messages,
 # oldest first, and mark them handled unless --peek. Plain output is each
 # message's text; --json prints the inbox lines (what an extension reads), each
-# with its 1-based inbox line number added as `line`.
+# with its 1-based inbox line number added as `line`. A line that is not a JSON
+# object is printed as it is. Exits 0 once they are printed and marked, and 1
+# with them still unread.
 _cmd_check() {
+	# A reader that has gone makes the write fail, which is reported below,
+	# rather than ending this with nobody told.
+	setopt localoptions localtraps
+	trap '' PIPE
 	local peek=false json=false member="" a
 	for a in "$@"; do
 		case "$a" in
@@ -3496,7 +3512,11 @@ _cmd_check() {
 	[[ $seen == <-> ]] || seen=0
 	local out
 	local -a lines=()
-	out=$(tail -n "+$(( seen + 1 ))" "$file")
+	# A partial read would be marked as if it were whole.
+	if ! out=$(tail -n "+$(( seen + 1 ))" "$file"); then
+		apex_lock_release "$file.lock"
+		_die "check: could not read $file"
+	fi
 	[[ -n $out ]] && lines=("${(@f)out}")
 	if (( ${#lines} )); then
 		# Before anything is handed over: messages that cannot be marked handled
@@ -3508,13 +3528,17 @@ _cmd_check() {
 			_inbox_stuck "$manager" "$member"
 			_die "check: cannot save the read position of $file (disk full, or ${file:h} not writable); ${#lines} message(s) left unread"
 		fi
-		if $json; then
-			# An unparsable line still goes out raw: it is marked handled below.
-			print -rl -- "${lines[@]}" | jq -Rr --argjson s "$seen" \
-				'(fromjson? // null) as $m
-				 | if ($m | type) == "object" then $m + {line: ($s + input_line_number)} | tojson else . end'
-		else
-			print -rl -- "${lines[@]}" | jq -r '.text'
+		# Rendered in full before any of it is printed, so that a jq that fails
+		# hands nothing over. A here-string and not a pipe: one process.
+		local render='$m.text'
+		$json && render='$m + {line: ($s + input_line_number)} | tojson'
+		if ! out=$(jq -Rr --argjson s "$seen" \
+				"(fromjson? // null) as \$m
+				 | if (\$m | type) == \"object\" then $render else . end" <<< "${(F)lines}") \
+			|| ! print -r -- "$out"; then
+			apex_lock_release "$file.lock"
+			$peek || _inbox_stuck "$manager" "$member"
+			_die "check: could not print the messages of $file; they stay unread"
 		fi
 		if ! $peek; then
 			if ! apex_write_atomic "$file.handled" "$(( seen + ${#lines} ))"; then
@@ -3526,7 +3550,9 @@ _cmd_check() {
 				|| apex_member_merge "$manager" "$member" '{}' 'del(.inbox_stuck, .inbox_stuck_pinged)'
 		fi
 	fi
-	apex_lock_release "$file.lock"
+	# What is marked is marked: the status of a release must not say otherwise.
+	apex_lock_release "$file.lock" || true
+	return 0
 }
 
 # ─── send ────────────────────────────────────────────────────────────
@@ -5632,8 +5658,8 @@ _cmd_status() {
 		for r in "${stuck[@]}"; do
 			printf '  %-32s %s\n' "${r%%$'\t'*}" "${r#*$'\t'}"
 		done
-		print "  The read position cannot be saved (disk full, or $(apex_dir "$manager")/inbox"
-		print "  or a lock file in it not writable). The messages arrive once it can."
+		print "  'check' cannot hand them over and mark them (disk full, $(apex_dir "$manager")/inbox"
+		print "  or a lock file in it not writable, jq failing, or its reader gone). They arrive once it can."
 	fi
 
 	# Said here, not only in --json, because a member in a stricter mode than
@@ -5927,7 +5953,7 @@ _cmd_pending() {
 		stuck=$(apex_member_get "$manager" "$s" inbox_stuck) stuck_note="" stuck_new=""
 		! jq -e "$_APEX_REPORTABLE_JQ"'unreported_stuck' \
 			"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 || stuck_new=1
-		[[ -z $stuck ]] || stuck_note=" Messages to it are held back: it cannot save how far it has read (disk full, or $(apex_dir "$manager")/inbox or a lock file in it not writable). They arrive once it can."
+		[[ -z $stuck ]] || stuck_note=" Messages to it are held back: 'check' cannot hand them over and mark them (disk full, $(apex_dir "$manager")/inbox or a lock file in it not writable, jq failing, or its reader gone). They arrive once it can."
 
 		# Marked as gone, but an agent is running: drop the mark, and the member
 		# with it unless something else is to report. Left on, it would be

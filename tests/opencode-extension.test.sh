@@ -36,6 +36,7 @@ cat > "$T/scripts/tmux-apex.sh" <<'STUB'
 print -r -- "$*" >> "$LOG/apex"
 # unsaved: as when the read position cannot be saved after printing.
 [[ $1 == check && -e $LOG/unsaved ]] && { cat "$LOG/inbox"; exit 1 }
+[[ $1 == check && -e $LOG/signal ]] && { cat "$LOG/inbox"; : > "$LOG/inbox"; kill -TERM $$ }
 [[ $1 == check && ! -e $LOG/checkfail ]] && { cat "$LOG/inbox" 2>/dev/null; : > "$LOG/inbox" }
 exit 0
 STUB
@@ -130,6 +131,20 @@ console.log("injection");
 			[["ses_user", "[apex from:mgr] one"], ["ses_user", "[apex from:mgr] two"]]));
 	await sleep(1500);
 	ok("an unchanged inbox is not re-read", () => assert.equal(read("apex").match(/check/g).length, 2));
+	await x.stop();
+}
+
+console.log("check ended by a signal, and a long backlog (issue #144)");
+for (const [name, text, signal] of [
+	["what a check ended by a signal printed is taken", "[apex from:mgr] cut short", true],
+	["a backlog over 1 MiB arrives whole", "[apex from:mgr] " + "x".repeat(2 * 1024 * 1024), false],
+]) {
+	const x = await start(MEMBER);
+	await x.hooks["chat.message"]({ sessionID: "ses_user" });
+	if (signal) writeFileSync(join(LOG, "signal"), "");
+	put(text);
+	await until(() => x.prompts.length >= 1);
+	ok(name, () => assert.ok(x.prompts[0]?.text === text));
 	await x.stop();
 }
 

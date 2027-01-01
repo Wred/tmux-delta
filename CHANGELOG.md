@@ -5,6 +5,11 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- A member's message is no longer lost when `check` cannot print it (full disk,
+  `jq` failing, reader gone): it stays unread, the manager is told, and it arrives
+  later. Plain `check` no longer drops the messages after an inbox line that is
+  not valid JSON. pi and opencode members now get a backlog over 1 MiB
+  whole.
 - pi and opencode members no longer get a message that `check` could not mark as
   handled, which then arrived a second time. A member whose inbox lock file cannot be
   written is now reported as having its messages held back, and a member reaped while

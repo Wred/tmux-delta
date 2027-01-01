@@ -1082,11 +1082,15 @@ outside the sandbox. Its hooks do not run in the sandbox and are not affected.
 `send`, pair relays and `recover` nudges to an advertising *member* go into
 its inbox (`$XDG_CACHE_HOME/tmux-delta/apex/<manager>/inbox/<member>.jsonl`,
 format in the `tmux-apex.sh` header), which its integration drains and injects.
-`tmux-apex.sh check [--peek] <member>` prints the unread messages. While it
-cannot save how far it has read (disk full, `inbox/` not writable), it hands
-nothing over and exits 1, so that a message is not delivered over and over. The
-manager is told, `status` lists the member, and the messages arrive once the
-position can be saved. The inbox moves
+`tmux-apex.sh check [--peek] <member>` prints the unread messages. It exits 0
+once they are printed and marked as handled, and 1 while they are still unread:
+whatever was printed before an exit 1 is discarded by its reader. While it
+cannot save how far it has read (disk full, `inbox/` or a lock file in it not
+writable), or cannot print the messages (`jq` failing, output to a full disk or a
+closed pipe), the manager is told, `status` lists the member, and the messages
+arrive once `check` works again. A `check` that a signal ends may or may not have
+marked them, so the readers take what it printed: a message can then arrive
+twice, which is better than not at all. The inbox moves
 with the member when its key changes (see [Crash recovery](#crash-recovery)).
 
 **opencode members get the same inbox delivery** (issue #86). While its pane is

@@ -10,6 +10,7 @@
 # Run: tests/apex-inbox.test.sh
 
 source "${0:A:h}/lib/hermetic.zsh"
+zmodload zsh/system
 
 set -u
 emulate -L zsh
@@ -300,6 +301,88 @@ if (( EUID )); then
 		"$(jq -c .inbox_stuck "$(apex_member_file "$MGR" "$M")")"
 	chmod 600 "$INBOX.lock"
 fi
+
+# ── printing that fails (issue #144) ─────────────────────────────────
+print "\ncheck, when printing fails"
+
+stuck() { jq -c '.inbox_stuck != null' "$(apex_member_file "$MGR" "$M")" }
+# unread_after <label> <args of check> — after a failed check, $rc holds its
+# status: the message is unread, on record, and arrives with the next one.
+unread_after() {
+	eq "$1: check exits 1" 1 "$rc"
+	eq "…it is on record" true "$(stuck)"
+	eq "…status counts it" 1 "$(status_json)"
+	contains "…the manager is told" "Messages to it are held back" "$(pending --mark-delivered)"
+	try "$M"
+	eq "…and the next check has it" "[apex from:mgr] first" "$out"
+	eq "…with the record clear" false "$(stuck)"
+}
+
+for mode in "" --json; do
+	if [[ -c /dev/full ]]; then
+		reset claude
+		_deliver "$M" mgr "first"
+		rc=0; "$SCRIPTS/tmux-apex.sh" check $mode "$M" >/dev/full 2>&1 || rc=$?
+		unread_after "output to a full device ${mode:-plain}"
+	fi
+
+	# jq fails only where check renders the messages.
+	reset claude
+	_deliver "$M" mgr "first"
+	jq() { [[ $1 == -Rr ]] && { print -r -- partial; return 2 }; command jq "$@" }
+	try $mode "$M"
+	unfunction jq
+	eq "nothing half printed goes out ${mode:-plain}" "" "$out"
+	unread_after "a failing jq ${mode:-plain}"
+
+	reset claude
+	_deliver "$M" mgr "first"
+	jq() { [[ $1 == -Rr ]] && { kill -KILL $sysparams[pid] }; command jq "$@" }
+	try $mode "$M"
+	unfunction jq
+	unread_after "a killed jq ${mode:-plain}"
+done
+
+# A reader that has gone: the write fails, rather than the signal ending check.
+reset claude
+_deliver "$M" mgr "first"
+rc=$( { sleep 0.5; r=0; "$SCRIPTS/tmux-apex.sh" check "$M" 2>/dev/null || r=$?; print -r -- $r >"$TMPROOT/rc" } | true; <"$TMPROOT/rc" )
+unread_after "a closed pipe"
+
+reset claude
+_deliver "$M" mgr "first"
+rc=0; "$SCRIPTS/tmux-apex.sh" check --peek "$M" >/dev/full 2>&1 || rc=$?
+eq "a peek that cannot be printed exits 1" 1 "$rc"
+eq "…and records nothing" false "$(stuck)"
+
+reset claude
+_deliver "$M" mgr "first"
+tail() { print -r -- '{"te'; return 1 }
+try "$M"
+unfunction tail
+eq "an inbox that cannot be read hands nothing over" "" "$out"
+eq "…and exits 1" 1 "$rc"
+try "$M"
+eq "…with everything still unread" "[apex from:mgr] first" "$out"
+
+# What a full disk can leave of a line. It must not hold the others back.
+reset claude
+_deliver "$M" mgr "first"
+print -r -- '{"at":1,"from":"mgr","te' >> "$INBOX"
+_deliver "$M" mgr "second"
+try "$M"
+eq "a broken line goes out raw, with the rest" '[apex from:mgr] first
+{"at":1,"from":"mgr","te
+[apex from:mgr] second' "$out"
+eq "…and exits 0" 0 "$rc"
+
+# The lock directory of a zsh without zsh/system may be gone at release.
+reset claude
+_deliver "$M" mgr "first"
+rc=0
+( apex_lock_release() { return 1 }; _cmd_check "$M" >/dev/null ) || rc=$?
+eq "a release that fails does not turn a marked message into exit 1" 0 "$rc"
+eq "…and it is marked" 1 "$(cat "$INBOX.handled")"
 
 # A lock that is only busy is not a stuck inbox.
 reset claude
