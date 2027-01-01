@@ -6122,6 +6122,7 @@ _reap_risk() {
 	# report anything* — a guard that silently answers "safe to reap" on the
 	# exact input it exists to refuse. Found that way, not reasoned about.
 	local unpushed="" branch="" remote_sha=""
+	local -a pushed=()
 	branch=$(git -C "$wt" symbolic-ref --short HEAD 2>/dev/null) || branch=""
 	if [[ -n $branch ]]; then
 		# GIT_TERMINAL_PROMPT=0 for the same reason `_commits_ahead` sets it,
@@ -6131,18 +6132,33 @@ _reap_risk() {
 		remote_sha=$(GIT_TERMINAL_PROMPT=0 git -C "$wt" ls-remote origin "refs/heads/${branch}" 2>/dev/null | cut -f1) || remote_sha=""
 	fi
 	if [[ -n $remote_sha ]] && git -C "$wt" cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
-		unpushed=$(git -C "$wt" rev-list --count HEAD --not "$remote_sha" 2>/dev/null) || unpushed=""
+		pushed=("$remote_sha")
 	else
-		unpushed=$(git -C "$wt" rev-list --count HEAD --not --remotes 2>/dev/null) || unpushed=""
+		pushed=(--remotes)
 	fi
+	unpushed=$(git -C "$wt" rev-list --count HEAD --not $pushed 2>/dev/null) || unpushed=""
 
 	# A squash merge rewrites the commits, so after one the branch's own commits
-	# are unreachable from any remote ref by construction and no amount of
-	# commit counting will ever say otherwise. Content is the only thing that
-	# survives the rewrite, so compare that instead — but only once the PR is
-	# actually merged. Tree-equals-base on an *open* PR means the worker has not
-	# started, which is not the same as its work being safe, and a stale
-	# origin/main leaves the diff non-empty and holds. Both fail closed.
+	# are unreachable from any remote ref by construction. What was merged is
+	# the PR's head, so once the PR is merged, commits up to it are safe whatever
+	# has landed on the base since (issue #127), and any after it are not.
+	local pr_head=""
+	if [[ -n $unpushed ]] && (( unpushed > 0 )) && [[ $pr_state == MERGED && -n $pr_number ]]; then
+		pr_head=$(cd "$wt" && gh pr view "$pr_number" --json state,headRefOid \
+			-q 'select(.state == "MERGED") | .headRefOid' 2>/dev/null) || pr_head=""
+		[[ $pr_head =~ '^[0-9a-f]{40,64}$' ]] || pr_head=""
+		# Commits added to the PR from elsewhere are not here yet.
+		if [[ -n $pr_head ]] && ! git -C "$wt" cat-file -e "${pr_head}^{commit}" 2>/dev/null; then
+			GIT_TERMINAL_PROMPT=0 git -C "$wt" fetch -q origin "$pr_head" 2>/dev/null || true
+			git -C "$wt" cat-file -e "${pr_head}^{commit}" 2>/dev/null || pr_head=""
+		fi
+	fi
+
+	# Without the head, content is all that survives the rewrite, so compare
+	# that instead — but only once the PR is actually merged. Tree-equals-base on
+	# an *open* PR means the worker has not started, which is not the same as its
+	# work being safe, and a stale origin/main or a base that has moved on leaves
+	# the diff non-empty and holds. All fail closed.
 	#
 	# Which base, though, is not a guess where the PR number is known: the PR
 	# says what it targets. The old fallback chain assumed origin/HEAD ->
@@ -6152,7 +6168,9 @@ _reap_risk() {
 	# the wrong base costs work in one direction — a false clear — so ask
 	# `gh pr view` for baseRefName first and keep the chain strictly for when
 	# there is no PR to ask, or gh cannot answer (issue #40).
-	if [[ -n $unpushed ]] && (( unpushed > 0 )) && [[ $pr_state == MERGED ]]; then
+	if [[ -n $pr_head ]]; then
+		unpushed=$(git -C "$wt" rev-list --count HEAD --not "$pr_head" $pushed 2>/dev/null) || unpushed=""
+	elif [[ -n $unpushed ]] && (( unpushed > 0 )) && [[ $pr_state == MERGED ]]; then
 		local base="" b base_ref=""
 		local -a bases=()
 		if [[ -n $pr_number ]]; then
