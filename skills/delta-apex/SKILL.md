@@ -783,7 +783,7 @@ resuming them is not wired up yet.
 
 `recover` never merges a PR and never closes an issue.
 
-**Order matters: recover first, reap second.** `reap` force-removes the worktree
+**Order matters: recover first, reap second.** `reap` removes the worktree
 and deletes the branch, so a crashed member's uncommitted or unpushed work is
 destroyed — and `recover` cannot undo it, because a member whose worktree is gone
 is skipped. After a server crash every member reads as dead, so an unguarded
@@ -804,9 +804,11 @@ tmux-apex.sh reap --yes        # remove their worktrees and sessions
 
 `reap` holds back any member with uncommitted changes, commits no remote has, or
 ignored files the main tree does not have (ignored directories and regenerated
-files do not count; the dry run names them),
-printing `HOLD:` and the reason — it force-removes the worktree and deletes the
-branch, and that is not undoable. See "After a tmux crash" above before reaching
+files do not count; the dry run names them), changes `git status` is told to
+hide, or a directory it cannot read, printing `HOLD:` and the reason — it removes
+the worktree and deletes the branch, and that is not undoable. `Kept X — its
+worktree changed while…` or `Kept X — a process from its pane still runs…` from
+`--yes` means just that: X's worktree and record are still there. See "After a tmux crash" above before reaching
 for `--force`.
 
 `reap` targets members whose session has died or whose PR is already merged or

@@ -76,6 +76,8 @@ long="$TMPROOT/${(l:150::d:):-}"
 eq "in a long path each branch has its own entry" no "$same"
 eq "…and the key still fits a file name" 1 "$(( $(pr_cache_key "$long" old-branch | wc -c) <= 120 ))"
 eq "a short key is as before" _a_b_topic "$(pr_cache_key /a/b topic)"
+[[ $(pr_cache_key /a/b feat/x) != "$(pr_cache_key /a/b feat_x)" ]] && same=no || same=yes
+eq "branches that differ in a replaced character have their own entries" no "$same"
 
 print "\nrefresh"
 

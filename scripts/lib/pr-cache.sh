@@ -11,7 +11,8 @@ pr_cache_key() {
 	local raw="${1}_${2}" key
 	key=$(printf '%s' "$raw" | tr -cs 'A-Za-z0-9_-' '_')
 	# Cut short, the keys of a long path would be the same for all its branches.
-	if (( ${#key} > 120 )); then
+	# So would those of "feat/x" and "feat_x", with their characters replaced.
+	if (( ${#key} > 120 )) || [[ $2 == *[!A-Za-z0-9-]* ]]; then
 		key="${key:0:100}_$(printf '%s' "$raw" | cksum | cut -d' ' -f1)"
 	fi
 	printf '%s' "$key"

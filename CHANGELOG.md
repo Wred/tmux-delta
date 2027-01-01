@@ -5,6 +5,15 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **`reap` without `--force` keeps more that would be lost.** It waits for what
+  ran in a member's pane to end, and what that wrote by then stays, with the
+  branch and the record. A write after this last look can still be lost, unless
+  git itself refuses it. A branch that has moved since is not deleted. Changes to
+  files marked `skip-worktree` or `assume-unchanged`,
+  directories that cannot be read, and what a rule such as `/data/[^.]*` matches
+  hold the member.
+- A branch no longer gets the cached PR of another that differs only in
+  characters such as `/` and `_`.
 - A member's message is no longer lost when `check` cannot print it (full disk,
   `jq` failing, reader gone): it stays unread, the manager is told, and it arrives
   later. Plain `check` no longer drops the messages after an inbox line that is
