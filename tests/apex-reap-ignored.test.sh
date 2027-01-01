@@ -68,7 +68,15 @@ case "$*" in
 *) exit 1 ;;
 esac
 EOF
-chmod +x "$BIN/tmux" "$BIN/gh"
+# $TMPROOT/on-remove runs once, when git is about to remove a worktree.
+cat > "$BIN/git" <<EOF
+#!/bin/sh
+case "\$*" in
+*"worktree remove"*) [ ! -f '$TMPROOT/on-remove' ] || { mv '$TMPROOT/on-remove' '$TMPROOT/on-remove.ran'; . '$TMPROOT/on-remove.ran'; } ;;
+esac
+exec '$(whence -p git)' "\$@"
+EOF
+chmod +x "$BIN/tmux" "$BIN/gh" "$BIN/git"
 export PATH="$BIN:$PATH"
 
 source "$SCRIPTS/lib/pr-cache.sh"
@@ -310,6 +318,131 @@ for change in ignored untracked commit; do
 	there "$change: its record stays" "$MEMBERS/team:%2.json"
 	command rm -f on-kill.ran
 done
+
+# kept <what> <why> <hook> <command> — the command runs as the member is being
+# removed; its worktree, branch and record stay, and reap says why.
+kept() {
+	local what=$1 why=$2 hook=$3 out
+	print -r -- "$4" > "$hook"
+	out=$(reap --yes)
+	there "$what: the hook ran" "$hook.ran"
+	lacks "$what: not reaped" "Reaped" "$out"
+	contains "$what: says why" "$why" "$out"
+	lacks "$what: does not claim to delete it" "also deletes" "$out"
+	there "$what: the worktree stays" "$WT/src/code"
+	there "$what: the record stays" "$MEMBERS/team:%1.json"
+	contains "$what: the branch stays" "b$N" "$(git -C main branch --list "b$N")"
+	contains "$what: no longer marked as being reaped" null "$(jq -c .reaping "$MEMBERS/team:%1.json")"
+	command rm -f "$hook.ran"
+}
+
+print "\nwhat is written while the member's own pane closes"
+worktree
+kept "an ignored file" "ignored file(s) not in the main tree: late.local" on-kill "echo work > '$WT/late.local'"
+there "an ignored file: it is still there" "$WT/late.local"
+worktree
+kept "a tracked file" "uncommitted changes" on-kill "echo work > '$WT/src/code'"
+contains "a tracked file: so is the change" work "$(<"$WT/src/code")"
+worktree
+kept "a commit" "its HEAD moved" on-kill "git -C '$WT' commit -q --allow-empty -m late"
+worktree
+git -C "$WT" update-index --skip-worktree src/code
+kept "a hidden change" "that git status hides: src/code" on-kill "echo work > '$WT/src/code'"
+worktree
+print -r -- "echo work > '$WT/late.local'" > on-kill
+out=$(reap --yes --force)
+contains "--force takes what came late" "Reaped team:%1" "$out"
+gone "--force: and the worktree" "$WT"
+command rm -f on-kill.ran
+
+print "\nwhat is written as git removes the worktree"
+worktree
+kept "a late tracked change" "contains modified or untracked files" on-remove "echo work > '$WT/src/code'"
+worktree
+git -C main config status.showUntrackedFiles no
+kept "a late untracked file, not shown" "contains modified or untracked files" on-remove "echo work > '$WT/late'"
+there "a late untracked file: it is still there" "$WT/late"
+git -C main config --unset status.showUntrackedFiles
+
+print "\nchanges that git status is told to hide"
+for flag in skip-worktree assume-unchanged; do
+	worktree
+	git -C "$WT" update-index --$flag src/code
+	print -r -- secret-content > "$WT/src/code"
+	out=$(reap)
+	contains "$flag: held" "team:%1  — HOLD: changed file(s) that git status hides: src/code" "$out"
+	lacks "$flag: prints no content" secret-content "$out"
+	out=$(reap --yes)
+	lacks "$flag: not reaped" "Reaped" "$out"
+	there "$flag: the file stays" "$WT/src/code"
+	out=$(reap --yes --force)
+	contains "$flag: --force names it" "also deletes changes that git status hides: src/code" "$out"
+	gone "$flag: --force removes it" "$WT"
+done
+worktree
+git -C "$WT" update-index --skip-worktree src/code
+goes "marked and unchanged"
+worktree
+git -C "$WT" update-index --assume-unchanged src/code
+command rm -f "$WT/src/code"
+goes "marked and not there"
+worktree
+git -C "$WT" sparse-checkout set --no-cone '/*' '!/src/'
+[[ ! -e $WT/src/code ]] || bad "a sparse checkout: set up" "src/code is still there"
+goes "a sparse checkout"
+print -r -- same > main/src/code
+worktree
+git -C "$WT" update-index --skip-worktree src/code
+print -r -- same > "$WT/src/code"
+goes "marked, and the main tree has it"
+git -C main checkout -q -- src/code
+ln -s code main/src/link
+git -C main add src/link
+git -C main commit -qm link
+git -C main push -q origin HEAD 2>/dev/null
+worktree
+git -C "$WT" update-index --skip-worktree src/link
+goes "a marked link, unchanged"
+worktree
+git -C "$WT" update-index --skip-worktree src/link
+ln -sfn elsewhere "$WT/src/link"
+out=$(reap)
+contains "a marked link, changed: held" "that git status hides: src/link" "$out"
+
+print "\na directory that cannot be read"
+worktree
+mkdir "$WT/closed"
+chmod 000 "$WT/closed"
+if [[ -r $WT/closed ]]; then
+	print "  skipped: this user reads every directory"
+	chmod 755 "$WT/closed"
+else
+	out=$(reap)
+	contains "held" "team:%1  — HOLD: directories that cannot be read: closed/" "$out"
+	out=$(reap --yes)
+	lacks "not reaped" "Reaped" "$out"
+	there "nothing of it is removed" "$WT/src/code"
+	[[ ! -d $WT/closed ]] || chmod 755 "$WT/closed"
+	worktree
+	kept "one made late" "directories that cannot be read: closed/" on-kill "mkdir '$WT/closed' && chmod 000 '$WT/closed'"
+	[[ ! -d $WT/closed ]] || chmod 755 "$WT/closed"
+fi
+
+print "\nrules with brackets"
+worktree
+commit_rules .gitignore '/data/[^.]*'
+put data/run.1/out
+held "/data/[^.]*" data/run.1/
+worktree
+commit_rules .gitignore '/data/[[:alpha:]]*/'
+put data/run/out
+held "/data/[[:alpha:]]*/" data/run/
+worktree
+commit_rules .gitignore '[Bb]in/' '[Oo][Uu][Tt]/' '/app/\[id]/'
+put bin/tool
+put OUT/x
+put 'app/[id]/x'
+goes "names with brackets" bin/ OUT/ 'app/[id]/'
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

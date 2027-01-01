@@ -5,6 +5,13 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **`reap` without `--force` keeps more that would be lost.** What is written to
+  a worktree while its member's pane closes now stays, with the branch and the
+  record. Changes to files marked `skip-worktree` or `assume-unchanged`,
+  directories that cannot be read, and what a rule such as `/data/[^.]*` matches
+  hold the member.
+- A branch no longer gets the cached PR of another that differs only in
+  characters such as `/` and `_`.
 - A member's message is no longer lost when `check` cannot print it (full disk,
   `jq` failing, reader gone): it stays unread, the manager is told, and it arrives
   later. Plain `check` no longer drops the messages after an inbox line that is

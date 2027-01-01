@@ -63,9 +63,14 @@ gwtrm() {
     return 1
   fi
 
-  local force=false
+  # -f: no questions, and changes are removed too. -y: no questions either, but
+  # git refuses a worktree with modified or untracked files (`reap`).
+  local force=false keep_changes=false
   if [[ $1 == "-f" ]]; then
     force=true
+    shift
+  elif [[ $1 == "-y" ]]; then
+    keep_changes=true
     shift
   fi
 
@@ -90,7 +95,14 @@ gwtrm() {
     dir="$(dirname $main_tree)/$(basename $main_tree)-${branch//\//-}"
   fi
 
-  if [[ -d $dir ]]; then
+  if [[ -d $dir && $keep_changes == true ]]; then
+    # git looks with `git status`, which this setting keeps untracked files from.
+    if ! git -C "$main_tree" -c status.showUntrackedFiles=normal worktree remove "$dir"; then
+      echo "Error: failed to remove worktree '$dir:t'."
+      return 1
+    fi
+    echo "Worktree removed: $dir:t"
+  elif [[ -d $dir ]]; then
     if [[ $force != true ]]; then
       echo "This will remove worktree '$dir:t' and delete branch '$branch'."
       read -q "reply?Are you sure? [y/N] "

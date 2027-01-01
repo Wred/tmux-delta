@@ -6247,14 +6247,79 @@ _in_main_tree() {
 	[[ -f $here && -f $there && ${there:A} != "${1:A}"/* ]] && cmp -s -- "$here" "$there"
 }
 
+# _reap_hidden <worktree> <main tree> — tracked files whose changes `git status`
+# does not show, marked skip-worktree or assume-unchanged, and found nowhere
+# else. Sets _hidden_held; returns 1 if git cannot say. A marked file that is not
+# there, as in a sparse checkout, has nothing to lose.
+_reap_hidden() {
+	local wt="$1" main="$2" out line mode sha file now
+	typeset -ga _hidden_held=()
+	out=$(git --no-optional-locks -C "$wt" ls-files -v -s -z 2>/dev/null) || return 1
+	# "<tag> <mode> <object> <stage>\t<path>": S is skip-worktree, and a small
+	# letter is assume-unchanged.
+	local -a marked=("${(@M)${(0)out}:#[a-zS] *}") files=() shas=() hashes=()
+	for line in "${(@)marked}"; do
+		[[ -n $line ]] || continue
+		file=${line#*$'\t'}
+		mode=${line[3,8]}
+		sha=${${line[10,-1]}%% *}
+		[[ -e $wt/$file || -L $wt/$file ]] || continue
+		if [[ $mode == 120000 && -L $wt/$file ]]; then
+			now=$(print -rn -- "$(readlink "$wt/$file")" | git -C "$wt" hash-object --stdin 2>/dev/null) || return 1
+		elif [[ $mode == 160000 ]]; then
+			# A submodule: git removes no worktree that has one checked out.
+			continue
+		elif [[ -f $wt/$file && ! -L $wt/$file && $file != *$'\n'* && $file != \"* ]]; then
+			# All at once below.
+			files+=("$file") shas+=("$sha")
+			continue
+		elif [[ -f $wt/$file && ! -L $wt/$file ]]; then
+			now=$(git -C "$wt" hash-object -- "$file" 2>/dev/null) || return 1
+		else
+			now=""
+		fi
+		[[ $now == "$sha" ]] || _in_main_tree "$wt" "$main" "$file" || _hidden_held+=("$file")
+	done
+	(( ${#files} )) || return 0
+	# Through the filters of each path, as `git add` would.
+	out=$(print -rl -- "${files[@]}" | git -C "$wt" hash-object --stdin-paths 2>/dev/null) || return 1
+	hashes=(${(f)out})
+	(( ${#hashes} == ${#files} )) || return 1
+	local -i i
+	for (( i = 1; i <= ${#files}; i++ )); do
+		[[ $hashes[i] == "$shas[i]" ]] || _in_main_tree "$wt" "$main" "$files[i]" \
+			|| _hidden_held+=("$files[i]")
+	done
+	return 0
+}
+
+# _names_directory <ignore rule> — is its last part more than wildcards? A
+# bracket is one, except around the two cases of a letter, as in "[Bb]in".
+_names_directory() {
+	local part=${${1%/}##*/} MATCH MBEGIN MEND
+	local -a match mbegin mend
+	# An escaped character is one of the name's.
+	part=${part//\\?/x}
+	while [[ $part =~ '\[[!^]?\]?(\[:[a-z]+:\]|[^]])*\]' ]]; do
+		if (( ${#MATCH} == 4 )) && [[ $MATCH[2] == [a-zA-Z] && ${(L)MATCH[2]} == "${(L)MATCH[3]}" ]]; then
+			part="${part[1,MBEGIN-1]}x${part[MEND+1,-1]}"
+		else
+			part="${part[1,MBEGIN-1]}${part[MEND+1,-1]}"
+		fi
+	done
+	[[ -n ${part//[*?.]} ]]
+}
+
 # _reap_ignored <worktree> — what removing it would take that `git status` does
 # not show. Sets:
 #   _ignored_held   ignored files found nowhere else: these hold the member
 #   _ignored_gone   ignored directories and what a tool writes again: only named
 #   _ignored_dirty  1 if anything is modified or untracked
+#   _hidden_held    changed files git is told not to look at: these hold it too
+#   _unread         directories that cannot be read: so do these
 # Returns 1 if git cannot say. Goes by names: no content is printed.
 _reap_ignored() {
-	local wt="$1" main out entry file dir part
+	local wt="$1" main out entry file dir errors
 	# What a tool writes again by itself, and nothing else: it is deleted without
 	# asking. With a "/" it is the end of a path, a directory if it ends in one;
 	# without, the name of a file.
@@ -6265,15 +6330,24 @@ _reap_ignored() {
 	local found
 	local -a dirs=() hits=()
 	local -i i
-	typeset -ga _ignored_held=() _ignored_gone=()
+	typeset -ga _ignored_held=() _ignored_gone=() _hidden_held=() _unread=()
 	typeset -g _ignored_dirty=0
 	# `matching` keeps a directory that a rule names as one entry. The default
 	# also collapses one that only happens to hold nothing but ignored files.
 	# -uall, whatever status.showUntrackedFiles says.
-	out=$(git --no-optional-locks -C "$wt" status --porcelain -z --ignored=matching \
-		--untracked-files=all 2>/dev/null) || return 1
+	# A directory it cannot open is only a warning to it, and one that can be
+	# translated.
+	errors=$(mktemp "${TMPDIR:-/tmp}/reap.XXXXXX") || return 1
+	out=$(LC_ALL=C git --no-optional-locks -C "$wt" status --porcelain -z --ignored=matching \
+		--untracked-files=all 2>"$errors") || { command rm -f "${errors:?}"; return 1 }
+	for entry in ${(f)"$(<$errors)"}; do
+		[[ $entry != 'warning: could not open directory '* ]] \
+			|| _unread+=("${${entry#*\'}%\':*}")
+	done
+	command rm -f "${errors:?}"
 	main=$(git -C "$wt" worktree list --porcelain 2>/dev/null) || return 1
 	main=${${(f)main}[1]#worktree }
+	_reap_hidden "$wt" "$main" || return 1
 	for entry in ${(0)out}; do
 		if [[ $entry != '!! '* ]]; then
 			_ignored_dirty=1
@@ -6315,8 +6389,7 @@ _reap_ignored() {
 	for (( i = 1; i <= ${#dirs}; i++ )); do
 		file=$dirs[i]
 		[[ $hits[4*i] == "$file" ]] || return 1
-		part=${${hits[4*i-1]%/}##*/}
-		if [[ -n ${part//[*?.]} ]] || _is_regenerated "$file" $regenerated; then
+		if _names_directory "$hits[4*i-1]" || _is_regenerated "$file" $regenerated; then
 			_ignored_gone+=("$file")
 		else
 			_ignored_held+=("$file")
@@ -6339,9 +6412,12 @@ _is_regenerated() {
 	return 1
 }
 
-# _reap_say_lost <worktree> — name what git ignores that goes with it.
+# _reap_say_lost <worktree> — name what goes with it that `git status` does not
+# show.
 _reap_say_lost() {
 	[[ -d $1 ]] && _reap_ignored "$1" || return 0
+	(( ! ${#_hidden_held} )) \
+		|| print -r -- "  Removing $1 also deletes changes that git status hides: $(_reap_names 10 "${_hidden_held[@]}")."
 	local -a lost=("${_ignored_held[@]}" "${_ignored_gone[@]}")
 	(( ! ${#lost} )) \
 		|| print -r -- "  Removing $1 also deletes, ignored by git: $(_reap_names 10 "${lost[@]}")."
@@ -6360,7 +6436,7 @@ _reap_names() {
 # _reap_risk <facts> — one line saying why reaping this member unattended would
 # destroy work, or nothing if it is safe to take.
 #
-# `reap` force-removes the worktree and deletes the branch (gwtrm -f, with
+# `reap` removes the worktree and deletes the branch (gwtrm, with
 # TMUX_DELTA_ASSUME_YES=1 suppressing the picker's own confirmation), so
 # anything not pushed is gone for good — and `recover` cannot help afterwards
 # because it skips members whose worktree is missing. That was survivable while
@@ -6520,6 +6596,10 @@ _reap_risk() {
 		(( ! _ignored_dirty || ${why[(Ie)uncommitted changes]} )) || why=("uncommitted changes" $why)
 		(( ! ${#_ignored_held} )) \
 			|| why+=("ignored file(s) not in the main tree: $(_reap_names 5 "${_ignored_held[@]}")")
+		(( ! ${#_hidden_held} )) \
+			|| why+=("changed file(s) that git status hides: $(_reap_names 5 "${_hidden_held[@]}")")
+		(( ! ${#_unread} )) \
+			|| why+=("directories that cannot be read: $(_reap_names 5 "${_unread[@]}")")
 	elif (( ! ${why[(Ie)could not read git state]} )); then
 		why+=("could not read git state")
 	fi
@@ -6790,15 +6870,39 @@ _manager_in() {
 # question is whether the directory is gone — so check that, and keep the
 # output instead of discarding it to /dev/null.
 _reap_cleanup() {
-	local wt="$1" out
+	local wt="$1" force="$2" out keep=""
 	[[ -n $wt && -d $wt ]] || return 0
-	out=$(TMUX_DELTA_ASSUME_YES=1 TMUX_DELTA_KEEP_SESSION=1 "${SCRIPTS}/tmux-picker.sh" --delete-wt "wt:${wt}" 2>&1)
+	$force || keep=1
+	out=$(TMUX_DELTA_ASSUME_YES=1 TMUX_DELTA_KEEP_SESSION=1 TMUX_DELTA_KEEP_CHANGES=$keep "${SCRIPTS}/tmux-picker.sh" --delete-wt "wt:${wt}" 2>&1)
 	if [[ -d $wt ]]; then
 		print "  worktree survived cleanup: $wt"
 		[[ -n $out ]] && print -r -- "  ${out//$'\n'/$'\n'  }"
 		return 1
 	fi
 	return 0
+}
+
+# _reap_late <worktree> <HEAD when last judged> — why the worktree must stay
+# after all, now that the member's pane is closed, or nothing. git refuses
+# modified and untracked files itself, but not the rest of this.
+_reap_late() {
+	local wt="$1" head
+	local -a why=()
+	[[ -n $wt && -d $wt ]] || return 0
+	head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || head=""
+	[[ $head == "$2" ]] || why+=("its HEAD moved")
+	if ! _reap_ignored "$wt"; then
+		why+=("could not read git state")
+	else
+		(( ! _ignored_dirty )) || why+=("uncommitted changes")
+		(( ! ${#_ignored_held} )) \
+			|| why+=("ignored file(s) not in the main tree: $(_reap_names 5 "${_ignored_held[@]}")")
+		(( ! ${#_hidden_held} )) \
+			|| why+=("changed file(s) that git status hides: $(_reap_names 5 "${_hidden_held[@]}")")
+		(( ! ${#_unread} )) \
+			|| why+=("directories that cannot be read: $(_reap_names 5 "${_unread[@]}")")
+	fi
+	(( ! ${#why} )) || print -r -- "${(j:, :)why}"
 }
 
 # _reap_judge <manager> <member> <force> — what reap does with the member as it
@@ -6872,7 +6976,7 @@ _cmd_reap() {
 	done
 
 	if (( ${#held} )); then
-		print "\n${#held} member(s) held back: reap force-removes the worktree and"
+		print "\n${#held} member(s) held back: reap removes the worktree and"
 		print "deletes the branch, so unpushed work would be unrecoverable — and"
 		print "\`recover\` cannot bring back a member whose worktree is gone."
 		print "Push or commit that work first, or copy ignored files out (\`recover --yes\`"
@@ -6899,7 +7003,7 @@ _cmd_reap() {
 		return
 	fi
 
-	local wt id why pane user name
+	local wt id why pane user name head
 	if ! $yes; then
 		local -a going=()
 		local -A tasks=()
@@ -6926,12 +7030,14 @@ _cmd_reap() {
 	for s in "${done_members[@]}"; do
 		# Again, right before it goes: the list took time, and a member or the user
 		# can have worked since.
+		wt=$(apex_member_get "$manager" "$s" worktree)
+		head=""
+		[[ -z $wt || ! -d $wt ]] || head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || head=""
 		_reap_judge "$manager" "$s" $force
 		if [[ $reply[1] != reap ]]; then
 			print -r -- "  Kept $s — it changed after the list above: ${reply[2]:-it is not finished any more}"
 			continue
 		fi
-		wt=$(apex_member_get "$manager" "$s" worktree)
 		[[ -z $wt ]] || tasks[$wt]+=$(_member_task "$manager" "$s")
 
 		# Before the pane goes: from here until the record does, it is not a
@@ -6960,7 +7066,12 @@ _cmd_reap() {
 			(( ${done_members[(Ie)$user]} )) || print "  Kept the worktree of $s: $user is using it."
 		elif (( shared )); then
 			print "  Kept the worktree of $s: another member is in the session that goes with it."
-		elif _reap_say_lost "$wt"; ! _reap_cleanup "$wt"; then
+		elif ! $force && why=$(_reap_late "$wt" "$head") && [[ -n $why ]]; then
+			# What was written while the pane closed.
+			apex_member_merge_existing "$manager" "$s" '{"reaping":null}' || true
+			print -r -- "  Kept $s — its worktree changed while its pane was closed: $why. Its worktree, branch and record stay."
+			continue
+		elif _reap_say_lost "$wt"; ! _reap_cleanup "$wt" $force; then
 			apex_member_merge_existing "$manager" "$s" '{"reaping":null}' || true
 			print "  Kept $s — its record is the only way \`recover\` can reach that work."
 			continue

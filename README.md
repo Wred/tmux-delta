@@ -1407,7 +1407,7 @@ reused, it replaces it and writes a `stale-record-replaced` entry to
 `events.jsonl`: the real call sites redirect stderr to `/dev/null`, so a warning
 alone would never be seen.
 
-**Run `recover` before `reap`, never the other way round.** `reap` force-removes
+**Run `recover` before `reap`, never the other way round.** `reap` removes
 the worktree and deletes the branch, so a crashed member's uncommitted or
 unpushed work is gone for good — and `recover` cannot help afterwards, because it
 skips members whose worktree is missing. `reap` therefore holds back any member
@@ -1431,7 +1431,8 @@ them:
   themselves with their own `.gitignore` (`.venv/`), with all that is in them. A
   directory that no rule names still holds, even if every file in it is ignored.
   A bare wildcard names nothing, so what `/tmp/*` and `/log/*` match in a Rails
-  project holds.
+  project holds, and so does what `/data/[^.]*` matches. A bracket for the two
+  cases of a letter, as in `[Bb]in/`, is part of a name.
 - what a tool writes again by itself: `.coverage`, `.coverage.*`,
   `coverage.xml`, `*.pyc`, `*.tsbuildinfo`, `next-env.d.ts`, `.eslintcache`,
   `.DS_Store`, `.pnp.cjs`, `.pnp.loader.mjs`, `.yarn/install-state.gz`,
@@ -1441,8 +1442,15 @@ them:
 An ignored file that the main tree has with the same content, such as a copied
 `.envrc`, does not hold and is not named.
 
-`reap --yes` names what it deletes too, and judges each member again right before removing it, and keeps one
-that changed after the list was printed.
+These hold as well: a changed file that `git status` is told to hide
+(`skip-worktree`, `assume-unchanged`) and that the main tree does not have, and a
+directory that cannot be read. Files that a sparse checkout leaves out do not.
+
+`reap --yes` names what it deletes too. It judges each member again right before
+removing it, and keeps one that changed after the list was printed. Without
+`--force` it looks once more after closing the member's pane, and removes the
+worktree without forcing git: what changed by then stays, with the branch and the
+record, and the line says why.
 
 `reap` and `recover` also never act on a guess about who is alive. A worktree stays
 as long as any live member's record names it, whatever its session is called now,
