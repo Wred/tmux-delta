@@ -364,10 +364,12 @@ plugin advertises `@apex_native_delivery` and injects its inbox messages with
 running tmux-delta's scripts are replaced, anyone else's are kept). Pill:
 `PreToolUse` → `set`, `PermissionRequest` → `notify`, `Stop` → `clear`.
 Manager: relink and pings on `SessionStart` and `UserPromptSubmit`, returned as
-`hookSpecificOutput.additionalContext`. codex asks you to trust new or changed
-hooks before it runs them. The older `notify` line in `~/.codex/config.toml`
-(turn completion → `clear`) is still added when there is none. *(Wired from the
-codex CLI's own hook schema; not yet verified against a live codex session.)*
+`hookSpecificOutput.additionalContext`. Between its turns a manager is woken with
+`codex queue` (see *In-process delivery* under apex mode). codex asks you to trust
+new or changed hooks before it runs them. The older `notify` line in `~/.codex/config.toml`
+(turn completion → `clear`) is still added when there is none. *(`SessionStart`,
+`UserPromptSubmit` and `Stop` were seen firing in codex 0.180.0; the other two are
+wired from its hook schema.)*
 
 ### 4. Apex mode skills
 
@@ -896,10 +898,11 @@ would have reported it correctly the whole time (issue #14). `tmux-apex.sh
 watch` closes that gap. It is a plain background process, not an agent turn:
 one tick reads the member state files and lists the tmux panes (no `git`, no
 `gh`; a pane found dead or at a shell is looked at further), so it runs at ~1s,
-and it costs the manager nothing until there is something to deliver. When there is, and the manager takes no in-process delivery (Claude
-Code and pi do, see below), it types one short nudge into the manager's pane,
-which fires `UserPromptSubmit`, which attaches the real `pending` output as
-context — so the watcher never formats or dedupes a ping itself.
+and it costs the manager nothing until there is something to deliver. When there is, a Claude
+Code or pi manager collects it by itself, and a codex manager is sent it with
+`codex queue` (both below). For any other it types one short nudge into the
+manager's pane, which fires `UserPromptSubmit`, which attaches the real `pending`
+output as context.
 
 The tick's one job is to answer the same question `pending` answers, cheaply.
 That predicate is not just "went idle": a pair escalation is reported on its own
@@ -956,8 +959,8 @@ caller's, and the daemon records the values it actually started with so
 
 #### In-process delivery
 
-All of that guarding is for a pane that has to be typed into. Claude Code, pi and
-opencode do not: their integration sets the pane option `@apex_native_delivery`
+All of that guarding is for a pane that has to be typed into. codex does not (see
+below), nor do Claude Code, pi and opencode: their integration sets the pane option `@apex_native_delivery`
 to the agent's pid, `watch` and `send` never type into a pane that advertises it,
 and messages enter the conversation without going through the input box. For a
 manager, the tmux option `@apex_wake_mode` (manager session, falling back to
@@ -992,6 +995,42 @@ records itself and injects pending pings with `pi.sendMessage`. It knows whether
 the agent is idle and what is in the editor, so there `polite` means exactly
 that, and what is waiting shows as a footer count.
 
+**codex managers** (issue #102) are not typed into either, but nothing runs inside
+codex for it: the watcher hands over the pending events with `codex queue`. An
+idle codex starts a turn for them, and the draft in its input box stays as it is.
+Checked against codex 0.180.0. Things to know:
+
+- The message goes to the conversation that ran `tmux-apex.sh init`. codex also takes
+  one for a conversation that is no longer open, and holds it until that is resumed.
+  So after `/new`, or a restart without resuming, run `init` again, or events wait in
+  the old conversation.
+- The events are in the message itself and count as delivered once codex has taken
+  it, so this does not depend on codex's hooks being trusted. When codex does not
+  answer within 8 seconds it may or may not have it: the events stay pending and are
+  sent again after `APEX_WATCH_RENUDGE`, so that one can arrive twice.
+- After an interrupt (Esc) codex runs nothing from its queue until another turn starts,
+  though it still takes messages. `codex queue --resume` does not change that. The
+  watcher sees it in codex's rollout file and does not use the queue then. What was
+  already in the queue waits for that turn.
+- With no conversation on record, after an interrupt, or when `codex queue` fails, the
+  watcher types, but only while codex's own input box is on screen, empty, and no turn
+  is running. With a draft, a dialog or a screen it does not know, it types nothing and
+  the events stay pending.
+- When neither way works, for another reason than a draft or a running turn, `doctor`
+  says so and why, the event log gets one `watch-degraded`, and after three minutes
+  the tmux clients of the manager show a message, once.
+- `polite` also waits for a running turn to end. codex would hold the message until
+  then anyway, and this way several events make one turn. Both are read off the
+  pane. A draft holds for at most `APEX_POLITE_STALE`, as for Claude Code, here from
+  the environment of the watcher; a turn for as long as its clock in "Working (9s •
+  esc to interrupt)" runs. While codex asks for an approval it does not show that
+  line, so events then go to its queue and become a turn each.
+- Known problem: codex 0.180 runs every codex's hooks and commands in one shared
+  daemon, with the `TMUX_PANE` of the pane that started it. So `init` can mark the
+  wrong session, and a prompt in another codex can end the manager role. A codex
+  started with `--disable daemon_auto_start` runs its own instead; it asks first
+  when the daemon is already up.
+
 `send`, pair relays and `recover` nudges to an advertising *member* go into
 its inbox (`$XDG_CACHE_HOME/tmux-delta/apex/<manager>/inbox/<member>.jsonl`,
 format in the `tmux-apex.sh` header), which its integration drains and injects.
@@ -1005,7 +1044,8 @@ the inbox with `tmux-apex.sh check --json`, and injects each message with
 latest one created; subagent sessions are skipped). The TUI renders the message
 and `promptAsync` queues it behind a busy turn. An opencode member whose plugin
 does not advertise still gets `opencode run -s <id> -c` as before, which the open
-TUI never redraws. opencode managers are not affected: they are never advertised.
+TUI never redraws. opencode managers are never advertised, so those are still
+typed into.
 
 This deliberately is not `/loop 1s`: a `/loop` tick spends a full manager turn
 whether or not anything happened, which is why that fallback has to be slow.
@@ -1208,7 +1248,7 @@ them when launching the agent:
 | `@apex_session` | members | manager's session name |
 | `@apex_member` | members (pane-scoped) | the member's key, `<session>:<pane>`, by which a renamed one is recognised |
 | `@apex_task` | members | `issue:42` or `pr:17` |
-| `@apex_wake_mode` | manager session or global | pi manager wake mode: `quiet` \| `polite` (default) \| `eager` |
+| `@apex_wake_mode` | manager session or global | Claude, pi or codex manager wake mode: `quiet` \| `polite` (default) \| `eager` |
 | `@apex_native_delivery` | agent panes (pane-scoped) | pid of an extension that takes apex delivery in-process (pi; opencode members) |
 | `@agent_pane` | any dev-layout session | pane id of the coding-agent split |
 | `@agent_present` | agent panes (pane-scoped) | `1` once a hook has fired there |
