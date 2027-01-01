@@ -307,7 +307,7 @@ _cmd_relink --agent-session s >/dev/null 2>&1
 eq "and so does one relinked to a new pane" "worker null" \
 	"$(tmux show-option -p -t %1 -qv @apex_role) $(jq -c .claude "$REC")"
 
-# ── idle─────────────────────────────────────────────────────────────
+# ── idle ────────────────────────────────────────────────────────────
 print "\nidle"
 fresh; print -r -- "$UNREADABLE" > "$PANE_FILE"; idled
 eq "is reported whatever the pane looks like" "needs-attention idle" "$(reason)"

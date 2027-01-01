@@ -383,6 +383,18 @@ contains "ack reaches the current window's pane" "-u -p -t %1 @agent_needs_atten
 lacks "ack leaves other windows' panes flagged"  "-u -p -t %2 @agent_needs_attention" "$log"
 export STUB_WINDOW_PANES=""
 
+# ── apex refreshes the pill on registration ──────────────────────────
+# From a directory that is not scripts/: the path to the refresh script must
+# not depend on the caller's cwd (issue #113).
+print "apex registration"
+
+: > "$STUB_LOG"
+export STUB_PANES='%1|worker|||'
+( cd "$TMPROOT" &&
+	"$SCRIPTS/tmux-apex.sh" _register-member %1 mgr worker issue:1 "$TMPROOT" ) >/dev/null 2>&1
+contains "registering a member refreshes its session's icons" \
+	"-t work @agent_icons " "$(cat "$STUB_LOG")"
+
 print ""
 print "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

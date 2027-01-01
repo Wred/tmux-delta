@@ -20,6 +20,8 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   sessions to pick it up; older versions fall back to reading the pane.
 - `tmux-apex.sh doctor` says whether the manager is woken in-process or by typing.
 - An event can no longer reach a manager twice when two of its hooks ask at once.
+- A session pill's agent icons are redrawn when apex registers or relinks a
+  member. Before, that only happened when `tmux-apex.sh` was run from `scripts/`.
 
 ## 0.1.0 — 2026-12-22
 
