@@ -1304,10 +1304,15 @@ under a narrow `remote.origin.fetch` — exactly the member whose work is at sta
 
 `reap` and `recover` also never act on a guess about who is alive. A worktree stays
 as long as any live member's record names it, whatever its session is called now,
-and `reap` says who is using it. A member marked `UNCLEAR` is left alone by both:
-its pane may be its own, renamed, or that of another member with the same pane id.
-That can only happen to a pane registered before panes carried their key and renamed
-before its agent's next hook. Giving the session its old name back settles it.
+and `reap` says who is using it. A session goes with the worktree it was made in
+(tmux's `session_path`). One of your own that a member's pane was joined into stays,
+and only that pane is closed.
+
+A member marked `UNCLEAR` is left alone by both, and `status` shows it too: its pane
+may be its own, renamed, or that of another member with the same pane id and the
+same task. That can only happen to a pane registered before panes carried their key
+and renamed before its agent's next hook. The message has the command that tells the
+pane whose it is, and that settles it for both.
 
 For the same reason, `commits_ahead` in `status`, `status --json` and the manager
 ping lines is **nullable**. Where the count cannot be determined it is `null`,

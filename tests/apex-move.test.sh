@@ -605,6 +605,18 @@ fire "_pair-defer-check zr2:$RP "
 told "z:$WP"
 drop z zr2
 
+print "\nthe move of a deferred relay's sender is killed once the records name its new key"
+deferred H
+tmux rename-session -t "=Hr" now-hr
+lib 'functions[_merge]=$functions[apex_member_merge_existing]; integer n=2
+	apex_member_merge_existing() { _merge "$@"; (( --n )) || kill -9 $$ }
+	_apex_member_move mgr "$1" "$2"' "Hr:$RP" "now-hr:$RP" >/dev/null 2>&1 || true
+eq "they do" "now-hr:$RP now-hr:$RP" "$(of "H:$WP" .pair_defer_from) $(of "now-hr:$RP" .pair_defer_from)"
+fire "_pair-defer-check Hr:$RP"
+fire "_pair-defer-check now-hr:$RP " || true
+told "H:$WP"
+drop H now-hr
+
 print "\nthe receiver is renamed"
 deferred A
 tmux rename-session -t A A2
@@ -740,6 +752,23 @@ command rm -f "$(inbox "Ee:$WP").handled"
 lib 'cp() { return 1 }; _apex_member_move mgr "$1" "$2"' "Ee:$WP" "Ee2:$WP" >/dev/null 2>&1 || true
 eq "a dead member there is not overwritten" "1 88" "$(of "Ee:$WP" .issue) $(of "Ee2:$WP" .issue)"
 drop Ee Eer
+
+print "\na disk that is full"
+pair Ef Efr
+before=$(<"$MEMBERS/Ef:$WP.json")
+# full <code> <args> — run it where nothing can be written to a file.
+full() { lib 'trap "" XFSZ; ulimit -f 0; '"$1"' && print done || print failed' "${@[2,-1]}" 2>/dev/null }
+eq "a write fails" failed "$(full 'apex_member_merge_existing mgr "$1" "{\"status\":\"working\"}"' "Ef:$WP")"
+eq "and leaves the record as it was" "$before" "$(<"$MEMBERS/Ef:$WP.json")"
+eq "a rename fails, without an inbox too" failed "$(full '_apex_member_move mgr "$1" "$2"' "Ef:$WP" "Ef2:$WP")"
+eq "and leaves the record where it was" "Ef:$WP" "$(records Ef Ef2)"
+eq "a move with a patch fails" failed "$(full '_apex_member_move mgr "$1" "$2" "{\"status\":\"starting\"}"' "Ef:$WP" "Ef2:$WP")"
+eq "nothing is left behind" "" "$(print -l "$APEX_ROOT"/mgr/{members,moved}/.tmp.*(N))"
+# When only the record itself cannot be written.
+eq "so does one that cannot write the patch" failed \
+	"$(lib '_apex_member_write() { return 1 }; _apex_member_move mgr "$1" "$2" "{\"status\":\"starting\"}" && print done || print failed' "Ef:$WP" "Ef2:$WP")"
+eq "the conversation is still on record" worker-conv "$(of "Ef:$WP" .agent_session_id)"
+drop Ef Efr
 
 # ─── 8. a read while the record moves ────────────────────────────────
 
@@ -887,9 +916,9 @@ drop rev-ga
 print "\na renamed member that may be one of two"
 pair Gb Gbr
 in_worktree tree-gb "Gb:$WP" "Gbr:$RP"
-# A dead one from before tmux restarted, with the same pane id, and a pane from
-# before panes carried their key.
-jq -c '.issue = "77" | del(.pair)' "$MEMBERS/Gb:$WP.json" > "$MEMBERS/Gold:$WP.json"
+# A dead one from before tmux restarted, with the same pane id and the same task,
+# and a pane from before panes carried their key.
+jq -c 'del(.pair)' "$MEMBERS/Gb:$WP.json" > "$MEMBERS/Gold:$WP.json"
 tmux set-option -pu -t "$WP" @apex_member
 tmux rename-session -t "=Gb" Gb2
 hook "$WP" set
@@ -903,15 +932,70 @@ out=$(apex recover 2>&1 || true)
 contains "recover leaves it alone too" "Gb:$WP  — UNCLEAR" "$out"
 lacks "and offers no second agent" "recoverable" "$out"
 eq "status does not call it dead" true "$(apex status --json | jq -r --arg s "Gb:$WP" '[.. | objects | select(.session? == $s) | .alive | values][0]')"
-tmux rename-session -t "=Gb2" Gb
+contains "status --json has it too" "UNCLEAR" "$(apex status --json | jq -r --arg s "Gb:$WP" '.members[] | select(.session == $s) | .unclear')"
+out=$(apex status 2>&1)
+contains "status shows it in the table" "UNCLEAR" "$(grep "^Gb:$WP  *worker" <<< "$out")"
+line=$(grep "^  Gb:$WP  — UNCLEAR" <<< "$out" || true)
+contains "and names the pane and its session" "pane $WP, now in session Gb2," "$line"
+eval "${line##*If it is this one: }"
 hook "$WP" set
-eq "with its old name back, it is clear" "Gb:$WP" "$(tmux show-option -p -t "$WP" -qv @apex_member)"
+eq "the command it gives makes it clear" "Gb2:$WP" "$(records Gb Gb2)"
+lacks "for both" "UNCLEAR" "$(apex status 2>&1)"
 contains "so that the dead one can go" "Gold:$WP" "$(apex reap 2>&1)"
-drop Gb Gbr
+drop Gb2 Gbr
+
+print "\na renamed member, and a dead one with its pane id and another task"
+pair Gl rev-gl
+in_worktree tree-gl "Gl:$WP"
+jq -c ".issue = \"99\" | .worktree = \"$TMPROOT/none\" | del(.pair)" "$MEMBERS/Gl:$WP.json" > "$MEMBERS/earlier:$WP.json"
+tmux set-option -pu -t "$WP" @apex_member
+tmux rename-session -t "=Gl" now-gl
+lacks "is clear from the task" "UNCLEAR" "$(apex reap 2>&1)"
+eq "and moves" "now-gl:$WP" "$(records Gl now-gl)"
+drop now-gl rev-gl
+
+print "\na member whose session gets the name of that dead one"
+pair Gm rev-gm
+in_worktree tree-gm "Gm:$WP"
+jq -c ".issue = \"99\" | .worktree = \"$TMPROOT/none\" | del(.pair)" "$MEMBERS/Gm:$WP.json" > "$MEMBERS/earlier:$WP.json"
+tmux set-option -pu -t "$WP" @apex_member
+tmux rename-session -t "=Gm" earlier
+out=$(reap)
+lacks "is not taken for it" "Reaped Gm" "$out"
+eq "it keeps its task" 1 "$(of "earlier:$WP" .issue)"
+eq "its worktree" yes "$(there "$TREE")"
+eq "and its pane" "$WP" "$(pane "$WP")"
+contains "the dead one goes, under the key it was set aside by" "Reaped earlier:$WP-dead" "$(reap)"
+drop earlier rev-gm
+
+print "\nthe same, when the pane does not say what its task is"
+pair Gn rev-gn
+in_worktree tree-gn "Gn:$WP"
+jq -c ".issue = \"99\" | .worktree = \"$TMPROOT/none\" | del(.pair)" "$MEMBERS/Gn:$WP.json" > "$MEMBERS/earlier:$WP.json"
+tmux set-option -pu -t "$WP" @apex_member
+tmux set-option -pu -t "$WP" @apex_task
+tmux rename-session -t "=Gn" earlier
+hook "$WP" set
+contains "the name is no proof" "Gn:$WP  — UNCLEAR" "$(reap)"
+eq "nothing is moved" 1 "$(of "Gn:$WP" .issue)"
+eq "or removed" yes "$(there "$TREE")"
+drop earlier rev-gn
+
+print "\nwhat a record says of a pane's task"
+mkdir -p "$MEMBERS"
+out=""
+for r in '"issue":"1"' '"issue":"12"' '"review_pr":"1"' '"issue":"1","review_pr":"7"' '"issue":"","review_pr":""'; do
+	print -r -- "{$r}" > "$MEMBERS/Go:%1.json"
+	out+=" $(lib '_apex_same_task mgr "Go:%1" issue:1')-$(lib '_apex_same_task mgr "Go:%1" ""')"
+done
+print -r -- '{"issue":' > "$MEMBERS/Go:%1.json"
+eq "the same, another, or nothing" " yes- no- no- yes- - -" \
+	"$out $(lib '_apex_same_task mgr "Go:%1" issue:1' 2>&1)-"
+drop Go
 
 print "\na member from before panes carried their key, not renamed yet"
 pair Gc Gcr
-jq -c '.issue = "77" | del(.pair)' "$MEMBERS/Gc:$WP.json" > "$MEMBERS/Gold:$WP.json"
+jq -c 'del(.pair)' "$MEMBERS/Gc:$WP.json" > "$MEMBERS/Gold:$WP.json"
 tmux set-option -pu -t "$WP" @apex_member
 hook "$WP" set
 eq "gets it from its next hook" "Gc:$WP" "$(tmux show-option -p -t "$WP" -qv @apex_member)"
@@ -959,7 +1043,7 @@ print "\nthe dead half of a pair, the live half one of two"
 pair Gg
 in_worktree tree-gg "Gg:$WP" "Gg:$RP"
 tmux kill-pane -t "$RP"
-jq -c '.issue = "77" | .worktree = "" | del(.pair)' "$MEMBERS/Gg:$WP.json" > "$MEMBERS/Gold:$WP.json"
+jq -c '.worktree = "" | del(.pair)' "$MEMBERS/Gg:$WP.json" > "$MEMBERS/Gold:$WP.json"
 tmux set-option -pu -t "$WP" @apex_member
 tmux rename-session -t "=Gg" now-gg
 contains "is reaped" "Reaped Gg:$RP" "$(reap)"
@@ -982,15 +1066,182 @@ contains "is reaped" "Reaped Gf:$WP" "$(reap)"
 eq "the other session is left alone" Gf-notes "$(tmux list-sessions -F '#S' | grep -x Gf-notes || true)"
 drop Gf-notes rev-gf
 
+# rooted <worktree> <session>… — a pair in sessions made in their worktree, each
+# with an editor pane, and then renamed to now-<session>.
+rooted() {
+	in_worktree "$1"
+	WT=$TREE pair "${@[2,-1]}"
+	local s
+	for s in "${@[2,-1]}"; do
+		tmux split-window -d -t "=$s:" -c "$TREE"
+		tmux rename-session -t "=$s" "now-$s"
+	done
+	hook "$WP" set; hook "$RP" set
+}
+sessions() { tmux list-sessions -F '#S' | grep -xF -e "$1" -e "${2:-$1}" | paste -sd' ' - }
+
 print "\na live member in another window of a dead one's session"
-pair Gh
-patch "Gh:$WP" ".worktree = \"$TMPROOT/none\""
-tmux break-pane -d -s "$RP" -t "=Gh:"
-tmux new-window -t "=Gh:" -c "$WT"
+rooted tree-gh Gh
+# One that does not say which worktree it is in.
+patch "now-Gh:$RP" '.worktree = ""'
+tmux break-pane -d -s "$RP" -t "=now-Gh:"
 tmux kill-pane -t "$WP"
-contains "the dead one is reaped" "Reaped Gh:$WP" "$(reap)"
+out=$(reap)
+contains "the dead one is reaped" "Reaped now-Gh:$WP" "$out"
 eq "the session is kept for the other" "$RP" "$(pane "$RP")"
-drop Gh
+eq "and the worktree" yes "$(there "$TREE")"
+contains "reap says so" "Kept the worktree of now-Gh:$WP" "$out"
+drop now-Gh
+
+# alone <member> — its partner was reaped before.
+alone() { command rm -f "$MEMBERS/$1.json" }
+# reap_merged — reap, with the PR of every member merged.
+reap_merged() {
+	( cd "$TMPROOT/repo" && lib '_reap_live_pr_state() { jq -c ".pr_state = \"MERGED\"" <<< "$1" }
+		_cmd_reap --yes' 2>&1 ) || true
+}
+
+print "\na finished member whose session was renamed"
+rooted tree-gp Gp
+tmux kill-pane -t "$RP"; alone "now-Gp:$RP"
+contains "is reaped" "Reaped now-Gp:$WP" "$(reap_merged)"
+eq "the worktree goes" no "$(there "$TREE")"
+eq "and the session" "" "$(sessions now-Gp)"
+drop now-Gp
+
+print "\na finished pair with a session each, both renamed"
+rooted tree-gq Gq rev-gq
+eq "two sessions" "now-Gq now-rev-gq" "$(sessions now-Gq now-rev-gq)"
+out=$(reap_merged)
+eq "the worktree goes" no "$(there "$TREE")"
+eq "and both sessions" "" "$(sessions now-Gq now-rev-gq)"
+lacks "nothing is said to be kept" "Kept" "$out"
+drop now-Gq now-rev-gq
+
+ln -s "$TMPROOT" "$TMPROOT/link"
+for when in there missing; do
+	print "\na finished member whose pane was joined into another session, its worktree $when"
+	rooted tree-gr-$when Gr
+	tmux kill-pane -t "$RP"; alone "now-Gr:$RP"
+	tmux new-session -d -s mine -x 200 -y 50 -c "$TMPROOT"
+	OWN=$(tmux display-message -p -t "=mine:" '#{pane_id}')
+	tmux join-pane -d -s "$WP" -t "=mine:"
+	hook "$WP" set
+	eq "its key names that session" "mine:$WP" "$(records mine)"
+	[[ $when == there ]] || command mv "$TREE" "$TREE.away"
+	contains "is reaped" "Reaped mine:$WP" "$(reap_merged)"
+	eq "its worktree is gone" no "$(there "$TREE")"
+	eq "its own pane is closed" "" "$(pane "$WP")"
+	eq "the session and its other pane stay" "mine $OWN" "$(sessions mine) $(pane "$OWN")"
+	drop mine now-Gr
+done
+
+print "\na dead member whose pane was joined into the session of another one"
+rooted tree-gs Gs
+alone "now-Gs:$RP"
+GS=$TREE
+tmux new-session -d -s host -x 200 -y 50 -c "$WT"
+HOST=$(tmux display-message -p -t "=host:" '#{pane_id}')
+register "$HOST" worker host-conv
+tmux join-pane -d -s "$WP" -t "=host:"
+hook "$WP" set
+tmux kill-pane -t "$WP"
+contains "is reaped" "Reaped host:$WP" "$(reap)"
+eq "with its worktree" no "$(there "$GS")"
+eq "the other one is left alone" "host:$HOST $HOST" "$(records host) $(pane "$HOST")"
+drop host now-Gs
+
+print "\na session made in the worktree by way of a symlink"
+in_worktree tree-gt
+WT="$TMPROOT/link/tree-gt" pair Gt
+patch "Gt:$WP" ".worktree = \"$TREE\""
+tmux split-window -d -t "=Gt:" -c "$TREE"
+tmux kill-pane -t "$WP"; tmux kill-pane -t "$RP"; alone "Gt:$RP"
+reap >/dev/null
+eq "goes with it" "no " "$(there "$TREE") $(sessions Gt)"
+drop Gt
+
+# no_room <inbox|note> — the next move cannot write that.
+no_room() {
+	if [[ $1 == note ]]; then
+		command rm -rf "$APEX_ROOT/mgr/moved"; print > "$APEX_ROOT/mgr/moved"
+	else
+		print -r -- "#!/bin/sh
+rm -f '$BIN/cp'; exit 1" > "$BIN/cp"
+		chmod +x "$BIN/cp"
+	fi
+}
+for what in inbox note; do
+	print "\na live member whose move has no room for the $what"
+	pair Gu rev-gu
+	in_worktree tree-gu-$what "Gu:$WP"
+	apex send "Gu:$WP" "unread" >/dev/null
+	tmux rename-session -t "=Gu" now-gu
+	no_room $what
+	hook "$WP" set
+	eq "its hook is counted under the key it has" "Gu:$WP 2" "$(records Gu now-gu) $(of "Gu:$WP" .seq)"
+	[[ $what == inbox ]] || command rm -f "$APEX_ROOT/mgr/moved"
+	hook "$WP" clear
+	eq "the next hook moves it" "now-gu:$WP 3" "$(records Gu now-gu) $(of "now-gu:$WP" .seq)"
+	eq "the message is there" unread "$(read_inbox "now-gu:$WP")"
+	lacks "reap leaves it alone" "Reaped" "$(reap)"
+	eq "and its worktree" yes "$(there "$TREE")"
+	drop now-gu rev-gu
+done
+
+print "\na dead member on the new key, and no room to set it aside"
+pair Gv rev-gv
+jq -c '.issue = "88" | .seq = 50 | del(.pair)' "$MEMBERS/Gv:$WP.json" > "$MEMBERS/now-gv:$WP.json"
+mkdir -p "$APEX_ROOT/mgr/inbox"; print '{"text":"old"}' > "$(inbox "now-gv:$WP")"
+tmux rename-session -t "=Gv" now-gv
+no_room inbox
+hook "$WP" set
+eq "the hook is not counted for the dead one" "50 2" "$(of "now-gv:$WP" .seq) $(of "Gv:$WP" .seq)"
+hook "$WP" clear
+eq "the next hook moves both" "1 3 88" "$(of "now-gv:$WP" .issue) $(of "now-gv:$WP" .seq) $(of "now-gv:$WP-dead" .issue)"
+drop now-gv rev-gv
+
+print "\na relink that has no room"
+tmux new-session -d -s Gw -x 200 -y 50 -c "$WT"
+WP=$(tmux display-message -p -t "=Gw:" '#{pane_id}')
+mkdir -p "$MEMBERS" "$APEX_ROOT/mgr/inbox"
+jq -nc --arg wt "$WT" '{role:"worker", worktree:$wt, agent:"claude", issue:"1", review_pr:"", status:"idle",
+	seq:3, pinged_seq:3, spawned_at:1, agent_session_id:"gw-conv"}' > "$MEMBERS/Gw:%999.json"
+print '{"text":"unread"}' > "$(inbox "Gw:%999")"
+no_room inbox
+relink() { ( cd "$WT" && TMUX_PANE=$WP apex relink --agent-session gw-conv >/dev/null 2>&1 ) || true }
+relink
+eq "leaves the record as it was" "Gw:%999" "$(records Gw)"
+eq "and the pane no member" "" "$(tmux show-option -p -t "$WP" -qv @apex_role)$(tmux show-option -p -t "$WP" -qv @apex_member)"
+relink
+eq "the next one does it" "Gw:$WP unread" "$(records Gw) $(read_inbox "Gw:$WP")"
+drop Gw
+
+print "\na recover that has no room"
+pair Gx rev-gx
+apex send "Gx:$WP" "unread" >/dev/null
+tmux kill-session -t "=Gx"
+no_room inbox
+contains "says so" "could not move the record of Gx:$WP" "$(apex recover --yes 2>&1 || true)"
+eq "leaves one record, as it was" "Gx:$WP" "$(records Gx)"
+eq "and no second agent" "" "$(tmux list-panes -s -t "=Gx" -F '#{pane_current_command}' | grep -x claude || true)"
+apex recover --yes >/dev/null 2>&1 || true
+eq "the next one does it" "1 unread" "$(count Gx) $(read_inbox "$(records Gx)")"
+drop Gx rev-gx
+
+print "\na recover whose agent is faster, and moves the record itself"
+pair Gy rev-gy
+apex send "Gy:$WP" "unread" >/dev/null
+tmux kill-session -t "=Gy"
+# The command it runs before is "set-option -t Gy @agent_pane <the new pane>".
+print -r -- "set-option -t Gy @agent_pane" > "$TMPROOT/on"
+print -r -- "( cd '$WT' && TMUX_PANE=\$5 '$SCRIPTS/tmux-apex.sh' relink --agent-session worker-conv >'$TMPROOT/relinked' 2>&1 )" > "$TMPROOT/hook"
+contains "is a recover like any other" "Recovered Gy:" "$(apex recover --yes 2>&1 || true)"
+eq "relinked meanwhile" yes "$([[ -e $TMPROOT/relinked ]] && print yes || print no)"
+W=$(records Gy)
+eq "one record, of a pane that is there" "${W#*:}" "$(pane "${W#*:}")"
+eq "the message is there" unread "$(read_inbox "$W")"
+drop Gy rev-gy
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

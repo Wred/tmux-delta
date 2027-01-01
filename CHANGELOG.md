@@ -37,8 +37,12 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   member whose pane id came back.
 - `reap` no longer removes a worktree that a live member still works in after its
   session was renamed, kills the pane of another member that got a dead one's pane
-  id, or kills a session whose name only begins with the reaped one's. Where it is
-  unclear whether a member is alive, `reap` and `recover` say so and leave it alone.
+  id, or kills a session whose name only begins with the reaped one's. It now does
+  close the session of a reaped member that was renamed. Where it is unclear whether
+  a member is alive, `reap` and `recover` say so and leave it alone, and `status`
+  shows how to settle it.
+- A full disk no longer empties the records of apex members. A write that fails
+  leaves the file as it was.
 - The manager is told when a relay was never sent and its sender has since been
   removed. Before, it waited for the other half to do something.
 

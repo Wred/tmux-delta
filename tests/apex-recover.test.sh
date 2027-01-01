@@ -1398,7 +1398,7 @@ eval "$(sed -n '/^_reap_cleanup()/,/^}/p' "$SCRIPTS/tmux-apex.sh")"
 # cleanup succeeds instead of handing a worktree to gwtrm.
 FAKE_SCRIPTS="$TMPROOT/fakescripts"
 mkdir -p "$FAKE_SCRIPTS"
-cleanup() { SCRIPTS="$FAKE_SCRIPTS" _reap_cleanup "$1" "$2" }
+cleanup() { SCRIPTS="$FAKE_SCRIPTS" _reap_cleanup "$1" }
 
 CLEAN_WT="$TMPROOT/cleanup-wt"
 
@@ -1407,7 +1407,7 @@ mkdir -p "$CLEAN_WT"
 print -r -- '#!/usr/bin/env zsh
 rm -rf "${2#wt:}"' > "$FAKE_SCRIPTS/tmux-picker.sh"
 chmod +x "$FAKE_SCRIPTS/tmux-picker.sh"
-out=$(cleanup dead-session "$CLEAN_WT" 2>&1)
+out=$(cleanup "$CLEAN_WT" 2>&1)
 ok "cleanup succeeds when the worktree is actually removed" $?
 eq "…and says nothing" "" "$out"
 
@@ -1418,7 +1418,7 @@ print "Warning: worktree has uncommitted changes:"
 print "Aborted."
 exit 0' > "$FAKE_SCRIPTS/tmux-picker.sh"
 rc=0
-out=$(cleanup dead-session "$CLEAN_WT" 2>&1) || rc=$?
+out=$(cleanup "$CLEAN_WT" 2>&1) || rc=$?
 eq "a surviving worktree fails cleanup even on exit 0" 1 $rc
 contains "…and names the worktree" "worktree survived cleanup: $CLEAN_WT" "$out"
 contains "…and keeps the output reap used to discard" "Aborted." "$out"
@@ -1427,11 +1427,10 @@ contains "…and keeps the output reap used to discard" "Aborted." "$out"
 print -r -- '#!/usr/bin/env zsh
 print "picker must not be called for a missing worktree"
 exit 1' > "$FAKE_SCRIPTS/tmux-picker.sh"
-out=$(cleanup dead-session "$TMPROOT/never-existed" 2>&1)
+out=$(cleanup "$TMPROOT/never-existed" 2>&1)
 ok "a worktree that is already gone counts as clean" $?
+# Which sessions go with it is in tests/apex-move.test.sh, on a real server.
 lacks "…without invoking the picker" "must not be called" "$out"
-contains "…and kills the orphaned session instead" "kill-session -t =dead-session" \
-	"$(cat "$STUB/log")"
 
 # ─── reap after recover (issue #107) ─────────────────────────────────
 

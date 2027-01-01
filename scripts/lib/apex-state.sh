@@ -26,14 +26,16 @@ apex_init_dirs() {
 	mkdir -p "$(apex_members_dir "$1")"
 }
 
-# apex_write_atomic <file> <content>
+# apex_write_atomic <file> <content> — all of it, or, when it cannot be written (a
+# full disk), the file as it was and 1.
 apex_write_atomic() {
 	local file="$1" content="$2" dir tmp
 	dir="${file%/*}"
 	mkdir -p "$dir"
 	tmp=$(mktemp "${dir}/.tmp.XXXXXX") || return 1
-	printf '%s\n' "$content" > "$tmp"
-	mv "$tmp" "$file"
+	printf '%s\n' "$content" > "$tmp" && mv "$tmp" "$file" && return 0
+	rm -f "$tmp"
+	return 1
 }
 
 # ─── per-member mutex ────────────────────────────────────────────────
@@ -429,8 +431,9 @@ apex_member_rekey() {
 		[[ ! -f $inbox.handled ]] || cp "$inbox.handled" "$goes.handled" || rc=1
 		# A full disk: the member stays where it is, whole.
 		(( rc )) || apex_write_atomic "$note" "$new" || rc=1
+		(( rc )) || [[ $patch == '{}' && $filter == . ]] \
+			|| _apex_member_write "$from" "$patch" "$filter" || rc=1
 		if (( rc == 0 )); then
-			[[ $patch == '{}' && $filter == . ]] || _apex_member_write "$from" "$patch" "$filter"
 			mv -f "$from" "$to"
 			rc=$?
 		fi
