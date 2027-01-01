@@ -202,9 +202,10 @@ _apex_pane_member() {
 
 # _member_alive_elsewhere <manager> <member> — the member's pane is there under
 # another session name: its session was renamed, or it was moved to another one,
-# and nothing has moved its record yet. Only for asking whether its agent is dead
-# (the watcher, _member_facts, the last look of recover), which should change
-# nothing. Whoever has something for it calls _apex_member_current.
+# and nothing has moved its record yet. Only for asking whether it is there or its
+# agent is dead (the watcher, _member_facts, and recover, for its plan and again
+# before it acts), which should change nothing. Whoever has something for it calls
+# _apex_member_current.
 #
 # Yes too when the pane may be its own or another member's: what follows from "no"
 # is a second agent in its worktree, or the worktree removed. And when its record

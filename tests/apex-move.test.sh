@@ -1278,6 +1278,16 @@ eq "the move that works takes along what is unread, and no more" last "$(read_in
 eq "under the new name" "now-ha:$WP" "$(records Ha now-ha)"
 drop now-ha Har
 
+# What is under the new key is then the only inbox, and no copy.
+print "\na second move of a member that has moved"
+pair Hg Hgr
+apex send "Hg:$WP" "unread" >/dev/null
+tmux rename-session -t "=Hg" now-hg
+hook "$WP" set
+lib 'apex_member_rekey mgr "$1" "$2"' "Hg:$WP" "now-hg:$WP" >/dev/null 2>&1 || true
+eq "leaves its inbox" unread "$(read_inbox "now-hg:$WP")"
+drop now-hg Hgr
+
 # When a lock could not be had, what is under the new key may not be the copy.
 print "\na move that fails without its locks keeps what is under the new key"
 pair Hf Hfr

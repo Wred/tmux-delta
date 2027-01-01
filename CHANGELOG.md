@@ -5,6 +5,10 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- `recover` no longer lists a live member whose record it could not move to its
+  new name. While such a move keeps failing (disk full, state directory not
+  writable), a message to a member with in-process delivery can take up to 30
+  seconds to arrive.
 - `reap` no longer holds back a member for unpushed commits because another PR
   landed after its own was squash-merged. Commits up to the merged PR's head
   count as merged; commits made after it, and uncommitted changes, still hold the
