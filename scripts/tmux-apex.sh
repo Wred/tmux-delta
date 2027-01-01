@@ -81,7 +81,7 @@ _cur_session() {
 }
 
 # Session pills draw one icon per agent pane; membership changes change that
-# set, so nudge the cache after registering or releasing a member.
+# set, so nudge the cache after registering or relinking a member.
 _refresh_agent_icons() {
 	[[ -n ${1:-} ]] || return 0
 	"${SCRIPTS}/agent-icons-refresh.sh" "$1" >/dev/null 2>&1 || true
