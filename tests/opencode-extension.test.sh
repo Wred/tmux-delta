@@ -34,6 +34,8 @@ STUB
 cat > "$T/scripts/tmux-apex.sh" <<'STUB'
 #!/usr/bin/env zsh
 print -r -- "$*" >> "$LOG/apex"
+# unsaved: as when the read position cannot be saved after printing.
+[[ $1 == check && -e $LOG/unsaved ]] && { cat "$LOG/inbox"; exit 1 }
 [[ $1 == check && ! -e $LOG/checkfail ]] && { cat "$LOG/inbox" 2>/dev/null; : > "$LOG/inbox" }
 exit 0
 STUB
@@ -183,6 +185,26 @@ console.log("failed check");
 	await until(() => x.prompts.length >= 1);
 	Date.now = realNow;
 	ok("the rescan re-runs check and delivers it", () => assert.equal(x.prompts[0]?.text, "[apex from:mgr] unread"));
+	await x.stop();
+}
+
+console.log("check that could not save (issue #134)");
+{
+	const x = await start(MEMBER);
+	await x.hooks["chat.message"]({ sessionID: "ses_user" });
+	writeFileSync(join(LOG, "unsaved"), "");
+	appendFileSync(inboxFile, msg("[apex from:mgr] unsaved"));
+	appendFileSync(join(LOG, "inbox"), msg("[apex from:mgr] unsaved"));
+	await until(() => read("apex").includes("check"));
+	await sleep(1200);
+	ok("what check printed before failing is not injected", () => assert.equal(x.prompts.length, 0));
+	rmSync(join(LOG, "unsaved"));
+	const realNow = Date.now;
+	Date.now = () => realNow() + 31_000;
+	await until(() => x.prompts.length >= 1);
+	Date.now = realNow;
+	ok("…and is injected once it is marked handled", () =>
+		assert.deepEqual(x.prompts.map((p) => p.text), ["[apex from:mgr] unsaved"]));
 	await x.stop();
 }
 

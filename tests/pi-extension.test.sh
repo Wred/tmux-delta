@@ -39,7 +39,10 @@ cat > "$T/scripts/tmux-apex.sh" <<'STUB'
 print -r -- "$*" >> "$LOG/apex"
 case "$1" in
 	pending) cat "$LOG/pending" 2>/dev/null ;;
-	check)   cat "$LOG/inbox" 2>/dev/null; : > "$LOG/inbox" ;;
+	check)
+		# unsaved: as when the read position cannot be saved after printing.
+		[[ -e $LOG/unsaved ]] && { cat "$LOG/inbox"; exit 1 }
+		cat "$LOG/inbox" 2>/dev/null; : > "$LOG/inbox" ;;
 esac
 STUB
 # poll consumes what it prints, like the real one.
@@ -233,6 +236,20 @@ console.log("member inbox");
 		assert.deepEqual(read("apex").match(/^event .*$/gm), ["event injected 4"]));
 	ok("an unchanged inbox is not re-read", () => assert.equal(read("apex").match(/check/g).length, 1));
 	ok("a member never pulls manager pings", () => assert.equal(read("notify").match(/poll/g), null));
+	await x.stop();
+}
+
+console.log("check that could not save (issue #134)");
+{
+	const inbox = join(process.env.XDG_CACHE_HOME, "tmux-delta/apex/mgr/inbox");
+	const x = await start("w\t%5\tworker\tmgr\t");
+	writeFileSync(join(LOG, "unsaved"), "");
+	writeFileSync(join(LOG, "inbox"), JSON.stringify({ at: 1, from: "mgr", text: "[apex from:mgr] unsaved", line: 5 }) + "\n");
+	writeFileSync(join(inbox, "w:%5.jsonl"), "x\ny\n");
+	await until(() => /^check/m.test(read("apex")));
+	await sleep(TICK);
+	ok("what check printed before failing is not injected", () => assert.equal(x.sent.length, 0));
+	ok("…nor reported as injected", () => assert.equal(read("apex").match(/^event .*$/gm), null));
 	await x.stop();
 }
 

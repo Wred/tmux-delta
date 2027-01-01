@@ -277,6 +277,38 @@ eq "…then once more" "[apex from:mgr] first" "$out"
 try "$M"
 eq "…and no more" "" "$out"
 
+# A lock file this user cannot write, as with another owner (issue #134).
+if (( EUID )); then
+	reset claude
+	_deliver "$M" mgr "first"
+	: >> "$INBOX.lock"; chmod 400 "$INBOX.lock"
+	try --peek "$M"
+	eq "a peek at an inbox that cannot be locked records nothing" null \
+		"$(jq -c .inbox_stuck "$(apex_member_file "$MGR" "$M")")"
+	try "$M"
+	eq "an inbox that cannot be locked hands nothing over" "" "$out"
+	eq "…and exits 1" 1 "$rc"
+	contains "…the manager is told" "Messages to it are held back" "$(pending --mark-delivered)"
+	eq "…and status counts it" 1 "$(status_json)"
+	chmod 600 "$INBOX.lock"
+	try "$M"
+	eq "…and it arrives once it can be locked" "[apex from:mgr] first" "$out"
+	eq "…with the record clear" null "$(jq -c .inbox_stuck "$(apex_member_file "$MGR" "$M")")"
+	chmod 400 "$INBOX.lock"
+	try "$M"
+	eq "with nothing unread, a lock that cannot be written holds nothing back" null \
+		"$(jq -c .inbox_stuck "$(apex_member_file "$MGR" "$M")")"
+	chmod 600 "$INBOX.lock"
+fi
+
+# A lock that is only busy is not a stuck inbox.
+reset claude
+_deliver "$M" mgr "first"
+apex_lock_acquire "$INBOX.lock"
+APEX_LOCK_WAIT=1 "$SCRIPTS/tmux-apex.sh" check "$M" >/dev/null 2>&1 || true
+apex_lock_release "$INBOX.lock"
+eq "a busy lock records nothing" null "$(jq -c .inbox_stuck "$(apex_member_file "$MGR" "$M")")"
+
 print "\npending, with a stuck inbox (issue #121)"
 
 # A prompt approved since: corrected, whether or not the inbox is stuck.
@@ -327,6 +359,22 @@ apex_member_merge "$MGR" "$M" '{"seq":2,"inbox_stuck":77}'
 ) >/dev/null 2>&1
 eq "no mark is left for an episode that is over" '[null,2]' \
 	"$(jq -c '[.inbox_stuck_pinged, .pinged_seq]' "$(apex_member_file "$MGR" "$M")")"
+
+print "\npending, when a member is reaped half way (issue #134)"
+
+reset claude
+apex_member_merge "$MGR" "$M" '{"seq":2}'
+rc=0
+(
+	setopt no_err_return
+	_require_manager() { print -r -- "$MGR" }
+	# Reaped between the look at what is reportable and the test write.
+	apex_member_merge_existing() { rm -f "$(apex_member_file "$1" "$2")"; return 1 }
+	_cmd_pending --mark-delivered
+) >"$TMPROOT/out" 2>"$TMPROOT/err" || rc=$?
+eq "a reaped record is not an event held back" "" "$(<"$TMPROOT/err")"
+eq "…nor reported" "" "$(<"$TMPROOT/out")"
+eq "…and pending succeeds" 0 "$rc"
 
 print "\npending, when a delivery cannot be marked"
 
