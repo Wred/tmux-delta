@@ -149,8 +149,21 @@ gwtrm() {
   local main_branch
   main_branch=$(git -C "$main_tree" symbolic-ref --short HEAD 2>/dev/null)
 
-  if [[ -n $branch && $branch != "$main_branch" ]]; then
+  # `reap` gives the commit it judged: a branch that has moved since is kept.
+  local at=${TMUX_DELTA_BRANCH_AT:-}
+  if [[ -n $branch && $branch != "$main_branch" && -z $at ]]; then
     git -C "$main_tree" branch -D "$branch" && echo "Branch deleted: $branch"
+  elif [[ -n $branch && $branch != "$main_branch" ]]; then
+    # update-ref compares and deletes in one step, but unlike `branch -D` does
+    # not mind that another worktree has the branch.
+    if git -C "$main_tree" worktree list --porcelain | grep -qxF "branch refs/heads/$branch"; then
+      echo "Branch kept: $branch is checked out in another worktree"
+    elif git -C "$main_tree" update-ref -d "refs/heads/$branch" "$at" 2>/dev/null; then
+      git -C "$main_tree" config --remove-section "branch.$branch" 2>/dev/null
+      echo "Branch deleted: $branch"
+    else
+      echo "Branch kept: $branch is not at ${at:0:12} any more"
+    fi
   elif [[ $branch == "$main_branch" ]]; then
     echo "Note: worktree was on '$branch' (default branch), skipping branch deletion"
   else

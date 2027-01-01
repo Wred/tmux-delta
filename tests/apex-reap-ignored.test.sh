@@ -48,7 +48,9 @@ mkdir -p "$MEMBERS" "$BIN"
 cat > "$BIN/tmux" <<EOF
 #!/bin/sh
 case "\$1" in
-display-message) echo manager ;;
+display-message)
+	case "\$*" in *pane_pid*) [ ! -f '$TMPROOT/pane-pid' ] || { cat '$TMPROOT/pane-pid'; exit 0; } ;; esac
+	echo manager ;;
 show-option)
 	case "\$*" in
 	*"-p "*@apex_session*) echo manager ;;
@@ -72,6 +74,7 @@ EOF
 cat > "$BIN/git" <<EOF
 #!/bin/sh
 case "\$*" in
+*"ls-files -v"*) [ ! -f '$TMPROOT/on-look' ] || { mv '$TMPROOT/on-look' '$TMPROOT/on-look.ran'; . '$TMPROOT/on-look.ran'; } ;;
 *"worktree remove"*) [ ! -f '$TMPROOT/on-remove' ] || { mv '$TMPROOT/on-remove' '$TMPROOT/on-remove.ran'; . '$TMPROOT/on-remove.ran'; } ;;
 esac
 exec '$(whence -p git)' "\$@"
@@ -332,6 +335,7 @@ kept() {
 	there "$what: the worktree stays" "$WT/src/code"
 	there "$what: the record stays" "$MEMBERS/team:%1.json"
 	contains "$what: the branch stays" "b$N" "$(git -C main branch --list "b$N")"
+	lacks "$what: no \$'\\n' in the output" "\$'\\n'" "$out"
 	contains "$what: no longer marked as being reaped" null "$(jq -c .reaping "$MEMBERS/team:%1.json")"
 	command rm -f "$hook.ran"
 }
@@ -354,6 +358,82 @@ out=$(reap --yes --force)
 contains "--force takes what came late" "Reaped team:%1" "$out"
 gone "--force: and the worktree" "$WT"
 command rm -f on-kill.ran
+
+# agent <what it does on the hangup> — a process that stands for what runs in the
+# pane: closing the pane signals it and does not wait. Sets AGENT.
+agent() {
+	command rm -f ready
+	sh -c "trap '$1' HUP; : > '$TMPROOT/ready'; while :; do sleep 0.1; done" >/dev/null 2>&1 &
+	AGENT=$!
+	until [[ -e ready ]]; do sleep 0.05; done
+	print -r -- "$AGENT none" > pane-pid
+}
+no_agent() {
+	kill -KILL $AGENT 2>/dev/null || true
+	wait $AGENT 2>/dev/null || true
+	command rm -f pane-pid ready
+}
+
+print "\nwhat the agent writes after kill-pane has returned"
+for change in ignored tracked hidden; do
+	worktree
+	case $change in
+		ignored) file=late.local why="ignored file(s) not in the main tree: late.local" ;;
+		tracked) file=src/code why="uncommitted changes" ;;
+		hidden)  file=src/code why="that git status hides: src/code"
+		         git -C "$WT" update-index --skip-worktree src/code ;;
+	esac
+	agent "sleep 0.5; echo work > \"$WT/$file\"; exit"
+	kept "$change, late" "$why" on-kill "kill -HUP $AGENT"
+	contains "$change, late: the work is there" work "$(<"$WT/$file")"
+	no_agent
+done
+worktree
+sh -c "sh -c 'trap \"sleep 0.5; echo work > \\\"$WT/late.local\\\"; exit\" HUP; : > \"$TMPROOT/ready\"; while :; do sleep 0.1; done' & echo \$! > '$TMPROOT/child'; trap 'exit' HUP; wait" >/dev/null 2>&1 &
+AGENT=$!
+until [[ -e ready && -s child ]]; do sleep 0.05; done
+print -r -- "$AGENT none" > pane-pid
+kept "from below the pane's process" "late.local" on-kill "kill -HUP $AGENT $(<child)"
+no_agent
+command rm -f child
+
+worktree
+agent ""
+kept "a process that does not end" "a process from its pane still runs (pid $AGENT" on-kill "kill -HUP $AGENT"
+no_agent
+
+worktree
+agent "exit"
+print -r -- "kill -HUP $AGENT" > on-kill
+out=$(reap --yes)
+contains "a process that ends: reaped" "Reaped team:%1" "$out"
+no_agent
+command rm -f on-kill.ran
+
+print "\nwhat appears after the last look is not named"
+worktree
+print -r -- "echo 'echo work > \"$WT/late.local\"' > '$TMPROOT/on-look'" > on-kill
+out=$(reap --yes)
+there "the file came" on-look.ran
+lacks "not named as if it were seen" "also deletes" "$out"
+command rm -f on-kill.ran on-look.ran
+
+print "\na pair, and the first writes as its pane closes"
+for change in ignored tracked; do
+	worktree
+	member %2 "$WT"
+	case $change in
+		ignored) print -r -- "echo work > '$WT/late.local'" > on-kill ;;
+		tracked) print -r -- "echo work > '$WT/src/code'" > on-kill ;;
+	esac
+	out=$(reap --yes)
+	contains "$change: the first is kept" "Kept team:%1 — its worktree changed" "$out"
+	there "$change: its record stays" "$MEMBERS/team:%1.json"
+	there "$change: so does the second's" "$MEMBERS/team:%2.json"
+	there "$change: and the worktree" "$WT/src/code"
+	lacks "$change: neither is reaped" "Reaped" "$out"
+	command rm -f on-kill.ran
+done
 
 print "\nwhat is written as git removes the worktree"
 worktree
@@ -428,6 +508,43 @@ else
 	[[ ! -d $WT/closed ]] || chmod 755 "$WT/closed"
 fi
 
+print "\nwhich ignore rules name a directory"
+() {
+	eval "$(awk '/^_names_directory\(\)/,/^}/' "$SCRIPTS/tmux-apex.sh")"
+	local rule want got
+	for want rule in \
+		no '/data/[^/]*' no '/data/[!/]*' no '/data/[!./]*' no '/data/[^.]*' \
+		no '/data/[a-z]*' no '/data/[[:alpha:]]*/' no '/data/[]a]*' \
+		yes 'node_modules/' yes '[Bb]in/' yes '[Oo][Uu][Tt]/' yes '/app/\[id]/' \
+		yes '/data/run[0-9]' yes '[Bb]uild*/'; do
+		got=no
+		! _names_directory "$rule" || got=yes
+		[[ $got == $want ]] && ok "$rule: $want" || bad "$rule" "names a directory: $got, expected $want"
+	done
+}
+
+print "\na branch that moved after the last look"
+worktree
+print -r -- "git -C '$WT' commit -q --allow-empty -m late" > on-remove
+out=$(reap --yes)
+there "the commit was made" on-remove.ran
+contains "reaped, and says the branch stays" "Branch kept: b$N is not at" "$out"
+contains "the commit is on it" late "$(git -C main log -1 --format=%s "b$N")"
+command rm -f on-remove.ran
+worktree
+git -C "$WT" config "branch.b$N.description" x
+goes "a branch that did not move"
+[[ -z $(git -C main branch --list "b$N") ]] && ok "its branch goes" || bad "its branch goes" "b$N is there"
+[[ -z $(git -C main config --get "branch.b$N.description" || true) ]] && ok "and its config" || bad "and its config" "still set"
+
+print "\na clean pair goes in one run"
+worktree
+member %2 "$WT"
+out=$(reap --yes)
+contains "the first is reaped" "Reaped team:%1" "$out"
+contains "and the second" "Reaped team:%2" "$out"
+gone "the worktree goes" "$WT"
+
 print "\nrules with brackets"
 worktree
 commit_rules .gitignore '/data/[^.]*'
@@ -437,6 +554,14 @@ worktree
 commit_rules .gitignore '/data/[[:alpha:]]*/'
 put data/run/out
 held "/data/[[:alpha:]]*/" data/run/
+worktree
+commit_rules .gitignore '/data/[^/]*'
+put data/run.1/out
+held "/data/[^/]*" data/run.1/
+worktree
+commit_rules .gitignore '/data/[!./]*'
+put data/run.1/out
+held "/data/[!./]*" data/run.1/
 worktree
 commit_rules .gitignore '[Bb]in/' '[Oo][Uu][Tt]/' '/app/\[id]/'
 put bin/tool

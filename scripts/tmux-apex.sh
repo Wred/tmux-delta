@@ -6296,7 +6296,7 @@ _reap_hidden() {
 # _names_directory <ignore rule> — is its last part more than wildcards? A
 # bracket is one, except around the two cases of a letter, as in "[Bb]in".
 _names_directory() {
-	local part=${${1%/}##*/} MATCH MBEGIN MEND
+	local part=${1%/} MATCH MBEGIN MEND
 	local -a match mbegin mend
 	# An escaped character is one of the name's.
 	part=${part//\\?/x}
@@ -6307,6 +6307,8 @@ _names_directory() {
 			part="${part[1,MBEGIN-1]}${part[MEND+1,-1]}"
 		fi
 	done
+	# Only now: a bracket can have a slash in it.
+	part=${part##*/}
 	[[ -n ${part//[*?.]} ]]
 }
 
@@ -6416,6 +6418,11 @@ _is_regenerated() {
 # show.
 _reap_say_lost() {
 	[[ -d $1 ]] && _reap_ignored "$1" || return 0
+	_reap_print_lost "$1"
+}
+
+# _reap_print_lost <worktree> — the same, from the last look at it.
+_reap_print_lost() {
 	(( ! ${#_hidden_held} )) \
 		|| print -r -- "  Removing $1 also deletes changes that git status hides: $(_reap_names 10 "${_hidden_held[@]}")."
 	local -a lost=("${_ignored_held[@]}" "${_ignored_gone[@]}")
@@ -6870,24 +6877,69 @@ _manager_in() {
 # question is whether the directory is gone — so check that, and keep the
 # output instead of discarding it to /dev/null.
 _reap_cleanup() {
-	local wt="$1" force="$2" out keep=""
+	local wt="$1" force="$2" head="$3" out keep="" line nl=$'\n'
 	[[ -n $wt && -d $wt ]] || return 0
 	$force || keep=1
-	out=$(TMUX_DELTA_ASSUME_YES=1 TMUX_DELTA_KEEP_SESSION=1 TMUX_DELTA_KEEP_CHANGES=$keep "${SCRIPTS}/tmux-picker.sh" --delete-wt "wt:${wt}" 2>&1)
+	out=$(TMUX_DELTA_ASSUME_YES=1 TMUX_DELTA_KEEP_SESSION=1 TMUX_DELTA_KEEP_CHANGES=$keep TMUX_DELTA_BRANCH_AT=$head "${SCRIPTS}/tmux-picker.sh" --delete-wt "wt:${wt}" 2>&1)
 	if [[ -d $wt ]]; then
 		print "  worktree survived cleanup: $wt"
-		[[ -n $out ]] && print -r -- "  ${out//$'\n'/$'\n'  }"
+		[[ -n $out ]] && print -r -- "  ${out//$nl/$nl  }"
 		return 1
 	fi
+	for line in ${(f)out}; do
+		[[ $line != 'Branch kept: '* ]] || print -r -- "  $line"
+	done
 	return 0
 }
 
+# _pane_procs <pane> — the processes that closing it is to end: those on its
+# terminal, its own, and all that are below that one.
+_pane_procs() {
+	local info own tty pid ppid
+	info=$(tmux display-message -p -t "$1" '#{pane_pid} #{pane_tty}' 2>/dev/null) || return 0
+	own=${info%% *} tty=${info#* }
+	[[ $own == <2-> ]] || return 0
+	local -aU pids=($own)
+	[[ $tty != /dev/* ]] || pids+=(${=$(ps -o pid= -t "${tty#/dev/}" 2>/dev/null)})
+	local -A below=()
+	ps -A -o pid= -o ppid= 2>/dev/null | while read -r pid ppid; do below[$ppid]+=" $pid"; done
+	local -i i
+	for (( i = 1; i <= ${#pids}; i++ )); do
+		pids+=(${=below[$pids[i]]:-})
+	done
+	print -rl -- $pids
+}
+
+# _wait_gone <pid> ... — give them 5 seconds between them to end. Prints those
+# that still run, and returns 1 if any does or if that cannot be told.
+_wait_gone() {
+	local out pid stat
+	local -a left=()
+	zmodload zsh/datetime
+	local -F end=$(( EPOCHREALTIME + 5 ))
+	while true; do
+		out=$(ps -A -o pid= -o stat= 2>/dev/null) || { print -r -- "$*"; return 1 }
+		left=()
+		print -r -- "$out" | while read -r pid stat; do
+			# A zombie writes nothing.
+			[[ $stat == Z* ]] || (( ! ${@[(Ie)$pid]} )) || left+=($pid)
+		done
+		(( ${#left} )) || return 0
+		(( EPOCHREALTIME < end )) || break
+		sleep 0.1
+	done
+	print -r -- "$left"
+	return 1
+}
+
 # _reap_late <worktree> <HEAD when last judged> — why the worktree must stay
-# after all, now that the member's pane is closed, or nothing. git refuses
-# modified and untracked files itself, but not the rest of this.
+# after all, now that the member's pane is closed: sets _late_why, empty if
+# nothing says so. git refuses modified and untracked files itself, but not the
+# rest of this. Not in a subshell: _reap_print_lost names what this look found.
 _reap_late() {
 	local wt="$1" head
 	local -a why=()
+	typeset -g _late_why=""
 	[[ -n $wt && -d $wt ]] || return 0
 	head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || head=""
 	[[ $head == "$2" ]] || why+=("its HEAD moved")
@@ -6902,7 +6954,7 @@ _reap_late() {
 		(( ! ${#_unread} )) \
 			|| why+=("directories that cannot be read: $(_reap_names 5 "${_unread[@]}")")
 	fi
-	(( ! ${#why} )) || print -r -- "${(j:, :)why}"
+	_late_why=${(j:, :)why}
 }
 
 # _reap_judge <manager> <member> <force> — what reap does with the member as it
@@ -7003,7 +7055,8 @@ _cmd_reap() {
 		return
 	fi
 
-	local wt id why pane user name head
+	local wt id why pane user name head left
+	local -a procs=()
 	if ! $yes; then
 		local -a going=()
 		local -A tasks=()
@@ -7044,7 +7097,11 @@ _cmd_reap() {
 		# death to report (issue #117).
 		apex_member_merge_existing "$manager" "$s" "{\"reaping\":$(date +%s)}" || true
 		pane=$(_reap_own_pane "$manager" "$s")
-		[[ -z $pane ]] || tmux kill-pane -t "$pane" 2>/dev/null
+		procs=()
+		if [[ -n $pane ]]; then
+			$force || procs=(${(f)"$(_pane_procs "$pane")"})
+			tmux kill-pane -t "$pane" 2>/dev/null
+		fi
 
 		# Worktree first, member record second. The record carries
 		# agent_session_id, and that is the only thing `recover` can put a
@@ -7061,17 +7118,37 @@ _cmd_reap() {
 		for id in $(_worktree_sessions "$wt"); do
 			! _session_has_apex_member "$(tmux display-message -p -t "$id" '#S')" || shared=1
 		done
-		if user=$(_worktree_user "$wt" "$s"); then
+		user=$(_worktree_user "$wt" "$s") || user=""
+
+		# What was written while the pane closed. Also before the first of a pair
+		# loses its record, which is what `recover` would bring it back from. Not
+		# where a member that stays has the worktree: that one is at work in it.
+		why=""
+		if ! $force && { [[ -z $user ]] || (( ${done_members[(Ie)$user]} )) }; then
+			# kill-pane does not wait for what ran in the pane to end.
+			if (( ${#procs} )) && ! left=$(_wait_gone $procs); then
+				why="a process from its pane still runs (pid $left). Its worktree, branch and record stay; run reap again once it has ended."
+			else
+				_reap_late "$wt" "$head"
+				[[ -z $_late_why ]] \
+					|| why="its worktree changed while its pane was closed: $_late_why. Its worktree, branch and record stay."
+			fi
+		fi
+
+		if [[ -n $why ]]; then
+			apex_member_merge_existing "$manager" "$s" '{"reaping":null}' || true
+			print -r -- "  Kept $s — $why"
+			continue
+		elif [[ -n $user ]]; then
 			# One that is reaped next takes the worktree along.
 			(( ${done_members[(Ie)$user]} )) || print "  Kept the worktree of $s: $user is using it."
 		elif (( shared )); then
 			print "  Kept the worktree of $s: another member is in the session that goes with it."
-		elif ! $force && why=$(_reap_late "$wt" "$head") && [[ -n $why ]]; then
-			# What was written while the pane closed.
-			apex_member_merge_existing "$manager" "$s" '{"reaping":null}' || true
-			print -r -- "  Kept $s — its worktree changed while its pane was closed: $why. Its worktree, branch and record stay."
-			continue
-		elif _reap_say_lost "$wt"; ! _reap_cleanup "$wt" $force; then
+		elif
+			# Without --force, named from the look that let it go.
+			if $force; then _reap_say_lost "$wt"; elif [[ -d $wt ]]; then _reap_print_lost "$wt"; fi
+			! _reap_cleanup "$wt" $force "$head"
+		then
 			apex_member_merge_existing "$manager" "$s" '{"reaping":null}' || true
 			print "  Kept $s — its record is the only way \`recover\` can reach that work."
 			continue

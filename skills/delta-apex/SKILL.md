@@ -806,9 +806,9 @@ tmux-apex.sh reap --yes        # remove their worktrees and sessions
 ignored files the main tree does not have (ignored directories and regenerated
 files do not count; the dry run names them), changes `git status` is told to
 hide, or a directory it cannot read, printing `HOLD:` and the reason — it removes
-the worktree and deletes the branch, and that is not undoable. A `Kept` line from
-`--yes` means the member changed while it was being reaped: its worktree and
-record are still there. See "After a tmux crash" above before reaching
+the worktree and deletes the branch, and that is not undoable. `Kept X — its
+worktree changed while…` or `Kept X — a process from its pane still runs…` from
+`--yes` means just that: X's worktree and record are still there. See "After a tmux crash" above before reaching
 for `--force`.
 
 `reap` targets members whose session has died or whose PR is already merged or

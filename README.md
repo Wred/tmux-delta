@@ -1448,9 +1448,12 @@ directory that cannot be read. Files that a sparse checkout leaves out do not.
 
 `reap --yes` names what it deletes too. It judges each member again right before
 removing it, and keeps one that changed after the list was printed. Without
-`--force` it looks once more after closing the member's pane, and removes the
-worktree without forcing git: what changed by then stays, with the branch and the
-record, and the line says why.
+`--force` it waits up to 5 seconds after closing the member's pane for what ran
+in it to end, looks once more, and removes the worktree without forcing git: what
+changed by then stays, with the branch and the record, and the line says why. A
+member with a process still running is kept too; one that has left both the
+pane's terminal and its process tree, as a daemon does, is not seen. The branch
+is deleted only if it is still at the commit that was judged.
 
 `reap` and `recover` also never act on a guess about who is alive. A worktree stays
 as long as any live member's record names it, whatever its session is called now,
