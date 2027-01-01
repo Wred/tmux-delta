@@ -368,7 +368,9 @@ apex_member_claim() { rm -f "$(apex_moved_file "$1" "$2")"; }
 # apex_member_remove <manager> <session> — the record, under the lock so that no
 # merge_existing can land between its check and its write, and what goes with it:
 # the inbox, which is not for the next member on this key, and the notes of the
-# keys it had before, and one here that no move followed up.
+# keys it had before, and one here that no move followed up. A move leaves the
+# lock of an inbox there was none of, so that goes without one too. Whoever waits
+# for it then starts over on a new file (apex_lock_acquire).
 apex_member_remove() {
 	setopt localoptions no_err_return
 	local held inbox note
@@ -380,7 +382,7 @@ apex_member_remove() {
 	rm -f "$(apex_member_file "$1" "$2")" $notes
 	if (( held == 0 )); then apex_lock_retire "$(apex_member_lockpath "$1" "$2")"; fi
 	inbox=$(apex_inbox_file "$1" "$2")
-	[[ -f $inbox ]] || return 0
+	[[ -f $inbox || -f $inbox.lock ]] || return 0
 	apex_lock_acquire "$inbox.lock" && held=0 || held=1
 	rm -f "$inbox" "$inbox.handled"
 	if (( held == 0 )); then apex_lock_retire "$inbox.lock"; fi
@@ -396,8 +398,8 @@ apex_member_remove() {
 # about the member, and sees to it that <new> is free.
 #
 # No write may land beside the move, so it holds every lock a writer of either
-# would take: both inboxes, then both records. Nothing else takes two, so the
-# order is only for its own sake. Like other writers it goes on after a timeout.
+# would take: both inboxes, then both records. `check` takes two as well, its
+# inbox and then the record, so keep that order. Like others it goes on after a timeout.
 #
 # The `mv` of the record is the whole move, and everything else only prepares it or
 # cleans up after it, because a hook process can be killed at any point. A note
@@ -445,6 +447,11 @@ apex_member_rekey() {
 		for note in "$APEX_ROOT/$manager/moved"/*(N); do
 			[[ $(<"$note") != "$old" ]] || apex_write_atomic "$note" "$new"
 		done
+	elif [[ -f $from ]] && (( ${#held} == 4 )); then
+		# It failed. The copy of the inbox goes, as an integration would take each
+		# write of it for a new message and `check` again at once (issue #123).
+		# Without all the locks it may not be the copy, and stays.
+		rm -f "$goes" "$goes.handled"
 	fi
 	for lock in $held; do
 		if (( rc == 0 )) && [[ $lock == "$inbox.lock" || $lock == "$(apex_member_lockpath "$manager" "$old")" ]]; then

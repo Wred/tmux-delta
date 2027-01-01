@@ -19,6 +19,14 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   pane shows, and, run from a codex it cannot place, why.
 - A codex whose prompt mentions `--no-daemon` is no longer taken to have the option
   (Linux).
+- pi and opencode members no longer get a message that `check` could not mark as
+  handled, which then arrived a second time. A member whose inbox lock file cannot be
+  written is now reported as having its messages held back, and a member reaped while
+  `pending` runs is no longer counted as one.
+- `recover` no longer lists a live member whose record it could not move to its
+  new name. While such a move keeps failing (disk full, state directory not
+  writable), a message to a member with in-process delivery can take up to 30
+  seconds to arrive.
 - **Another codex session no longer ends a codex manager's role or changes another
   pane's status.** codex 0.180 runs the hooks and commands of all open codex sessions
   in one shared server, as if they came from the pane that started it. Apex now goes by

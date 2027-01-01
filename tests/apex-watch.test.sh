@@ -228,9 +228,12 @@ eq "…and is reported once it is stale" "w:%7#0" \
 	"$(APEX_STARTING_STALE=30 _apex_pending_sig "$MGR")"
 
 # The default is what an unconfigured manager actually gets, so pin the
-# threshold itself rather than only the knob-overridden path.
-member_started 'w:%7' starting 0 -1 899
-eq "the default threshold has not been reached at 899s" "" "$(_apex_pending_sig "$MGR")"
+# threshold itself rather than only the knob-overridden path. An age below a
+# limit grows while the machine is busy, so it keeps 60s clear of it (issue
+# #132); the number itself is pinned separately.
+eq "the default starting threshold is 900s" 900 "$APEX_STARTING_STALE"
+member_started 'w:%7' starting 0 -1 840
+eq "the default threshold has not been reached at 840s" "" "$(_apex_pending_sig "$MGR")"
 member_started 'w:%7' starting 0 -1 901
 eq "…and has at 901s" "w:%7#0" "$(_apex_pending_sig "$MGR")"
 
@@ -348,11 +351,12 @@ reset
 member_attention 'w:%7' 5 5 5
 eq "a freshly delivered attention is not re-reported" "" "$(_apex_pending_sig "$MGR")"
 
+eq "the default attention threshold is 900s" 900 "$APEX_ATTENTION_STALE"
 member_attention 'w:%7' 5 5 901
 eq "…but one still waiting past the threshold is" "w:%7#5" "$(_apex_pending_sig "$MGR")"
 
-member_attention 'w:%7' 5 5 899
-eq "the default threshold has not been reached at 899s" "" "$(_apex_pending_sig "$MGR")"
+member_attention 'w:%7' 5 5 840
+eq "the default threshold has not been reached at 840s" "" "$(_apex_pending_sig "$MGR")"
 
 member_attention 'w:%7' 5 5 60
 eq "…and the knob moves it" "w:%7#5" \
@@ -659,11 +663,12 @@ reset
 member 'w:%7' idle 3 -1
 print -r -- '│ > mid-sentence                       │' > "$PANE_FILE"
 tick >/dev/null                          # records the box
+# Backdated past the grace window, so that only the client input can defer, and
+# 30s short of the 2 x grace cap on that.
+_apex_watch_save "$MGR" "{\"box_since\":$(( $(date +%s) - 90 ))}"
 export CLIENT_ACTIVITY=$(date +%s)
-APEX_WATCH_BOX_GRACE=0
+APEX_WATCH_BOX_GRACE=60
 : > "$KEYS_LOG"
-# GRACE=0 would otherwise deliver immediately; recent client input must not.
-APEX_WATCH_BOX_GRACE=5
 out=$(tick)
 contains "recent client input keeps deferring" "deferring" "$out"
 eq "and clears nothing" "" "$(keys)"
