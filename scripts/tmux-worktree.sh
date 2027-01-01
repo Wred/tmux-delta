@@ -8,6 +8,7 @@ fi
 
 # Source gwt.zsh for worktree creation
 source "$(dirname "$0")/gwt.zsh"
+source "$(dirname "$0")/lib/session-mark.sh"
 
 # Select a worktree via fzf (--print-query to capture typed input)
 # ctrl-x: delete worktree, enter: select worktree
@@ -102,13 +103,13 @@ selected_name=$(basename "$selected" | tr . _)
 tmux_running=$(pgrep tmux)
 
 if [[ -z $TMUX ]] && [[ -z $tmux_running ]]; then
-	tmux new-session -ds "$selected_name" -c "$selected"
+	delta_new_session "$selected_name" "$selected"
 	tmux attach-session -t "$selected_name"
 	exit 0
 fi
 
 if ! tmux has-session -t="$selected_name" 2>/dev/null; then
-	tmux new-session -ds "$selected_name" -c "$selected"
+	delta_new_session "$selected_name" "$selected"
 fi
 
 tmux switch-client -t "$selected_name"

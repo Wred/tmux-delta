@@ -56,6 +56,7 @@ source "${SCRIPTS}/lib/apex-authority.sh"
 source "${SCRIPTS}/lib/apex-profiles.sh"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/agent-default.sh"
+source "${SCRIPTS}/lib/session-mark.sh"
 source "${SCRIPTS}/lib/agent-session.sh"
 source "${SCRIPTS}/lib/claude-box.sh"
 source "${SCRIPTS}/lib/claude-waiting.sh"
@@ -6041,22 +6042,124 @@ _reap_live_pr_state() {
 	fi
 }
 
-# _session_made_in <session> <dir> — was the session made in that directory? tmux
-# keeps the path it was made with, whatever it is called now and wherever its
-# panes are. To be asked while the directory is there: both can be symlinks to it.
-_session_made_in() {
-	local l dir
-	[[ -n $2 ]] || return 1
-	for l in ${(f)"$(tmux list-sessions -F '#{session_name}:#{session_path}' 2>/dev/null)"}; do
-		[[ ${l%%:*} == "$1" ]] || continue
-		dir=${l#*:}
-		[[ -n $dir && ${dir:A} == "${2:A}" ]] && return 0
+# _worktree_sessions <worktree> — the ids of the sessions made for or in it: by
+# tmux-delta's mark, and by the path tmux keeps, whatever they are called now.
+# Both can be symlinks to it.
+_worktree_sessions() {
+	local l id dir mark
+	[[ -n $1 ]] || return 0
+	for l in ${(f)"$(tmux list-sessions -F '#{session_id}:#{session_path}' 2>/dev/null)"}; do
+		id=${l%%:*} dir=${l#*:}
+		mark=$(tmux show-option -t "$id" -qv @delta_session_dir 2>/dev/null)
+		[[ $mark != "${1:A}" && ( -z $dir || ${dir:A} != "${1:A}" ) ]] || print -r -- "$id"
+	done
+}
+
+# _session_made_for <session id> <worktree> <tasks> — did tmux-delta make it for
+# that worktree? The mark says so. A session from before the mark has one only
+# where a spawn made it: the apex manager and the task it put in the session's
+# environment, which has to be one of <tasks> ("issue:1 pr:7").
+_session_made_for() {
+	local id=$1 wt=${2:A} tasks=" $3 " mark dir v
+	mark=$(tmux show-option -t "$id" -qv @delta_session_dir 2>/dev/null)
+	if [[ -n $mark ]]; then
+		[[ $mark == "$wt" ]]
+		return
+	fi
+	dir=$(tmux display-message -p -t "$id" '#{session_path}' 2>/dev/null)
+	[[ -n $dir && ${dir:A} == "$wt" ]] || return 1
+	v=$(tmux show-environment -t "$id" CODING_AGENT_APEX_SESSION 2>/dev/null)
+	[[ $v == CODING_AGENT_APEX_SESSION=?* ]] || return 1
+	v=$(tmux show-environment -t "$id" CODING_AGENT_ISSUE 2>/dev/null)
+	[[ $v != CODING_AGENT_ISSUE=?* || $tasks != *" issue:${v#*=} "* ]] || return 0
+	v=$(tmux show-environment -t "$id" CODING_AGENT_PR 2>/dev/null)
+	[[ $v == CODING_AGENT_PR=?* && $tasks == *" pr:${v#*=} "* ]]
+}
+
+# _pane_runs_editor <pane pid> — is the editor tmux-dev-layout.sh started running
+# there? That script waits for its editor, so it is still there while it runs.
+_pane_runs_editor() {
+	local pid ppid args
+	local -A parent=()
+	local -a scripts=()
+	ps -A -o pid=,ppid=,args= 2>/dev/null | while read -r pid ppid args; do
+		parent[$pid]=$ppid
+		[[ $args != (|*/)zsh\ (|*/)tmux-dev-layout.sh ]] || scripts+=($pid)
+	done
+	for pid in $scripts; do
+		while [[ -n $pid ]] && (( pid > 1 )); do
+			[[ $pid != "$1" ]] || return 0
+			pid=$parent[$pid]
+		done
 	done
 	return 1
 }
 
-# _reap_cleanup <worktree> — tear down a reaped member's worktree, and the session
-# that is called like it. Prints why and returns non-zero if the worktree is still
+# _pane_busy <pane> — what runs in it that closing it would end, or nothing for a
+# shell at its prompt and for the editor tmux-delta started.
+_pane_busy() {
+	local dead pid cmd shell pgid tpgid
+	IFS=: read -r dead pid cmd <<< "$(tmux display-message -p -t "$1" \
+		'#{pane_dead}:#{pane_pid}:#{pane_current_command}' 2>/dev/null)"
+	[[ $dead != 1 ]] || return 0
+	! _pane_runs_editor "$pid" || return 0
+	shell=$(tmux show-option -gqv default-shell 2>/dev/null)
+	if [[ $cmd != (sh|bash|zsh|fish|dash|ash|ksh|mksh|csh|tcsh|nu|elvish|xonsh|pwsh|${shell:t}) ]]; then
+		print -r -- "runs $cmd"
+		return
+	fi
+	# A script goes by the name of its shell. But it has the terminal, and a
+	# shell at its prompt keeps that to itself.
+	read -r pgid tpgid <<< "$(ps -o pgid=,tpgid= -p "$pid" 2>/dev/null)"
+	[[ -z $tpgid ]] || (( tpgid <= 0 || tpgid == pgid )) || print -r -- "runs something in $cmd"
+}
+
+# _session_stays <session id> <worktree> <tasks> [pane ...] — why reap must not
+# close the session that goes with <worktree>, or nothing if it may. The panes
+# given are those of the members being reaped.
+#
+# When in doubt it stays: closing only a member's own pane loses nothing, and
+# what a closed session held is gone.
+_session_stays() {
+	local id=$1 wt=$2 tasks=$3 pane busy
+	shift 3
+	if [[ $(tmux show-option -t "$id" -qv @apex_role 2>/dev/null) == manager ]]; then
+		print -r -- "it is the manager's"
+		return
+	fi
+	if ! _session_made_for "$id" "$wt" "$tasks"; then
+		print -r -- "nothing says tmux-delta made it for this worktree"
+		return
+	fi
+	local -a why=()
+	for pane in ${(f)"$(tmux list-panes -s -t "$id" -F '#{pane_id}' 2>/dev/null)"}; do
+		(( ! ${@[(Ie)$pane]} )) || continue
+		if [[ -n $(tmux show-option -p -t "$pane" -qv @apex_role 2>/dev/null) ]]; then
+			why+=("pane $pane is a member's")
+		else
+			busy=$(_pane_busy "$pane")
+			[[ -z $busy ]] || why+=("pane $pane $busy")
+		fi
+	done
+	(( ! ${#why} )) || print -r -- "${(j:, :)why}"
+}
+
+# _member_task <manager> <member> — "issue:N pr:M", whichever its record has.
+_member_task() {
+	local v
+	v=$(apex_member_get "$1" "$2" issue);     [[ -z $v ]] || print -rn -- "issue:$v "
+	v=$(apex_member_get "$1" "$2" review_pr); [[ -z $v ]] || print -rn -- "pr:$v "
+}
+
+# _reap_own_pane <manager> <member> — its pane, if that is still its own: after a
+# tmux restart another member, or anyone, can have a dead one's pane id.
+_reap_own_pane() {
+	[[ $(_apex_pane_member "$1" "$(_member_pane "$2")") != "$(apex_member_key "$1" "$2")" ]] \
+		|| _member_pane "$2"
+}
+
+# _reap_cleanup <worktree> — tear down a reaped member's worktree. Its sessions are
+# left to _cmd_reap. Prints why and returns non-zero if the worktree is still
 # there afterwards, so the caller can keep the member record rather than orphan it.
 #
 # The exit status of the cleanup itself is not the thing to trust: `gwtrm -f`
@@ -6069,7 +6172,7 @@ _session_made_in() {
 _reap_cleanup() {
 	local wt="$1" out
 	[[ -n $wt && -d $wt ]] || return 0
-	out=$(TMUX_DELTA_ASSUME_YES=1 "${SCRIPTS}/tmux-picker.sh" --delete-wt "wt:${wt}" 2>&1)
+	out=$(TMUX_DELTA_ASSUME_YES=1 TMUX_DELTA_KEEP_SESSION=1 "${SCRIPTS}/tmux-picker.sh" --delete-wt "wt:${wt}" 2>&1)
 	if [[ -d $wt ]]; then
 		print "  worktree survived cleanup: $wt"
 		[[ -n $out ]] && print -r -- "  ${out//$'\n'/$'\n'  }"
@@ -6150,28 +6253,38 @@ _cmd_reap() {
 		return
 	fi
 
+	local wt id why pane user
 	if ! $yes; then
+		local -a going=()
+		local -A tasks=()
+		for s in "${done_members[@]}"; do
+			going+=($(_reap_own_pane "$manager" "$s"))
+			wt=$(apex_member_get "$manager" "$s" worktree)
+			[[ -z $wt ]] || tasks[$wt]+=$(_member_task "$manager" "$s")
+		done
+		for wt in ${(k)tasks}; do
+			for id in $(_worktree_sessions "$wt"); do
+				why=$(_session_stays "$id" "$wt" "$tasks[$wt]" $going)
+				[[ -z $why ]] \
+					|| print "  Session $(tmux display-message -p -t "$id" '#S') would stay open: $why."
+			done
+		done
 		print "\n${#done_members} member(s) finished. Re-run with --yes to remove their worktrees and sessions."
 		return
 	fi
 
-	local wt session user
-	local -a made=()
+	local -aU gone=()
+	local -A tasks=()
+	local -i shared
 	for s in "${done_members[@]}"; do
 		wt=$(apex_member_get "$manager" "$s" worktree)
-		# The session of a member goes with its worktree, but only if it was made for
-		# it. The one in its key is the one its pane is in now, and that can be one of
-		# the human's, with the pane joined into it.
-		session=$(_member_session "$s")
-		if _session_made_in "$session" "$wt"; then made+=("$session" "$wt"); else session=""; fi
+		[[ -z $wt ]] || tasks[$wt]+=$(_member_task "$manager" "$s")
 
 		# Before the pane goes: from here until the record does, it is not a
 		# death to report (issue #117).
 		apex_member_merge_existing "$manager" "$s" "{\"reaping\":$(date +%s)}" || true
-		# Only its own: after a tmux restart another member, or anyone, can have a
-		# dead one's pane id.
-		[[ $(_apex_pane_member "$manager" "$(_member_pane "$s")") != "$(apex_member_key "$manager" "$s")" ]] \
-			|| tmux kill-pane -t "$(_member_pane "$s")" 2>/dev/null
+		pane=$(_reap_own_pane "$manager" "$s")
+		[[ -z $pane ]] || tmux kill-pane -t "$pane" 2>/dev/null
 
 		# Worktree first, member record second. The record carries
 		# agent_session_id, and that is the only thing `recover` can put a
@@ -6182,17 +6295,23 @@ _cmd_reap() {
 		# Only clean up the shared worktree once no other apex member (e.g. a
 		# worker, if we just reaped a reviewer) is at work in it. Its record says
 		# so, and not the name of the session, which may have been renamed since a
-		# dead member's key was made. Nor while one is in the session that goes too:
-		# its own, or the one called like the worktree, which the picker kills.
+		# dead member's key was made. Nor while one is in a session of the
+		# worktree.
+		shared=0
+		for id in $(_worktree_sessions "$wt"); do
+			! _session_has_apex_member "$(tmux display-message -p -t "$id" '#S')" || shared=1
+		done
 		if user=$(_worktree_user "$wt" "$s"); then
 			# One that is reaped next takes the worktree along.
 			(( ${done_members[(Ie)$user]} )) || print "  Kept the worktree of $s: $user is using it."
-		elif _session_has_apex_member "$session" || _session_has_apex_member "${${wt:t}//./_}"; then
+		elif (( shared )); then
 			print "  Kept the worktree of $s: another member is in the session that goes with it."
 		elif ! _reap_cleanup "$wt"; then
 			apex_member_merge_existing "$manager" "$s" '{"reaping":null}' || true
 			print "  Kept $s — its record is the only way \`recover\` can reach that work."
 			continue
+		else
+			gone+=("$wt")
 		fi
 
 		apex_member_remove "$manager" "$s"
@@ -6201,11 +6320,18 @@ _cmd_reap() {
 	done
 
 	# Last, because the two halves of a pair can have a session each, and the
-	# worktree only goes with the second. "=", or one whose name only begins with
-	# this would do.
-	for session wt in "${made[@]}"; do
-		[[ -d $wt ]] || _session_has_apex_member "$session" \
-			|| tmux kill-session -t "=$session" 2>/dev/null || true
+	# worktree only goes with the second. By id: another session can have taken
+	# a name by now.
+	for wt in $gone; do
+		[[ -n $wt && ! -d $wt ]] || continue
+		for id in $(_worktree_sessions "$wt"); do
+			why=$(_session_stays "$id" "$wt" "$tasks[$wt]")
+			if [[ -n $why ]]; then
+				print "  Left session $(tmux display-message -p -t "$id" '#S') open: $why."
+			else
+				tmux kill-session -t "$id" 2>/dev/null || true
+			fi
+		done
 	done
 }
 
@@ -6538,7 +6664,7 @@ _cmd_recover() {
 		# extra-pane width the picker uses.
 		local pct=$DELTA_AGENT_PANE_PCT_EXTRA
 		if ! _session_alive "$session"; then
-			tmux new-session -ds "$session" -c "$wt" 2>/dev/null \
+			delta_new_session "$session" "$wt" 2>/dev/null \
 				|| { print -u2 "recover: could not create session '$session'"; continue }
 			_apex_session_label "$session" "$wt" "$pr"
 			pct=$DELTA_AGENT_PANE_PCT_NEW

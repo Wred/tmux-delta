@@ -5,6 +5,11 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **`reap` closes fewer sessions.** Never the manager's, none of your own, and
+  none where a program or script of yours is running; it names those and says
+  why. tmux-delta now marks the sessions it makes. Sessions from before that are
+  closed only if an apex spawn made them in the worktree for the task being
+  reaped; close any other by hand.
 - **Apex no longer types into Claude Code.** Pings to a Claude manager, and `send`
   and pair relays to a Claude member, used to go through the input box, where they
   could be spliced into or clear a draft. They are now delivered in-process by a
