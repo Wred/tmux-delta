@@ -520,10 +520,19 @@ three very different situations apart (issue #63):
 | `attention(unknown)` | Neither a dialog nor a ready input box could be recognised. | `tmux capture-pane -p -t <member>` and look. Do not read it as fine. |
 | `attention(dialog)` | pi only: blocked on a dialog (`ctx.ui.confirm/select/input/…`) the agent itself reported. A fact, not a pane reading. | The ping quotes the dialog's title and kind, e.g. `Dialog: Allow rm -rf build? (confirm)`. Answer it in its pane. |
 
-For claude, codex and opencode the reason is read off the pane live, so it is
-a heuristic on rendered text, not a fact: `unknown` genuinely means unknown and
-never gets rounded down to `idle`. A pi member reports its own facts instead
-(issue #87), and its record and `status --json` carry them:
+For codex and opencode the reason is read off the pane live, so it is a
+heuristic on rendered text, not a fact: `unknown` genuinely means unknown and
+never gets rounded down to `idle`. For claude, `permission-prompt` and `idle` are
+what its hooks reported (issue #111), and only the rest is read off the pane. The
+ping quotes the tool and its input, or the question and its options, and names the
+subagent if one is asking. `status` shows a prompt at once, the ping follows after
+about six seconds. An approved prompt can still read as open while its tool runs
+if a subagent asked, so look at the pane before answering one that seems old.
+`status --json` has them under `claude`: `prompts` (`{id, agent, tool, title,
+since}`, oldest first) and `notice` (`{kind, title, since}`).
+
+A pi member reports its own facts (issue #87), and its record and `status --json`
+carry them:
 
 | Member field | Set by |
 |--------------|--------|

@@ -204,21 +204,22 @@ _apex_member_write() {
 	apex_write_atomic "$file" "$merged"
 }
 
-# apex_member_merge <manager> <session> <json-object>
-# Shallow-merges the object into the member record, creating it if absent.
+# apex_member_merge <manager> <session> <json-object> [<jq-filter>]
+# Shallow-merges the object into the member record, creating it if absent, and
+# then runs the filter over the result, for a change that depends on what is there.
 apex_member_merge() {
 	setopt localoptions no_err_return
 	local manager="$1" session="$2" patch="$3" file lock rc held
 	file=$(apex_member_file "$manager" "$session")
 	lock=$(apex_member_lockpath "$manager" "$session")
 	_apex_member_lock "$manager" "$session" && held=0 || held=1
-	_apex_member_write "$file" "$patch"
+	_apex_member_write "$file" "$patch" "${4:-.}"
 	rc=$?
 	if (( held == 0 )); then apex_lock_release "$lock"; fi
 	return $rc
 }
 
-# apex_member_merge_bump <manager> <session> <json-object>
+# apex_member_merge_bump <manager> <session> <json-object> [<jq-filter>]
 # Merges the patch and increments seq in the same critical section, printing the
 # new seq. Bumping outside the lock let two hook processes read the same seq and
 # both claim it, so a settle callback armed for one turn could match another's.
@@ -228,7 +229,7 @@ apex_member_merge_bump() {
 	file=$(apex_member_file "$manager" "$session")
 	lock=$(apex_member_lockpath "$manager" "$session")
 	_apex_member_lock "$manager" "$session" && held=0 || held=1
-	if _apex_member_write "$file" "$patch" '.seq = ((.seq // 0) + 1)'; then
+	if _apex_member_write "$file" "$patch" "${4:-.} | .seq = ((.seq // 0) + 1)"; then
 		rc=0
 		# Read back inside the critical section: outside it, a concurrent bump
 		# could land first and we would report a seq we do not own.
