@@ -1066,13 +1066,16 @@ contains "is reaped" "Reaped Gf:$WP" "$(reap)"
 eq "the other session is left alone" Gf-notes "$(tmux list-sessions -F '#S' | grep -x Gf-notes || true)"
 drop Gf-notes rev-gf
 
+# made <session> <dir> — mark it as one tmux-delta made for that directory.
+made() { tmux set-option -t "=$1:" @delta_session_dir "${2:A}" }
 # rooted <worktree> <session>… — a pair in sessions made in their worktree, each
-# with an editor pane, and then renamed to now-<session>.
+# marked as tmux-delta's and with an editor pane, and then renamed to now-<session>.
 rooted() {
 	in_worktree "$1"
 	WT=$TREE pair "${@[2,-1]}"
 	local s
 	for s in "${@[2,-1]}"; do
+		made "$s" "$TREE"
 		tmux split-window -d -t "=$s:" -c "$TREE"
 		tmux rename-session -t "=$s" "now-$s"
 	done
@@ -1138,6 +1141,7 @@ done
 
 print "\na dead member whose pane was joined into the session of another one"
 rooted tree-gs Gs
+tmux kill-pane -t "$RP"
 alone "now-Gs:$RP"
 GS=$TREE
 tmux new-session -d -s host -x 200 -y 50 -c "$WT"
@@ -1155,6 +1159,7 @@ print "\na session made in the worktree by way of a symlink"
 in_worktree tree-gt
 WT="$TMPROOT/link/tree-gt" pair Gt
 patch "Gt:$WP" ".worktree = \"$TREE\""
+made Gt "$TMPROOT/link/tree-gt"
 tmux split-window -d -t "=Gt:" -c "$TREE"
 tmux kill-pane -t "$WP"; tmux kill-pane -t "$RP"; alone "Gt:$RP"
 reap >/dev/null
