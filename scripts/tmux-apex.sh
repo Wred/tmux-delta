@@ -204,9 +204,10 @@ _apex_pane_member() {
 
 # _member_alive_elsewhere <manager> <member> — the member's pane is there under
 # another session name: its session was renamed, or it was moved to another one,
-# and nothing has moved its record yet. Only for asking whether its agent is dead
-# (the watcher, _member_facts, the last look of recover), which should change
-# nothing. Whoever has something for it calls _apex_member_current.
+# and nothing has moved its record yet. Only for asking whether it is there or its
+# agent is dead (the watcher, _member_facts, and recover, for its plan and again
+# before it acts), which should change nothing. Whoever has something for it calls
+# _apex_member_current.
 #
 # Yes too when the pane may be its own or another member's: what follows from "no"
 # is a second agent in its worktree, or the worktree removed. And when its record
@@ -6906,7 +6907,8 @@ _cmd_recover() {
 			continue
 		fi
 		exited=""
-		if _member_alive "$s"; then
+		# Alive under another name too, when its record could not be moved there.
+		if _member_alive "$s" || _member_alive_elsewhere "$manager" "$s"; then
 			_member_agent_exited "$manager" "$s" || continue
 			exited=$(_member_pane "$s")
 		fi
@@ -7039,7 +7041,6 @@ _cmd_recover() {
 			print -u2 "recover: could not create an agent pane in '$session'"
 			continue
 		fi
-		tmux set-option -t "$session" @agent_pane "$pane" 2>/dev/null
 
 		# `reap` compares spawned_at with when the member's PR closed, so it
 		# stays the original one: a PR that merged while the member was down is
@@ -7062,6 +7063,8 @@ _cmd_recover() {
 			print -u2 "recover: could not move the record of $old_key to its new pane (is the disk full?). It is as it was; try again."
 			continue
 		fi
+		# Only now, with the pane there to stay.
+		tmux set-option -t "$session" @agent_pane "$pane" 2>/dev/null
 		# The old pane keeps its scrollback but stops being the member.
 		[[ -n $exited ]] && _apex_pane_release "$exited"
 		[[ -z ${_APEX_SET_ASIDE[$new_key]:-} ]] \
