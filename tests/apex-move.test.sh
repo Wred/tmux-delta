@@ -742,16 +742,24 @@ drop Ed Edr
 print "\na move that has no room for the inbox"
 pair Ee Eer
 apex send "Ee:$WP" "unread" >/dev/null
-lib 'cp() { return 1 }; _apex_member_move mgr "$1" "$2"' "Ee:$WP" "Ee2:$WP" >/dev/null 2>&1 || true
+lib 'ln() { return 1 }; cp() { return 1 }; _apex_member_move mgr "$1" "$2"' "Ee:$WP" "Ee2:$WP" >/dev/null 2>&1 || true
 eq "does not happen" "Ee:$WP" "$(records Ee Ee2)"
 eq "and the message is still there" unread "$(read_inbox "Ee:$WP")"
 # Nor when a dead member is on the new key and cannot be set aside.
 jq -c '.issue = "88"' "$MEMBERS/Ee:$WP.json" > "$MEMBERS/Ee2:$WP.json"
 command mv "$(inbox "Ee:$WP")" "$(inbox "Ee2:$WP")"
 command rm -f "$(inbox "Ee:$WP").handled"
-lib 'cp() { return 1 }; _apex_member_move mgr "$1" "$2"' "Ee:$WP" "Ee2:$WP" >/dev/null 2>&1 || true
+lib 'ln() { return 1 }; cp() { return 1 }; _apex_member_move mgr "$1" "$2"' "Ee:$WP" "Ee2:$WP" >/dev/null 2>&1 || true
 eq "a dead member there is not overwritten" "1 88" "$(of "Ee:$WP" .issue) $(of "Ee2:$WP" .issue)"
 drop Ee Eer
+
+print "\na move on a file system without hard links"
+pair Eg Egr
+apex send "Eg:$WP" "read" >/dev/null; read_inbox "Eg:$WP" >/dev/null
+apex send "Eg:$WP" "unread" >/dev/null
+lib 'ln() { return 1 }; _apex_member_move mgr "$1" "$2"' "Eg:$WP" "Eg2:$WP" >/dev/null 2>&1 || true
+eq "takes the inbox along too" "Eg2:$WP unread" "$(records Eg Eg2) $(read_inbox "Eg2:$WP")"
+drop Eg Eg2 Egr
 
 print "\na disk that is full"
 pair Ef Efr
@@ -809,7 +817,8 @@ lookup() {
 	for from to in "Fz:%901" "Fy:%901" "Fy:%901" "Fz:%901"; do
 		for at in {1..40}; do
 			rm -rf "${root:?}"/moved "${root:?}"/moved-at-*(N) "${root:?}"/members/F[yz]:%901.json(N)
-			mkdir -p "$root/members"
+			# inbox too, as taking its lock would.
+			mkdir -p "$root/members" "$root/inbox"
 			print "{\"agent\":\"claude\"}" > "$root/members/$to.json"
 			# There before, so that each of the keys leads to the other.
 			apex_member_rekey mgr "$to" "$from" >/dev/null 2>&1
@@ -1172,8 +1181,10 @@ no_room() {
 		command rm -rf "$APEX_ROOT/mgr/moved"; print > "$APEX_ROOT/mgr/moved"
 	else
 		print -r -- "#!/bin/sh
-rm -f '$BIN/cp'; exit 1" > "$BIN/cp"
-		chmod +x "$BIN/cp"
+exit 1" > "$BIN/ln"
+		print -r -- "#!/bin/sh
+rm -f '$BIN/ln' '$BIN/cp'; exit 1" > "$BIN/cp"
+		chmod +x "$BIN/ln" "$BIN/cp"
 	fi
 }
 for what in inbox note; do
@@ -1288,16 +1299,22 @@ lib 'apex_member_rekey mgr "$1" "$2"' "Hg:$WP" "now-hg:$WP" >/dev/null 2>&1 || t
 eq "leaves its inbox" unread "$(read_inbox "now-hg:$WP")"
 drop now-hg Hgr
 
-# When a lock could not be had, what is under the new key may not be the copy.
-print "\na move that fails without its locks keeps what is under the new key"
+# When a lock could not be had, what is under either key may be another move's.
+print "\na move that cannot have all its locks"
 pair Hf Hfr
 apex send "Hf:$WP" "unread" >/dev/null
 tmux rename-session -t "=Hf" now-hf
-no_room note
-lib 'apex_lock_acquire() { return 1 }; _apex_member_move mgr "$1" "$2"' "Hf:$WP" "now-hf:$WP" >/dev/null 2>&1 || true
-eq "the copy is kept" yes "$(made_of "$(inbox "now-hf:$WP")")"
-eq "and the message is where it was" unread "$(read_inbox "now-hf:$WP")"
-can_move
+print another > "$(inbox "now-hf:$WP")"
+for lock in '*/.rekey.lock' "*/inbox/Hf:$WP.*" "*/inbox/now-hf:$WP.*" "*/.Hf:$WP.*" "*/.now-hf:$WP.*"; do
+	eq "fails without $lock" "failed, 0 held" "$(lib 'not=$3
+		functions[_acquire]=$functions[apex_lock_acquire]
+		apex_lock_acquire() { [[ $1 != ${~not} ]] && _acquire "$@" }
+		_apex_member_move mgr "$1" "$2" && print -n moved || print -n failed
+		print ", ${#APEX_LOCK_FD} held"' "Hf:$WP" "now-hf:$WP" "$lock")"
+done
+eq "the record is where it was" "Hf:$WP" "$(records Hf now-hf)"
+eq "what is under the new key is not touched" another "$(<"$(inbox "now-hf:$WP")")"
+eq "the message arrives" unread "$(read_inbox "now-hf:$WP")"
 drop now-hf Hfr
 
 print "\na recover of a live member that cannot be moved"
@@ -1345,6 +1362,135 @@ tmux kill-session -t "=now-he"
 contains "takes it" "Reaped now-he:$WP" "$(reap)"
 eq "and leaves no lock of its inbox" "" "$(print -r -- "$APEX_ROOT"/mgr/inbox/*-he:"$WP".jsonl*(ND:t))"
 drop rev-he
+
+# ─── a move that hangs (issue #143) ──────────────────────────────────
+
+# A process stops between two steps, until another one is done. UNTIL is, for lib
+# too, `until_any <file>…`: wait until one of them is there, but not forever.
+UNTIL='until_any() {
+	local i f
+	for i in {1..600}; do
+		for f in "$@"; do [[ ! -e $f ]] || return 0; done
+		sleep 0.05
+	done
+}
+'
+eval "$UNTIL"
+H="$TMPROOT/hung"
+# unread <session> — a member with an unread message, its session renamed to
+# now-<session> and its record not moved yet.
+unread() {
+	pair "$1" "rev-$1"
+	apex send "$1:$WP" "unread" >/dev/null
+	tmux rename-session -t "=$1" "now-$1"
+	command rm -rf "$H"; mkdir -p "$H"
+}
+# arrives <session> [<text>] — what was sent is there, once, and so is the member.
+arrives() {
+	eq "the message arrives" "${2:-unread}" "$(read_inbox "now-$1:$WP")"
+	eq "once" "" "$(read_inbox "now-$1:$WP")$(read_inbox "$1:$WP")"
+	eq "one record, under the new name" "now-$1:$WP" "$(records "$1" "now-$1")"
+	drop "now-$1" "rev-$1"
+}
+
+print "\na move that hangs after its copy and then fails, and a second one meanwhile"
+unread Ia
+( lib "$UNTIL"'H=$3; functions[_write]=$functions[apex_write_atomic]
+	apex_write_atomic() {
+		[[ $1 == */moved/* ]] || { _write "$@"; return }
+		touch "$H/hangs"; until_any "$H/copied" "$H/second"
+		return 1
+	}
+	_apex_member_move mgr "$1" "$2"' "Ia:$WP" "now-Ia:$WP" "$H" >/dev/null 2>&1 || true
+	touch "$H/first" ) &
+until_any "$H/hangs"
+# It has its copy and is about to move the record when the first one cleans up.
+lib "$UNTIL"'old=$1 H=$3 APEX_LOCK_WAIT=1
+	mv() {
+		[[ $2 != */members/$old.json ]] || { touch "$H/copied"; until_any "$H/first" }
+		command mv "$@"
+	}
+	_apex_member_move mgr "$1" "$2"' "Ia:$WP" "now-Ia:$WP" "$H" >/dev/null 2>&1 || true
+touch "$H/second"
+wait
+arrives Ia
+
+print "\na move that hangs before it clears the new key, and a second one meanwhile"
+unread Ib
+lib "$UNTIL"'new=$2 H=$3
+	rm() {
+		[[ -e $H/hangs || "$*" != *"/inbox/$new.jsonl "* ]] || { touch "$H/hangs"; until_any "$H/second" }
+		command rm "$@"
+	}
+	_apex_member_move mgr "$1" "$2"' "Ib:$WP" "now-Ib:$WP" "$H" >/dev/null 2>&1 &
+until_any "$H/hangs"
+lib 'APEX_LOCK_WAIT=1; _apex_member_move mgr "$1" "$2"' "Ib:$WP" "now-Ib:$WP" >/dev/null 2>&1 || true
+touch "$H/second"
+wait
+arrives Ib
+
+# The sender waits for the inbox, and then stores the message without its lock.
+for had in "an inbox" "no inbox"; do
+	print "\na move that hangs before the record has its new name, and a send meanwhile, to a member with $had"
+	unread Ic
+	[[ $had == an* ]] || command rm -f "$(inbox "Ic:$WP")"
+	lib "$UNTIL"'old=$1 H=$3
+		mv() {
+			[[ $2 != */members/$old.json ]] || { touch "$H/hangs"; until_any "$H/sent" }
+			command mv "$@"
+		}
+		_apex_member_move mgr "$1" "$2"' "Ic:$WP" "now-Ic:$WP" "$H" >/dev/null 2>&1 &
+	until_any "$H/hangs"
+	lib 'APEX_LOCK_WAIT=1; _inbox_put mgr "$1" mgr "[apex from:mgr] sent meanwhile"' "Ic:$WP" \
+		&& ok "the send says it is stored" || bad "the send says it is stored" "returned $?"
+	touch "$H/sent"
+	wait
+	arrives Ic "${${had:#no*}:+unread
+}sent meanwhile"
+done
+
+print "\na move while another one of the same manager hangs"
+unread Id
+lib "$UNTIL"'H=$1; apex_lock_acquire "$(apex_dir mgr)/.rekey.lock"; touch "$H/hangs"; until_any "$H/second"' "$H" &
+until_any "$H/hangs"
+eq "does not happen" failed \
+	"$(lib 'APEX_LOCK_WAIT=1; _apex_member_move mgr "$1" "$2" && print moved || print failed' "Id:$WP" "now-Id:$WP")"
+eq "the record stays" "Id:$WP" "$(records Id now-Id)"
+# What was typed into the old pane is gone all the same, and no key changes.
+lib 'APEX_LOCK_WAIT=1; _apex_member_move mgr "$1" "$1"' "Id:$WP" >/dev/null 2>&1 || true
+eq "a new pane with the same key is noted" number "$(of "Id:$WP" '.pane_since | type')"
+touch "$H/second"
+wait
+arrives Id
+
+# ─── recover in a renamed session (issue #143) ───────────────────────
+
+print "\na recover of a renamed member whose move failed before"
+pair Ie rev-ie
+apex send "Ie:$WP" "unread" >/dev/null
+tmux rename-session -t "=Ie" now-ie
+kill_agent "$WP"
+no_room inbox
+apex recover --yes >/dev/null 2>&1 || true
+eq "makes no session under the old name" now-ie "$(sessions now-ie Ie)"
+W=$(records Ie now-ie)
+eq "the member is in the renamed one" "now-ie:${W#*:} ${W#*:}" "$W $(pane "${W#*:}")"
+eq "with its message" unread "$(read_inbox "$W")"
+drop now-ie Ie rev-ie
+
+print "\na session renamed after recover made its plan"
+pair If rev-if
+kill_agent "$WP"
+# The plan looks at the other panes of the session last.
+EDITOR_PANE=$(tmux split-window -d -t "=If:" -P -F '#{pane_id}')
+print -r -- "'$REAL_TMUX' -S '$SOCK' rename-session -t '=If' now-if" > "$TMPROOT/hook"
+print -r -- "show-option -p -t $EDITOR_PANE -qv @apex_task" > "$TMPROOT/on"
+apex recover --yes >/dev/null 2>&1 || true
+[[ ! -e $TMPROOT/on ]] && ok "renamed meanwhile" || bad "renamed meanwhile" "hook never ran"
+eq "makes no session under the old name either" now-if "$(sessions now-if If)"
+W=$(records If now-if)
+eq "the member is in the renamed one" "now-if:${W#*:} ${W#*:}" "$W $(pane "${W#*:}")"
+drop now-if If rev-if
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

@@ -2419,7 +2419,8 @@ typeset -gA _APEX_SET_ASIDE
 # its read position, and what the records of its pair say about it, a deferred
 # relay and its timer included. The only way a key changes (issue #119): because
 # its session was renamed or its pane moved (_apex_member_current), or because it
-# has a new pane (relink, recover). 1 when there is no such member, or no longer.
+# has a new pane (relink, recover). 1 when there is no such member, or no longer, or
+# when it could not be moved and is as it was.
 #
 # A new pane can have the old one's key, after a tmux server restart. Then there
 # is nothing to move, but the rest holds: what was typed into the old pane is
@@ -2430,8 +2431,9 @@ typeset -gA _APEX_SET_ASIDE
 # so it is set aside under a key of its own, never overwritten.
 #
 # One move at a time, so that when both halves of a pair move together the second
-# finds what the first wrote. Only this takes the rekey lock, and always before an
-# inbox's or a member's.
+# finds what the first wrote, and so that what was found under <new> is still what
+# is set aside. Without the lock nothing moves (see apex_member_rekey). Only this
+# takes the rekey lock, and always before an inbox's or a member's.
 _apex_member_move() {
 	setopt localoptions no_err_return
 	local manager="$1" old="$2" new="$3" patch="${4:-}" filter="${5:-.}"
@@ -2439,6 +2441,7 @@ _apex_member_move() {
 	# A rename is the one move that keeps the pane.
 	[[ ${old%%:*} != "${new%%:*}" ]] || filter="($filter) | .pane_since = $(date +%s)"
 	apex_lock_acquire "$rekey" && locked=1 || locked=0
+	(( locked )) || [[ $old == "$new" ]] || return 1
 	# Asked under the lock: the record under <new> may be this very member, moved
 	# by another hook while this one waited.
 	if [[ -f $(apex_member_file "$manager" "$old") ]]; then
@@ -6768,6 +6771,16 @@ _apex_wait_for_agent() {
 	return 1
 }
 
+# _recover_session <member> <pane> — the session to bring a member back in. <pane>
+# is the one its agent exited in, "" when that is gone. Its session can have been
+# renamed and the record not have moved: that failed, or nothing has looked since.
+# One made under the old name would be beside it (issue #143).
+_recover_session() {
+	local now=""
+	[[ -z $2 ]] || _member_alive "$1" || now=$(tmux display-message -p -t "$2" '#S' 2>/dev/null) || now=""
+	print -r -- "${now:-$(_member_session "$1")}"
+}
+
 # _apex_continue_resumed <manager> <member> <pane> — tell a just-resumed agent
 # to carry on (issue #42).
 #
@@ -6913,7 +6926,7 @@ _cmd_recover() {
 		profile=$(apex_member_get "$manager" "$s" profile)
 		issue=$(apex_member_get "$manager" "$s" issue)
 		pr=$(apex_member_get "$manager" "$s" review_pr)
-		session=$(_member_session "$s")
+		session=$(_recover_session "$s" "$exited")
 
 		if [[ -z $wt || ! -d $wt ]]; then
 			print "  $s  — SKIP: worktree gone (${wt:-<unrecorded>}); nothing to recover into"
@@ -7007,6 +7020,7 @@ _cmd_recover() {
 			print "Skipped $old_key: its pane has an agent again"
 			continue
 		fi
+		session=$(_recover_session "$old_key" "$exited")
 
 		# Pane width follows the shape of the session, so a recovered layout is
 		# the layout the human is used to: a session we just made gets the
@@ -7049,7 +7063,7 @@ _cmd_recover() {
 			"{\"status\":\"starting\",\"recovered_at\":$now}" || true
 		if [[ $(apex_member_key "$manager" "$old_key") != "$new_key" ]]; then
 			tmux kill-pane -t "$pane" 2>/dev/null
-			print -u2 "recover: could not move the record of $old_key to its new pane (is the disk full?). It is as it was; try again."
+			print -u2 "recover: could not move the record of $old_key to its new pane (is the disk full, or another move stuck?). It is as it was; try again."
 			continue
 		fi
 		# Only now, with the pane there to stay.

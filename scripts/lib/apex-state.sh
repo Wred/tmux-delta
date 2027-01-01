@@ -167,7 +167,8 @@ apex_lock_retire() {
 
 # _apex_lockdir_acquire <lockdir> — fallback for a zsh built without zsh/system.
 #
-# mkdir is an atomic create-exclusive, so the acquire itself is sound; what it
+# mkdir is an atomic create-exclusive, so the acquire itself is sound (but not with
+# the one of uutils coreutils 0.10.0, which can succeed for two, issue #143); what it
 # cannot do safely is recover a lock whose holder died, for the reason in the
 # block comment above. So it never steals one. A wedged lock therefore costs
 # each later writer one $APEX_LOCK_WAIT stall and then an unlocked write with a
@@ -392,20 +393,28 @@ apex_member_remove() {
 # Moves a member's own state from one key to another: its record, merged with the
 # object and run through the filter on the way, and its inbox with the position
 # up to which it was read. Returns 1 when there is no record under <old>, which is
-# also what the second of two callers finds. Whatever is under <new> is replaced.
+# also what the second of two callers finds, and when it could not be moved.
+# Whatever is under <new> is replaced.
 #
 # For _apex_member_move in tmux-apex.sh, which also does what other records say
 # about the member, and sees to it that <new> is free.
 #
 # No write may land beside the move, so it holds every lock a writer of either
-# would take: both inboxes, then both records. Nothing else takes two, so the
-# order is only for its own sake. Like other writers it goes on after a timeout.
+# would take: both inboxes, then both records. `check` takes two as well, its
+# inbox and then the record, so keep that order. Unlike a writer, it does not go on
+# after a timeout: of two moves side by side, one clears what the other has just
+# made, and the messages are gone (issue #143). Nothing is lost by not moving, and
+# the member's next hook tries again.
+#
+# The writers do go on, so the inbox is not copied but gets a second name, and is
+# made first when there is none. Then what a sender appends under the old one, while
+# this hangs, is under the new one too. A copy is for a file system without hard links.
 #
 # The `mv` of the record is the whole move, and everything else only prepares it or
 # cleans up after it, because a hook process can be killed at any point. A note
 # counts only without a record beside it, and an inbox only at the key of its
 # member. So until the `mv` the member has all it had under <old>, and what is under
-# <new> is a copy that the next attempt replaces. After it the member has all of it
+# <new> is only what the next attempt replaces. After it the member has all of it
 # under <new>, and what is left under <old> is nobody's, until a registration or
 # another move clears it. At every moment it has one key, and a writer that waited
 # for a lock finds out which by asking again (_apex_member_take, _inbox_take).
@@ -424,12 +433,17 @@ apex_member_rekey() {
 	local -a held=()
 	for lock in "$inbox.lock" "$goes.lock" \
 		"$(apex_member_lockpath "$manager" "$old")" "$(apex_member_lockpath "$manager" "$new")"; do
-		apex_lock_acquire "$lock" && held=("$lock" $held)
+		if ! apex_lock_acquire "$lock"; then
+			for lock in $held; do apex_lock_release "$lock"; done
+			return 1
+		fi
+		held=("$lock" $held)
 	done
 	if [[ -f $from ]]; then
 		rm -f "$goes" "$goes.handled"
 		rc=0
-		[[ ! -f $inbox ]] || cp "$inbox" "$goes" || rc=1
+		[[ -f $inbox ]] || { : >> "$inbox" } 2>/dev/null || rc=1
+		(( rc )) || ln "$inbox" "$goes" 2>/dev/null || cp "$inbox" "$goes" || rc=1
 		[[ ! -f $inbox.handled ]] || cp "$inbox.handled" "$goes.handled" || rc=1
 		# A full disk: the member stays where it is, whole.
 		(( rc )) || apex_write_atomic "$note" "$new" || rc=1
@@ -447,10 +461,9 @@ apex_member_rekey() {
 		for note in "$APEX_ROOT/$manager/moved"/*(N); do
 			[[ $(<"$note") != "$old" ]] || apex_write_atomic "$note" "$new"
 		done
-	elif [[ -f $from ]] && (( ${#held} == 4 )); then
-		# It failed. The copy of the inbox goes, as an integration would take each
-		# write of it for a new message and `check` again at once (issue #123).
-		# Without all the locks it may not be the copy, and stays.
+	elif [[ -f $from ]]; then
+		# It failed. The inbox goes from the new key, where an integration would take
+		# each attempt for a new message and `check` again at once (issue #123).
 		rm -f "$goes" "$goes.handled"
 	fi
 	for lock in $held; do

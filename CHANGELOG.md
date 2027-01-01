@@ -5,6 +5,11 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **A message to a member whose session is renamed, or that is recovered, no longer
+  gets lost when that hangs for a few seconds.** A second attempt now leaves the member
+  as it is, instead of going on beside the first one.
+- `recover` brings a member whose agent has exited back in the session its pane is in.
+  After a rename it could make a second session, under the old name.
 - `recover` no longer lists a live member whose record it could not move to its
   new name. While such a move keeps failing (disk full, state directory not
   writable), a message to a member with in-process delivery can take up to 30
