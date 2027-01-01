@@ -435,6 +435,48 @@ for change in ignored tracked; do
 	command rm -f on-kill.ran
 done
 
+print "\na pair, and the first is kept once its pane has closed"
+for change in running commit; do
+	worktree
+	member %2 "$WT"
+	case $change in
+		running) agent ""; print -r -- "kill -HUP $AGENT" > on-kill ;;
+		commit)  print -r -- "git -C '$WT' commit -q --allow-empty -m late && git -C '$WT' push -q origin 'b$N' 2>/dev/null" > on-kill ;;
+	esac
+	out=$(reap --yes)
+	contains "$change: the second is kept for the first" "Kept team:%2 — it has the same worktree as team:%1" "$out"
+	lacks "$change: neither is reaped" "Reaped" "$out"
+	there "$change: the worktree stays" "$WT/src/code"
+	contains "$change: the branch stays" "b$N" "$(git -C main branch --list "b$N")"
+	there "$change: the first's record" "$MEMBERS/team:%1.json"
+	there "$change: the second's record" "$MEMBERS/team:%2.json"
+	[[ $change != running ]] || no_agent
+	command rm -f on-kill.ran
+done
+
+print "\na pair, and the second is kept after the first has gone"
+worktree
+member %2 "$WT"
+# The first close arms the second.
+print -r -- "echo \"echo work > '$WT/late.local'\" > '$TMPROOT/on-kill'" > on-kill
+out=$(reap --yes)
+contains "the first is reaped" "Reaped team:%1" "$out"
+contains "the second is kept" "Kept team:%2 — its worktree changed" "$out"
+there "its file stays" "$WT/late.local"
+there "its record stays" "$MEMBERS/team:%2.json"
+contains "the branch stays" "b$N" "$(git -C main branch --list "b$N")"
+command rm -f on-kill.ran
+
+print "\na pair, and git cannot remove the worktree"
+worktree
+member %2 "$WT"
+git -C main worktree lock "$WT"
+out=$(reap --yes)
+contains "the second is kept" "Kept team:%2 — its record" "$out"
+there "the worktree stays" "$WT/src/code"
+there "its record stays" "$MEMBERS/team:%2.json"
+git -C main worktree unlock "$WT"
+
 print "\nwhat is written as git removes the worktree"
 worktree
 kept "a late tracked change" "contains modified or untracked files" on-remove "echo work > '$WT/src/code'"

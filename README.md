@@ -1452,8 +1452,10 @@ removing it, and keeps one that changed after the list was printed. Without
 in it to end, looks once more, and removes the worktree without forcing git: what
 changed by then stays, with the branch and the record, and the line says why. A
 member with a process still running is kept too; one that has left both the
-pane's terminal and its process tree, as a daemon does, is not seen. The branch
-is deleted only if it is still at the commit that was judged.
+pane's terminal and its process tree, as a daemon does, is not seen. Once a
+member is kept, so is every other member of its worktree that has not been
+reaped yet. The branch is deleted only if it is still at the commit that was
+judged.
 
 `reap` and `recover` also never act on a guess about who is alive. A worktree stays
 as long as any live member's record names it, whatever its session is called now,

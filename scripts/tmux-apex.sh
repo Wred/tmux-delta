@@ -7078,17 +7078,24 @@ _cmd_reap() {
 	fi
 
 	local -aU gone=()
-	local -A tasks=()
+	local -A tasks=() stays=()
 	local -i shared
 	for s in "${done_members[@]}"; do
 		# Again, right before it goes: the list took time, and a member or the user
 		# can have worked since.
 		wt=$(apex_member_get "$manager" "$s" worktree)
+		# One that was kept after its pane closed no longer counts as using its
+		# worktree, and that has to stay for it all the same.
+		if [[ -n $wt && -n ${stays[${wt:A}]:-} ]]; then
+			print -r -- "  Kept $s — it has the same worktree as ${stays[${wt:A}]}, which was kept."
+			continue
+		fi
 		head=""
 		[[ -z $wt || ! -d $wt ]] || head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || head=""
 		_reap_judge "$manager" "$s" $force
 		if [[ $reply[1] != reap ]]; then
 			print -r -- "  Kept $s — it changed after the list above: ${reply[2]:-it is not finished any more}"
+			[[ -z $wt ]] || stays[${wt:A}]=$s
 			continue
 		fi
 		[[ -z $wt ]] || tasks[$wt]+=$(_member_task "$manager" "$s")
@@ -7138,6 +7145,7 @@ _cmd_reap() {
 		if [[ -n $why ]]; then
 			apex_member_merge_existing "$manager" "$s" '{"reaping":null}' || true
 			print -r -- "  Kept $s — $why"
+			[[ -z $wt ]] || stays[${wt:A}]=$s
 			continue
 		elif [[ -n $user ]]; then
 			# One that is reaped next takes the worktree along.
@@ -7151,6 +7159,7 @@ _cmd_reap() {
 		then
 			apex_member_merge_existing "$manager" "$s" '{"reaping":null}' || true
 			print "  Kept $s — its record is the only way \`recover\` can reach that work."
+			[[ -z $wt ]] || stays[${wt:A}]=$s
 			continue
 		else
 			gone+=("$wt")
