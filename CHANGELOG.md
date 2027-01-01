@@ -5,6 +5,21 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **Another codex session no longer ends a codex manager's role or changes another
+  pane's status.** codex 0.180 runs the hooks and commands of all open codex sessions
+  in one shared server, as if they came from the pane that started it. Apex now goes by
+  the conversation, and when it cannot tell the pane it changes nothing, and `init` says
+  so. Members are started with `codex --no-daemon`, which avoids this; start a codex
+  manager that way too. `doctor` names the ones that are exposed.
+- Events are no longer handed to a codex conversation that the manager's pane has left
+  with `/new`. They stay pending until `init` is run in the new one.
+- `send` to a codex member goes to that member's conversation. It went to the newest in
+  the worktree, which could be its reviewer's.
+- `codex exec` run by a manager or member no longer acts as if it were that agent.
+- `tmux-apex.sh` refuses to run in codex's sandbox, where it cannot tell which codex
+  runs it. Let codex run it outside the sandbox. `doctor` and `help` still work there.
+- Two or more codex sessions that run without `--no-daemon` no longer get a pill, as it
+  could appear on the wrong pane. Start them with `codex --no-daemon` to get one each.
 - `reap` no longer holds back a member for unpushed commits because another PR
   landed after its own was squash-merged. Commits up to the merged PR's head
   count as merged; commits made after it, and uncommitted changes, still hold the

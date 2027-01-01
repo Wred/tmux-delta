@@ -25,6 +25,7 @@ eq()  { if [[ $2 == $3 ]]; then ok "$1"; else bad "$1" "expected: ${(qqq)2}
 
 ln -s "$(command -v zsh)" "$T/pi"
 ln -s "$(command -v zsh)" "$T/claude"
+ln -s "$(command -v zsh)" "$T/codex"
 
 # What a suite sees. The trailing `:` keeps a named shell alive as a parent
 # instead of exec'ing into its child.
@@ -37,6 +38,7 @@ sleep 0.5
 print -r -- "agent=\$(delta_agent_self || print none)"
 print -r -- "session=\$(delta_agent_session_id || print none)"
 print -r -- "below=\$("$T/claude" -f -c 'source "$ROOT/scripts/lib/agent-session.sh"; delta_agent_self; :')"
+print -r -- "codex=\$("$T/codex" -f -c 'source "$ROOT/scripts/lib/agent-session.sh"; delta_codex_caller; :')"
 print -r -- "vars=\${TMUX-}\${TMUX_PANE-}\${APEX_ROOT-}\${XDG_CACHE_HOME-}"
 print -r -- "home=\$HOME"
 [[ -d \$HOME ]] && print "kept=yes"
@@ -56,6 +58,7 @@ print "a suite run by an agent"
 eq "the agent above it is not found"      none   "$(got agent)"
 eq "nor its conversation"                 none   "$(got session)"
 eq "an agent the suite starts still is"   claude "$(got below)"
+eq "a codex it starts is not run by the one above" "" "$(got codex)"
 eq "tmux and apex variables are cleared"  ""     "$(got vars)"
 eq "stdin is closed"                      ""     "$(got stdin)"
 [[ $(got home) != "$T/real" ]] && ok "HOME is replaced" || bad "HOME is replaced" "$(got home)"

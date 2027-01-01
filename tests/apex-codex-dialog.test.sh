@@ -73,7 +73,6 @@ _agent_pane() { [[ $1 == *:* ]] && print -r -- "${1#*:}" || print %1 }
 _resolve_manager() { print -r -- $MGR }
 _member_reachable() { return 0 }
 _apex_member_current() { print -r -- "$2" }
-_codex_thread_for() { print thread-9 }
 
 # screen <fixture> [<prefix>] — its screen, and the cursor line it ends with.
 screen() {
@@ -88,7 +87,7 @@ reset() {
 	screen shaded-idle
 	apex_write_atomic "$(apex_file $MGR)" '{"session":"mgr","agent":"codex","agent_session":"thread-1"}'
 	apex_write_atomic "$(apex_member_file $MGR w:%7)" \
-		'{"agent":"codex","worktree":"/nowhere","status":"idle","seq":3,"pinged_seq":2,"pair_message":""}'
+		'{"agent":"codex","worktree":"/nowhere","status":"idle","seq":3,"pinged_seq":2,"pair_message":"","agent_session_id":"thread-9"}'
 }
 typed() { cat "$LOG/keys" }
 dialog_of() { local REPLY; _codex_dialog "$(sed '$d' "$FIX/codex-0.180.0-$1.ansi")" && print -r -- "yes: $REPLY" || print no }
