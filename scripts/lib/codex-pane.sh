@@ -16,13 +16,19 @@
 # server. Some options besides --no-daemon keep one off it too. Counting those as
 # well can only make a pane unclear.
 _codex_ttys() {
-	local line
-	local -a w
+	local line pid
+	local -a w args
 	reply=()
-	for line in ${(f)"$(ps -U "$UID" -ww -o tty= -o args= 2>/dev/null)"}; do
+	for line in ${(f)"$(ps -U "$UID" -ww -o pid= -o tty= -o args= 2>/dev/null)"}; do
 		w=(${=line})
+		pid=${w[1]:-}
+		shift w
 		[[ ${${w[2]:-}:t} == codex && ${w[3]:-} != app-server && $w[1] != \?* ]] || continue
-		(( ${w[(Ie)--no-daemon]} )) || reply+=("/dev/$w[1]")
+		# ps runs the arguments together, so a prompt that says --no-daemon looks
+		# like the option. Linux has them apart; without that, ps will have to do.
+		args=("${w[@]}")
+		[[ ! -r /proc/$pid/cmdline ]] || args=("${(@0)"$(<"/proc/$pid/cmdline")"}")
+		(( ${args[(Ie)--no-daemon]} )) || reply+=("/dev/$w[1]")
 	done
 	reply=(${(u)reply})
 }
@@ -104,6 +110,8 @@ _codex_own_pane() {
 	fi
 	if [[ $1 == doctor ]]; then
 		print -u2 "tmux-apex: cannot tell which pane this codex is in. What follows is about ${TMUX_PANE:-no pane}, which may be another one's."
+		# The reason its hooks are being ignored, too.
+		[[ $caller != shared ]] || print -u2 "  $codex_unclear."
 		return 0
 	fi
 	[[ $caller == shared ]] || _die "$1: cannot tell which pane this codex is in, so nothing was done:

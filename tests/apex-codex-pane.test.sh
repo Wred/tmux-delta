@@ -89,6 +89,10 @@ hook() { payload "$3" | "$1" "$2" "${@:4}" 2>/dev/null }
 typeset -a IDS=(conv-a conv-b conv-new conv-title)
 # reset — A is a manager with conv-a, B its member with conv-b, both are open.
 reset() {
+	# An `init` above has started a real watcher, which would tick during a check
+	# that nothing changes.
+	local w=$(cat "$APEX_ROOT/A/watch.pid" 2>/dev/null)
+	[[ -z $w || $w == "$WATCHER" ]] || kill "$w" 2>/dev/null
 	command rm -rf "$APEX_ROOT"
 	mkdir -p "$APEX_ROOT/A/members"
 	local p o
@@ -200,6 +204,7 @@ eq "nothing is changed from there" "$before" "$(all)"
 contains "help is still shown" "apex mode for tmux-delta" "$(sandboxed help)"
 out=$(tool "$PB" conv-new doctor)
 contains "doctor still runs, and says whose pane it looks at" "What follows is about $PB, which may be another one's." "$out"
+contains "…and why its hooks are ignored" "open codex sessions may share one server" "$out"
 contains "…also from the sandbox" "What follows is about $PB" "$(sandboxed doctor)"
 contains "…and goes on" "apex pings will not reach" "$(sandboxed doctor)"
 
@@ -218,6 +223,12 @@ quit "$PB"; tui "$PB" --no-daemon
 out=$(warned)
 eq "doctor does not warn about a codex with --no-daemon" "" "${(M)out:#*B:$PB  member*}"
 contains "but still about the other" "A:$PA  manager" "$out"
+# Linux has the arguments apart, so this is not the option there.
+if [[ -r /proc/$$/cmdline ]]; then
+	quit "$PB"; tui "$PB" "'why is --no-daemon set'"
+	contains "a prompt that says --no-daemon is not the option" "B:$PB  member" "$(warned)"
+	quit "$PB"; tui "$PB" --no-daemon
+fi
 pkill -P $SERVER 2>/dev/null; kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null
 
 reset

@@ -420,6 +420,12 @@ PR body — it has almost always stopped on a decision. Answer it with
 further action from you. `pair-resume` is not the remedy here: the loop is not
 stuck, and re-invoking the reviewer now re-reviews the same commit.
 
+A `PAIRED REVIEW UNCONFIRMED` ping means that `codex queue` did not answer while
+relaying to a codex member, so it may or may not have the message. The loop is
+still armed. Read the named member's pane: if it is working, do nothing. Only if
+it is idle, `send` it the message, which the event log has as
+`pair-relay-unanswered`. Sending without looking can deliver it twice.
+
 If you spawn a reviewer and *don't* link it, you own every round-trip. Only do
 that for a one-shot review you have no intention of iterating on.
 
@@ -745,17 +751,20 @@ long conversation are silently dropped:
 - `Nudged it (…), but it has NOT started a turn after Ns.` — the message went
   out and nothing happened, most likely typed while the agent was still
   restoring. The following lines give you the `send` to re-deliver it.
+- `'codex queue' did not answer in time, …` — codex may or may not have the
+  nudge. Look at the pane, and `send` only if it stays idle.
 - `NOT nudged: …` — no message was delivered at all. The line says why and gives
   you the `send` to run.
 
-The last two both mean a member is sitting at an empty prompt and **will not
-start on its own**. Do not assume recovery worked because the pane exists — read
+A member that was not nudged, or has not started a turn, **may not start on its
+own**. It need not be at an empty prompt: it can be at a dialog, which only a
+person can answer, or its agent may not have come up. Do not assume recovery worked because the pane exists — read
 the line. An unnudged or unconfirmed member also stays `status=starting`, so
 `pending` surfaces it once it goes stale even if you lose these lines.
 
 Set `APEX_RECOVER_NUDGE=0` to skip the nudge (it then tells you to send one),
-`APEX_RECOVER_NUDGE_WAIT` to change how long it waits for an agent to come up
-before giving up, and `APEX_RECOVER_NUDGE_CONFIRM` to change how long it then
+`APEX_RECOVER_NUDGE_WAIT` to change how long it waits for an agent to come up,
+and for a codex member's input box, and `APEX_RECOVER_NUDGE_CONFIRM` to change how long it then
 waits for that member to start a turn.
 
 Read the dry run before you act on it, and tell the human what it found. Two

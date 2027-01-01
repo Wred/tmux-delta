@@ -22,6 +22,8 @@ kill_lock() {
 	(( ${+_holders[$1]} )) || return 0
 	kill -9 $_holders[$1] 2>/dev/null || true # a subshell may have
 	unset "_holders[$1]"
+	# A suite can have removed the directory, with nothing left to wait for.
+	[[ -e "$CODEX_HOME/thread-writer-locks/$1.lock" ]] || return 0
 	# Its end is not waited for otherwise.
 	for (( i = 0; i < 100; i++ )); do
 		perl -MFcntl=:flock -e 'open(F, ">>", $ARGV[0]) or die; exit(flock(F, LOCK_EX | LOCK_NB) ? 0 : 1)' \
