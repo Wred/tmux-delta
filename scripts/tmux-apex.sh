@@ -62,6 +62,7 @@ source "${SCRIPTS}/lib/session-mark.sh"
 source "${SCRIPTS}/lib/agent-session.sh"
 source "${SCRIPTS}/lib/claude-box.sh"
 source "${SCRIPTS}/lib/claude-waiting.sh"
+source "${SCRIPTS}/lib/codex-pane.sh"
 
 APEX_QUIET_SECS=${APEX_QUIET_SECS:-30}
 
@@ -2323,6 +2324,18 @@ _apex_manager_agent_gone() {
 	return 0
 }
 
+# _apex_manager_elsewhere <session> <pane> — is this a codex in another pane of the
+# manager's session, with the manager's agent still in its own? Then that one is
+# not gone (issue #125). Only for codex: the hooks of the others also deliver at
+# points where they do not say which conversation they are in, so there a second
+# agent in the session has to end the role, or it would take the events.
+_apex_manager_elsewhere() {
+	local own
+	own=$(_sopt "$1" @agent_pane)
+	[[ -n $2 && -n $own && $own != "$2" && $(delta_agent_self) == codex ]] || return 1
+	[[ $(tmux display-message -p -t "$own" '#S' 2>/dev/null) == "$1" ]] && _pane_is_agent "$own"
+}
+
 # _apex_manager_adopt_pane <session> <pane> <agent-session-id> — point the
 # manager's @agent_pane at the pane its agent is running in now.
 #
@@ -2482,6 +2495,8 @@ _apex_pair_rekey() {
 	done
 }
 
+# Returns 3 when this conversation is not the one that manages the session, which
+# keeps its manager all the same: events are not for it.
 _cmd_relink() {
 	local session pane agent="" started=false
 	while (( $# )); do
@@ -2514,6 +2529,7 @@ _cmd_relink() {
 	# the other conversation used to log another manager-stop, and after a human
 	# `stop` that would have turned it into a revivable one.
 	if [[ $last == manager-init ]] && _apex_manager_agent_gone "$session" "$agent"; then
+		_apex_manager_elsewhere "$session" "$pane" && return 3
 		_apex_manager_expire "$session"
 		return 0
 	fi
@@ -2971,7 +2987,7 @@ _codex_thread_for() {
 # _codex_manager_thread <manager> — the codex conversation that is managing, as
 # `init` and relink recorded it. 1 when there is none. Not _codex_thread_for then:
 # the newest one in the directory may be another codex, which would be told to act
-# on the events while they count as delivered.
+# on the events while they count as delivered. For a member, _codex_member_thread.
 _codex_manager_thread() {
 	jq -er '.agent_session // "" | select(. != "")' "$(apex_file "$1")" 2>/dev/null
 }
@@ -2979,13 +2995,10 @@ _codex_manager_thread() {
 # _codex_interrupted <thread> — was that conversation's last turn interrupted, as
 # with Esc? Until another one starts codex then runs nothing from its queue, and
 # still takes messages for it. 1 also when there is no telling. codex records turns
-# in the rollout file, and little can follow the last one, so its end will do.
+# in the rollout file, see _codex_last_turn.
 _codex_interrupted() {
-	local f last=""
-	for f in "${CODEX_HOME:-$HOME/.codex}"/sessions/*/*/*/rollout-*-"$1".jsonl(Nom[1]); do
-		last=$(tail -c 262144 "$f" 2>/dev/null | LC_ALL=C grep -E \
-			'"type":"event_msg","payload":\{"type":"(task|turn)_(started|complete|aborted)"' | tail -n 1)
-	done
+	local last
+	last=$(_codex_last_turn "$1") || last=""
 	[[ $last == *'"type":"turn_aborted"'*'"reason":"'(interrupted|budget_limited)'"'* ]]
 }
 
@@ -3336,7 +3349,7 @@ _send_native() {
 			_NATIVE_INBOX=1
 			;;
 		codex)
-			id=$(_codex_thread_for "$wt") || return 1
+			id=$(_codex_member_thread "$manager" "$target" "$wt") || return 1
 			# Any failure may be typed instead. codex's own exit code must not
 			# get out: one without `queue` exits 2, which here means "never type".
 			_codex_queue "$id" "$text" || return 1
@@ -7414,10 +7427,13 @@ _apex_watch_gone() {
 #           then take one turn for each.
 #   eager   at once
 #
+# Never to a conversation that the pane no longer shows, see _codex_viewed.
+#
 # What holds a wake back is read off the pane, so it can be wrong. It decides only
 # *when*: nothing here can touch the draft. For the same reason a draft stops
 # counting once it has not changed for APEX_POLITE_STALE seconds, and a running turn
 # once its clock stands still.
+typeset -g _CODEX_CLOSED_WHY="the codex conversation that ran 'init' is closed"
 _apex_watch_codex() {
 	local manager="$1" pane="$2" sig="$3" now="$4"
 	typeset -g codex_why=""
@@ -7435,6 +7451,18 @@ _apex_watch_codex() {
 	if ! thread=$(_codex_manager_thread "$manager"); then
 		codex_why="no codex conversation is on record"
 		return 2
+	fi
+	local viewed=0
+	_codex_viewed "$manager" "$thread" "$now" || viewed=$?
+	if (( viewed == 1 )); then
+		# Not typed either: what is in the pane now is not the manager.
+		print -r -- "the conversation that manages $manager is closed; not delivering"
+		_apex_watch_blocked "$manager" "$sig" "$now" "$_CODEX_CLOSED_WHY"
+		return 0
+	elif (( viewed == 2 )); then
+		print -r -- "waiting to see whether $pane still shows the conversation that manages $manager"
+		_apex_watch_unblocked "$manager"
+		return 0
 	fi
 	failed=$(_apex_watch_state "$manager" queue_failed_at)
 	if [[ $failed == <-> ]] && (( now - failed < APEX_WATCH_RENUDGE )); then
@@ -8138,7 +8166,11 @@ _cmd_doctor() {
 	# managing: the one running this command, or else the one init recorded.
 	local mgr_agent mgr_rec
 	mgr_agent=$(delta_agent_self) || mgr_agent=""
-	if [[ -z $mgr_agent ]] && mgr_rec=$(_resolve_manager 2>/dev/null); then
+	mgr_rec=$(_resolve_manager 2>/dev/null) || mgr_rec=""
+	# First, because what is missing below ends this early, and not part of what
+	# --quiet leaves out, because `init` has to say it too.
+	[[ -z $mgr_rec ]] || _codex_shared_warning "$mgr_rec"
+	if [[ -z $mgr_agent && -n $mgr_rec ]]; then
 		mgr_agent=$(jq -r '.agent // empty' "$(apex_file "$mgr_rec")" 2>/dev/null)
 	fi
 
@@ -8201,6 +8233,9 @@ _cmd_doctor() {
 			elif ! wpid=$(_codex_manager_thread "$mgr"); then
 				watch_line+=$'\n'"$typed
   No codex conversation is on record for this manager. Run '${SELF} init' in it."
+			elif (( $(_codex_viewed "$mgr" "$wpid" "$(date +%s)" && print 0 || print $?) == 1 )); then
+				watch_line+=$'\n'"Wakes: NONE. ${(C)_CODEX_CLOSED_WHY[1]}${_CODEX_CLOSED_WHY[2,-1]} ($wpid), so events will wait.
+  Resume it in $mpane, or run '${SELF} init' in the one that is there now."
 			elif [[ $(_apex_watch_state "$mgr" queue_failed_at) == <1-> ]]; then
 				[[ $qrc == 127 ]] && qrc="127: no codex on the poller's PATH"
 				watch_line+=$'\n'"$typed
@@ -8306,6 +8341,13 @@ _cmd_doctor() {
 
 # ─── dispatch ────────────────────────────────────────────────────────
 
+# What tmux and our own scripts run is told its pane or member, and `profiles` and
+# help need neither.
+case "${1:-}" in
+	""|_*|profiles|help|-h|--help) ;;
+	*) _codex_own_pane "$1" ;;
+esac
+
 case "${1:-}" in
 	init)     shift; _cmd_init "$@" ;;
 	authority) shift; _cmd_authority "$@" ;;
@@ -8330,6 +8372,8 @@ case "${1:-}" in
 	_pending-sig) shift; _apex_pending_sig "$@" ;;
 	_pair-defer-check) shift; _cmd_pair_defer_check "$@" ;;
 	_register-member) shift; _cmd_register_member "$@" ;;
+	# For the hook scripts: the pane of a codex conversation, 1 when unclear.
+	_codex-pane) _codex_pane "${2:-}" && print -r -- "$codex_pane" ;;
 	*)
 		print "tmux-apex.sh — apex mode for tmux-delta"
 		print ""

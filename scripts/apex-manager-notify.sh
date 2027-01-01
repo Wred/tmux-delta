@@ -70,9 +70,14 @@ esac
 [ "${2:-}" = json ] && [ -n "$hook_name" ] && channel=json
 
 [ -z "$TMUX" ] && exit 0
-session=$(tmux display-message -p '#S' 2>/dev/null) || exit 0
-
 self_dir=$(dirname "$(readlink -f "$0")")
+
+# A codex's hooks may come with another codex's TMUX_PANE (issue #125). Then the
+# conversation in the payload decides which pane this is for, and when it does not,
+# nothing happens: not even a look at which events are pending.
+. "$self_dir/lib/agent-session.sh"
+codex_caller=$(delta_codex_caller)
+case "$codex_caller" in nested | sandboxed) exit 0 ;; esac
 
 # Re-derive @apex_role (and, for a worker, @apex_session/@apex_task) if this
 # session's tmux options didn't survive a kill-and-recreate — e.g. this same
@@ -96,18 +101,28 @@ self_dir=$(dirname "$(readlink -f "$0")")
 # (tmux-delta's pi and opencode extensions), and stdin is then not a payload at
 # all — possibly a pipe that never closes, which a read would wait on forever.
 agent_session="${DELTA_AGENT_SESSION_ID:-}"
-case "$event" in
-	prompt | session-start)
+case "$event:$codex_caller" in
+	prompt:* | session-start:* | *:shared)
 		if [ -z "$agent_session" ] && [ ! -t 0 ] && command -v jq >/dev/null 2>&1; then
 			agent_session=$(jq -r '.session_id // empty' 2>/dev/null) || agent_session=""
 		fi
-		if [ -z "$agent_session" ] && [ -r "$self_dir/lib/agent-session.sh" ]; then
-			. "$self_dir/lib/agent-session.sh"
-			agent_session=$(delta_agent_session_id) || agent_session=""
-		fi
+		;;
+esac
+if [ "$codex_caller" = shared ]; then
+	# What the server inherited says nothing about this conversation either.
+	unset CODEX_THREAD_ID CODEX_SESSION_ID
+	TMUX_PANE=$("$self_dir/tmux-apex.sh" _codex-pane "$agent_session" 2>/dev/null) || exit 0
+	export TMUX_PANE
+fi
+session=$(tmux display-message -p '#S' 2>/dev/null) || exit 0
+case "$event" in
+	prompt | session-start)
+		[ -n "$agent_session" ] || agent_session=$(delta_agent_session_id) || agent_session=""
 		started=
 		[ "$event" = session-start ] && started=--session-start
 		"$self_dir/tmux-apex.sh" relink $started --agent-session "$agent_session" 2>/dev/null
+		# The manager's events are not for another conversation in its session.
+		[ $? -eq 3 ] && exit 0
 		;;
 esac
 
