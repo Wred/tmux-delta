@@ -1037,8 +1037,8 @@ Checked against codex 0.180.0. Things to know:
   pane. A draft holds for at most `APEX_POLITE_STALE`, as for Claude Code, here from
   the environment of the watcher; a turn for as long as its clock in "Working (9s •
   esc to interrupt)" runs.
-- `polite` also holds events while codex asks for an approval. In its queue they
-  would stay if the approval were declined with Esc. `eager` sends them anyway.
+- `polite` also holds events while codex asks for an approval or an answer. In its
+  queue they would stay if that were dismissed with Esc. `eager` sends them anyway.
 - Start it with `codex --no-daemon`, see below.
 
 **Several codex sessions at once** (issue #125). codex 0.180 runs the hooks and tool
@@ -1132,7 +1132,9 @@ server restart. The on-disk state does; re-run `init` to re-adopt it.
 
 A codex member is sent messages with `codex queue`, to the conversation on record for
 it. When there is none yet, that is the only open one in its worktree that is nobody
-else's: a worker and its reviewer share that directory.
+else's: a worker and its reviewer share that directory. If `codex queue` does not
+answer in time, codex may have the message, so it is not typed as well: `send` fails
+and says so, and a pair loop stays armed and tells the manager.
 
 A member without in-process delivery (codex when its conversation is closed or not
 known, or a Claude, pi or opencode that does not advertise it) gets `send` typed into its
@@ -1147,8 +1149,9 @@ input box:
   (`[apex from:…`). A pane of an unknown agent that shows codex's box or
   something like its dialogs is treated the same. This goes for a codex member whose
   `codex queue` fails, including a codex that has no such command.
-- **`status` reads codex's approval dialog off the pane** (command and file edit
-  approvals, as codex 0.180.0 draws them) and shows
+- **`status` reads codex's dialogs off the pane** (approvals for commands, file edits,
+  permissions and MCP tools, and questions from codex or an MCP server, as codex
+  0.180.0 draws them) and shows
   `needs-attention(permission-prompt)` with what is asked. A ping needs the member
   to report the change, which codex does through its `PermissionRequest` hook.
 - **It tries to clear the box first.** An idle Claude Code box is not reliably

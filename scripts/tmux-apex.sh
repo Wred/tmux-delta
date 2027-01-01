@@ -691,10 +691,17 @@ _codex_ready() {
 	[[ -n $codex_box && -z $codex_draft ]] && ! _codex_turn_live "$1" "$3"
 }
 
-# _codex_dialog <capture> — is codex asking for an approval? 0 when it is, with
-# what it asks in REPLY. Goes by the footer at the very bottom, which a narrow
-# pane wraps, and the caret on a numbered choice. In codex's output neither can be
-# at the bottom, where its input box and status lines are.
+# _codex_dialog <capture> — is codex waiting for an answer, as for an approval? 0
+# when it is, with what it asks in REPLY. Goes by the footer at the very bottom,
+# which a narrow pane wraps. In codex's output that cannot be at the bottom, where
+# its input box and status lines are. There are two kinds:
+#
+#   - an approval of a command, an edit or more permissions: "press enter to
+#     confirm or esc to cancel", and the caret on a numbered choice
+#   - a form, as for an MCP tool's approval, an MCP server's question or codex's
+#     own: "enter to submit … esc to cancel", or "… to interrupt", or with its
+#     notes field open "… esc to clear notes | enter to submit …". It need not
+#     have choices, so the footer is all there is to go by.
 #
 # Only for knowing and saying what a pane shows. What may be typed into is decided
 # the other way round, by _pane_refuses.
@@ -708,19 +715,34 @@ _codex_dialog() {
 		[[ -n $line ]] && lines+=("$line")
 	done
 	REPLY=""
-	[[ ${(L)${(j: :)lines[-3,-1]}//[[:space:]]##/ } == *"press enter to confirm or esc to cancel" ]] || return 1
+	local foot=${(L)${(j: :)lines[-3,-1]}//[[:space:]]##/ }
 	integer i selected=0 first=0
-	for (( i = ${#lines}; i > 0; i-- )); do
-		if (( ! selected )); then
-			[[ $lines[i] == ›\ <->.\ * ]] && selected=i
-		fi
-		if (( selected )) && [[ $lines[i] == (›\ |)1.\ * ]]; then first=i; break; fi
-	done
-	(( selected )) || return 1
-	for (( i = first - 1; i > 0; i-- )); do
-		[[ $lines[i] == "Would you like"* ]] && break
-	done
-	(( i > 0 )) || i=$(( first > 4 ? first - 4 : 1 ))
+	if [[ $foot == *"press enter to confirm or esc to cancel" ]]; then
+		for (( i = ${#lines}; i > 0; i-- )); do
+			if (( ! selected )); then
+				[[ $lines[i] == ›\ <->.\ * ]] && selected=i
+			fi
+			if (( selected )) && [[ $lines[i] == (›\ |)1.\ * ]]; then first=i; break; fi
+		done
+		(( selected )) || return 1
+		for (( i = first - 1; i > 0; i-- )); do
+			[[ $lines[i] == "Would you like"* ]] && break
+		done
+		(( i > 0 )) || i=$(( first > 4 ? first - 4 : 1 ))
+	elif [[ $foot == *"enter to submit"*"esc to "(cancel|interrupt)
+		|| $foot == *"esc to clear notes"*"enter to submit"* ]]; then
+		# What is asked is between the field count and the answer.
+		for (( i = ${#lines}; i > 0; i-- )); do
+			[[ $lines[i] == (Field|Question)\ <->/<->* ]] && break
+		done
+		local -i head=i
+		for (( first = head + 1; first < ${#lines}; first++ )); do
+			[[ $lines[first] == (›|─)* || $lines[first] == 1.\ * ]] && break
+		done
+		(( i = head ? head + 1 : (first > 4 ? first - 4 : 1) ))
+	else
+		return 1
+	fi
 	local what=""
 	(( first > i )) && what=${(j: :)${(@)lines[i,first-1]:#Environment:*}}
 	what=${what//[[:space:]]##/ }
@@ -1210,7 +1232,7 @@ _pane_refuses() {
 	_codex_look "$1"
 	[[ -z $codex_box ]] || return 1
 	if _pane_codex_dialog "$1"; then
-		APEX_SEND_BLOCKED="codex is asking for an approval there"
+		APEX_SEND_BLOCKED="codex is asking for an approval or an answer there"
 	else
 		APEX_SEND_BLOCKED="codex's input box is not recognised there"
 	fi
@@ -1377,7 +1399,8 @@ _send_to_pane() {
 		print -u2 "   input — see issue #10; recorded in the apex event log either way)"
 		local unclearable
 		unclearable=$(_clear_pane_input "$pane")
-		if [[ -n $unclearable ]]; then
+		# Nothing is appended to a codex box: it is refused below.
+		if [[ -n $unclearable && $agent != codex ]]; then
 			APEX_SEND_SPLICED="$unclearable"
 			print -u2 "tmux-apex: pane $pane input box did not clear; delivery will be"
 			print -u2 "  appended to: ${unclearable}"
@@ -1391,9 +1414,16 @@ _send_to_pane() {
 	fi
 	# Clearing takes a while, and codex is typed into only with an empty box.
 	if [[ $agent == codex && -n $APEX_SEND_CLEARED ]]; then
-		_pane_refuses "$pane" "$agent" && return 3
-		if [[ -n $codex_draft ]]; then
+		local refused=0
+		_pane_refuses "$pane" "$agent" && refused=1
+		if (( ! refused )) && [[ -n $codex_draft ]]; then
 			APEX_SEND_BLOCKED="codex's input box there did not clear"
+			print -u2 "tmux-apex: pane $pane: $APEX_SEND_BLOCKED; not typing into it"
+			refused=1
+		fi
+		# Nothing is known to have been cleared then, so callers must not log it.
+		if (( refused )); then
+			APEX_SEND_CLEARED=""
 			return 3
 		fi
 	fi
@@ -3320,7 +3350,8 @@ _opencode_session_for() {
 # _send_native <agent> <worktree> <text> — deliver via the agent's own
 # out-of-band session-message API instead of tmux keystrokes, for the two
 # agents that have one. Returns 1 (caller falls back to send-keys) for any
-# other agent, or when no session id can be resolved for <worktree>.
+# other agent, or when no session id can be resolved for <worktree>. 3 when codex
+# may or may not have the message.
 #
 # codex: `queue` hands the message to the shared app-server daemon and
 # returns immediately — verified live against a running interactive codex
@@ -3355,9 +3386,14 @@ _send_native() {
 			;;
 		codex)
 			id=$(_codex_member_thread "$manager" "$target" "$wt") || return 1
-			# Any failure may be typed instead. codex's own exit code must not
-			# get out: one without `queue` exits 2, which here means "never type".
-			_codex_queue "$id" "$text" || return 1
+			# A failure may be typed instead, except that codex may have taken a
+			# message it did not answer for in time: typed too, it could arrive twice.
+			# codex's own exit code must not get out: one without `queue` exits 2,
+			# which here means "never type".
+			rc=0
+			_codex_queue "$id" "$text" || rc=$?
+			(( rc != 124 )) || return 3
+			(( ! rc )) || return 1
 			;;
 		opencode)
 			rc=0
@@ -3579,7 +3615,8 @@ _cmd_check() {
 # 3 pane is not running a coding agent; 4 the send itself failed; 5 the text
 # was typed into the pane but never confirmed submitted (see _send_to_pane);
 # 6 the pane has a dialog open, or a codex one shows no empty input box, so
-# nothing was typed; APEX_SEND_BLOCKED says which for codex.
+# nothing was typed; APEX_SEND_BLOCKED says which for codex; 7 'codex queue' did
+# not answer in time, so codex may have the message and nothing was typed.
 # 5 is deliberately distinct from 4: the message *is* sitting in the member's
 # input box, so an operator has something to act on, and `send` reports that
 # rather than a flat failure. Non-interactive callers (the pair loop) still
@@ -3629,6 +3666,7 @@ _deliver() {
 			return 0
 		fi
 		(( nrc == 2 )) && return 4
+		(( nrc == 3 )) && return 7
 	fi
 
 	pane=$(_agent_pane "$target")
@@ -3670,6 +3708,11 @@ _cmd_send() {
 	_deliver "$target" "${from:-manager}" "$text"; rc=$?
 	case $rc in
 		0) ;;
+		7)
+			[[ -n $manager ]] && apex_event "$manager" "$(jq -nc \
+				--arg s "$target" --arg from "$from" --arg text "$text" \
+				'{event:"send-unanswered", session:$s, from:$from, text:$text}')"
+			_die "send: delivery unconfirmed: 'codex queue' did not answer in time. codex may have the message, so it was not typed as well; look at '$target' before sending it again" ;;
 		2) _die "send: session '$target' has no @agent_pane (no coding agent split?)" ;;
 		3) _die "send: pane $(_agent_pane "$target") of '$target' is not running a coding agent — refusing to send" ;;
 		6)
@@ -3853,7 +3896,7 @@ _pair_reviewer_msg() {
 # Returns 0 delivered, 1 undelivered (caller escalates), 2 *deferred* — the box
 # still holds the relay but the pane is repainting, so delivery is neither
 # confirmed nor refuted yet and the caller must arm a re-check rather than
-# decide (issue #49).
+# decide (issue #49), 3 codex may or may not have it (_deliver rc 7).
 #
 # Whatever the box held before the send (APEX_SEND_CLEARED, see _send_to_pane)
 # is recorded as cleared_input on the event, the same as `send` does — and on
@@ -3938,6 +3981,13 @@ _pair_relay() {
 			"$(print -r -- "$ev" | jq -c '{event:"pair-relay-deferred"} + .')"
 		return 2
 	fi
+	# 'codex queue' was not answered in time (see _send_native): codex may have the
+	# message or not. Neither delivered nor failed, so the caller returns 3.
+	if (( rc == 7 )); then
+		apex_event "$manager" \
+			"$(print -r -- "$ev" | jq -c '{event:"pair-relay-unanswered"} + .')"
+		return 3
+	fi
 	if (( rc )); then
 		if [[ -z $_PAIR_RELAY_WHY ]]; then
 			case $rc in
@@ -3955,6 +4005,16 @@ _pair_relay() {
 	apex_event "$manager" \
 		"$(print -r -- "$ev" | jq -c '{event:"pair-relay"} + .')"
 	return 0
+}
+
+# _pair_unanswered <manager> <sender> <target> <pr> — tell the manager about a
+# relay that codex may or may not have (_pair_relay's 3). The loop stays armed with
+# the turn passed on, so it carries on by itself if the target did get it. If not,
+# no transition will ever say so, which is why this does.
+_pair_unanswered() {
+	apex_member_merge "$1" "$2" "$(jq -nc --arg m \
+		"PAIRED REVIEW UNCONFIRMED: 'codex queue' did not answer while relaying to $3 on PR #$4. codex may have the message, so it was not typed as well, and the loop stays armed. If $3 is working, nothing is needed. If it is idle, send it the message, which the event log has as pair-relay-unanswered." \
+		'{pair_message:$m, pinged_seq:-1}')"
 }
 
 # _pair_rollback <manager> <member> <pair> <round> <turn>
@@ -4729,7 +4789,11 @@ _pair_advance() {
 		local msg rrc=0
 		msg=$(_pair_worker_msg "$pr" "$next" "$findings" "$note" "$voverride" "$vchannel")
 		_pair_relay "$manager" "$pair" "$msg" || rrc=$?
-		if (( rrc == 2 )); then
+		if (( rrc == 3 )); then
+			# `pending` takes the note to the manager.
+			_pair_unanswered "$manager" "$member" "$pair" "$pr"
+			return 1
+		elif (( rrc == 2 )); then
 			# Deferred, not failed: the worker's pane is busy holding our text,
 			# which is far more often the work this relay just started than a
 			# swallowed Enter. Leave the round bumped and the turn passed —
@@ -4766,11 +4830,13 @@ _pair_advance() {
 			head_now=$(_pair_pushed_head "$(apex_member_get "$manager" "$member" worktree)") || head_now=""
 		fi
 		if [[ -n $head_base && -n $head_now && $head_now == "$head_base" ]]; then
-			# Do not consume the round and do not consume the ping. This is a
+			# Do not consume the round, and have the ping delivered. This is a
 			# worker that stopped without doing the work — a manager-shaped
 			# problem, not a reviewer-shaped one — so let the transition fall
 			# through to `pending` the way an unlinked member's idle does, with
-			# a line saying why rather than a bare "worker went idle".
+			# a line saying why rather than a bare "worker went idle". That idle
+			# has most likely been delivered by now, this running APEX_QUIET_SECS
+			# after it, hence pinged_seq.
 			#
 			# The turn stays with the worker and the loop stays active, so a
 			# later push and idle relays normally with no operator action. Only
@@ -4780,7 +4846,7 @@ _pair_advance() {
 			local stall
 			stall=$(print -r -- "PAIRED REVIEW WAITING: the worker on PR #${pr} went idle in round ${round} without pushing anything — the branch tip on the remote is unchanged since the findings were relayed. No re-review was requested and no round was spent. Read the worker's pane and its PR body: it has most likely stopped on a decision only you or the human can make. Once it is unblocked and has pushed, its next idle continues the loop on its own.")
 			apex_member_merge "$manager" "$member" \
-				"$(jq -nc --arg m "$stall" '{pair_message:$m}')"
+				"$(jq -nc --arg m "$stall" '{pair_message:$m, pinged_seq:-1}')"
 			apex_event "$manager" "$(jq -nc --arg s "$member" --arg pr "$pr" \
 				--argjson r "$round" --arg h "$head_base" \
 				'{event:"pair-no-push", session:$s, review_pr:$pr, round:$r, head:$h}')"
@@ -4818,7 +4884,10 @@ _pair_advance() {
 		local msg rrc=0
 		msg=$(_pair_reviewer_msg "$pr" "$round" rereview "$(apex_member_get "$manager" "$pair" agent)")
 		_pair_relay "$manager" "$pair" "$msg" || rrc=$?
-		if (( rrc == 2 )); then
+		if (( rrc == 3 )); then
+			_pair_unanswered "$manager" "$member" "$pair" "$pr"
+			return 1
+		elif (( rrc == 2 )); then
 			_pair_defer_arm "$manager" "$member" "$pair" "$pair" \
 				"$round" worker "$_PAIR_RELAY_SENT" "$_PAIR_RELAY_RESIDUE"
 		elif (( rrc )); then
@@ -4920,6 +4989,10 @@ _cmd_link() {
 		print -u2 "tmux-apex: WARNING — the reviewer's pane repainted throughout, so the briefing's"
 		print -u2 "  submission could not be confirmed. Check the pane; if it never took, re-send it"
 		print -u2 "  or the loop will escalate as stuck for want of a verdict."
+	elif (( brief_rc == 3 )); then
+		print "Linked pair on PR #${pr} (max ${max} rounds); the briefing may or may not have reached the reviewer."
+		print -u2 "tmux-apex: WARNING — 'codex queue' did not answer in time. codex may have the briefing,"
+		print -u2 "  so it was not typed as well. Check the reviewer's pane; if it is idle, send it again."
 	else
 		print -u2 "tmux-apex: WARNING — linked, but could not brief the reviewer ($reviewer)."
 		print -u2 "  it will not know to record a verdict, and the loop will escalate as stuck."
@@ -5054,12 +5127,19 @@ _cmd_pair_resume() {
 		print -u2 "tmux-apex: pair-resume: the re-review request is in ${reviewer}'s input box but the pane was"
 		print -u2 "  repainting throughout, so submission could not be confirmed. It is most likely"
 		print -u2 "  working on it — check the pane before resuming again."
+	elif (( resume_rc == 3 )); then
+		print -u2 "tmux-apex: pair-resume: 'codex queue' did not answer in time. codex may have the re-review"
+		print -u2 "  request, so it was not typed as well. Check ${reviewer}'s pane; if it is idle, resume again."
 	elif (( resume_rc )); then
 		_die "pair-resume: could not reach the reviewer ($reviewer)"
 	fi
 	apex_event "$manager" "$(jq -nc --arg s "$member" --argjson max "$max" \
 		'{event:"pair-resume", session:$s, max_rounds:$max}')"
-	print "Resumed the loop on PR #${pr}; reviewer re-invoked for round ${round} of ${max}."
+	if (( resume_rc == 3 )); then
+		print "Resumed the loop on PR #${pr} for round ${round} of ${max}."
+	else
+		print "Resumed the loop on PR #${pr}; reviewer re-invoked for round ${round} of ${max}."
+	fi
 }
 
 # _pair_comment_counts <worktree> <pr> — the two *separate* channels a fixer
@@ -6858,10 +6938,32 @@ _apex_continue_resumed() {
 		return 0
 	fi
 
-	_deliver "$member" recover "$text" || rc=$?
-	if (( rc != 0 )); then
-		print "  NOT nudged: delivery failed (rc=${rc}); it is waiting at an empty prompt."
-		print "  Retry with: ${SELF} send ${member} <continue where you left off>"
+	# codex is up as a process before it has drawn its input box, and is typed into
+	# only once that is there (_pane_refuses). Refused (6) means nothing was typed,
+	# so try again for a while, unless it is at a dialog, which only a person
+	# answers. Only the last refusal is worth printing.
+	local -i wait=0 deadline
+	if [[ $(apex_member_get "$manager" "$member" agent) == codex ]]; then
+		wait=60
+		[[ $APEX_RECOVER_NUDGE_WAIT != <-> ]] || wait=$APEX_RECOVER_NUDGE_WAIT
+	fi
+	(( deadline = SECONDS + wait ))
+	local err
+	err=$(mktemp "${TMPDIR:-/tmp}/tmux-apex-nudge.XXXXXX") || err=/dev/null
+	while true; do
+		rc=0
+		_deliver "$member" recover "$text" 2>|"$err" || rc=$?
+		(( rc == 6 && SECONDS < deadline )) || break
+		! _pane_codex_dialog "$pane" || break
+		sleep 1
+	done
+	[[ $err == /dev/null ]] || { cat "$err" >&2; rm -f -- "$err" }
+	# 7, codex may have it: whether it starts a turn tells.
+	if (( rc != 0 && rc != 7 )); then
+		local why="delivery failed (rc=${rc})"
+		(( rc != 6 )) || why="nothing was typed: ${APEX_SEND_BLOCKED:-a dialog is open} in pane ${pane}"
+		print "  NOT nudged: ${why}. It has not been told to continue."
+		print "  Look at the pane, then: ${SELF} send ${member} <continue where you left off>"
 		apex_event "$manager" "$(jq -nc "${ev[@]}" --argjson rc "$rc" \
 			'{event:"recover-continue", session:$s, delivered:false, deliver_rc:$rc}')"
 		return 0
@@ -6871,7 +6973,10 @@ _apex_continue_resumed() {
 	_apex_nudge_confirmed "$manager" "$member" "$APEX_RECOVER_NUDGE_CONFIRM" || confirmed=false
 
 	if $confirmed; then
-		print "  Nudged it to continue (${_DELIVER_VIA}) — it has started a turn."
+		print "  Nudged it to continue (${_DELIVER_VIA:-codex queue}) — it has started a turn."
+	elif (( rc == 7 )); then
+		print "  'codex queue' did not answer in time, and it has not started a turn after ${APEX_RECOVER_NUDGE_CONFIRM}s."
+		print "  codex may have the nudge, so it was not typed as well. Look at the pane; if it stays idle, ${SELF} send ${member} <continue where you left off>"
 	else
 		# Delivered but never acted on. The likeliest cause is the one
 		# _pane_is_agent cannot rule out: the agent had execed but was still
@@ -6883,10 +6988,13 @@ _apex_continue_resumed() {
 		print "  If it really never starts, it stays status=starting and \`pending\` reports it after ${APEX_STARTING_STALE}s."
 	fi
 
+	# Not known to be delivered only when codex did not answer and nothing shows.
+	local delivered=true
+	(( rc != 7 )) || delivered=$confirmed
 	apex_event "$manager" "$(jq -nc "${ev[@]}" --arg text "$text" \
 		--arg via "${_DELIVER_VIA:-}" --arg unconf "${APEX_SEND_UNCONFIRMED:-}" \
-		--argjson conf "$confirmed" \
-		'{event:"recover-continue", session:$s, delivered:true, confirmed:$conf,
+		--argjson conf "$confirmed" --argjson delivered "$delivered" \
+		'{event:"recover-continue", session:$s, delivered:$delivered, confirmed:$conf,
 		  via:$via, text:$text}
 		 + (if $unconf != "" then {unconfirmed:true} else {} end)')"
 }
@@ -7531,7 +7639,7 @@ _apex_watch_codex() {
 		# codex would take the message into its queue, where it stays if the
 		# approval is declined with Esc.
 		if [[ -z $codex_box ]] && _pane_codex_dialog "$pane"; then
-			print -r -- "$manager is asking for an approval; deferring"
+			print -r -- "$manager is asking for an approval or an answer; deferring"
 			_apex_watch_unblocked "$manager"
 			return 0
 		fi
@@ -8268,7 +8376,7 @@ _cmd_doctor() {
 	if [[ -n $mgr && ( -z $wagent || $wagent == (claude|codex) ) ]] && mpane=$(_agent_pane "$mgr") && [[ -n $mpane ]]; then
 		mwake=$(tmux display-message -p -t "$mpane" '#{@apex_wake_mode}' 2>/dev/null) || mwake=""
 		if [[ $wagent == codex ]]; then
-			local qrc blocked typed="Wakes: TYPED into $mpane by the poller, only while its input box is empty and no turn is running."
+			local qrc blocked viewed=0 typed="Wakes: TYPED into $mpane by the poller, only while its input box is empty and no turn is running."
 			qrc=$(_apex_watch_state "$mgr" queue_rc)
 			blocked=$(_apex_watch_state "$mgr" blocked_since)
 			if [[ $blocked == <1-> && -n $(_apex_pending_sig "$mgr") ]]; then
@@ -8279,9 +8387,13 @@ _cmd_doctor() {
 			elif ! wpid=$(_codex_manager_thread "$mgr"); then
 				watch_line+=$'\n'"$typed
   No codex conversation is on record for this manager. Run '${SELF} init' in it."
-			elif (( $(_codex_viewed "$mgr" "$wpid" "$(date +%s)" && print 0 || print $?) == 1 )); then
+			elif { _codex_viewed "$mgr" "$wpid" "$(date +%s)" || viewed=$?; (( viewed == 1 )) }; then
 				watch_line+=$'\n'"Wakes: NONE. ${(C)_CODEX_CLOSED_WHY[1]}${_CODEX_CLOSED_WHY[2,-1]} ($wpid), so events will wait.
   Resume it in $mpane, or run '${SELF} init' in the one that is there now."
+			elif (( viewed == 2 )); then
+				watch_line+=$'\n'"Wakes: WAITING. A conversation was opened after the one that manages ($wpid), so nothing
+  is delivered until it is clear which one $mpane shows. codex closes one that was left after about a
+  minute, or that long after a turn still running in it has ended."
 			elif [[ $(_apex_watch_state "$mgr" queue_failed_at) == <1-> ]]; then
 				[[ $qrc == 127 ]] && qrc="127: no codex on the poller's PATH"
 				watch_line+=$'\n'"$typed
