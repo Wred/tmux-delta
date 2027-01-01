@@ -3439,6 +3439,16 @@ _pair_defer_clear() {
 	done
 }
 
+# _pair_defer_sender <manager> <member> — who sent the relay deferred on
+# <member>, or <member> itself once the sender's record is gone: the PR number
+# and the message have to come from, and go to, a record that is there.
+_pair_defer_sender() {
+	local from
+	from=$(apex_member_get "$1" "$2" pair_defer_from 2>/dev/null)
+	[[ -n $from && -f $(apex_member_file "$1" "$from") ]] || from="$2"
+	print -r -- "$from"
+}
+
 # _pair_defer_wedged <manager> <member> <attempts> — the hand-back bound ran out.
 #
 # Every other way a deferral runs out ends in _pair_escalate, and this one has
@@ -3453,8 +3463,7 @@ _pair_defer_clear() {
 _pair_defer_wedged() {
 	setopt localoptions no_err_return
 	local manager="$1" member="$2" attempts="$3" from pr
-	from=$(apex_member_get "$manager" "$member" pair_defer_from 2>/dev/null)
-	[[ -n $from ]] || from="$member"
+	from=$(_pair_defer_sender "$manager" "$member")
 	pr=$(apex_member_get "$manager" "$from" pair_pr 2>/dev/null)
 	apex_event "$manager" "$(jq -nc --arg s "$member" --argjson n "$attempts" \
 		'{event:"pair-defer-lock-wedged", session:$s, attempts:$n}')" 2>/dev/null
@@ -3534,13 +3543,12 @@ _pair_defer_adjudicate() {
 	[[ -n $target ]] || return 0
 	text=$(apex_member_get "$manager" "$member" pair_defer_text 2>/dev/null)
 	residue=$(apex_member_get "$manager" "$member" pair_defer_residue 2>/dev/null)
-	from=$(apex_member_get "$manager" "$member" pair_defer_from 2>/dev/null)
+	from=$(_pair_defer_sender "$manager" "$member")
 	pair=$(apex_member_get "$manager" "$member" pair_defer_pair 2>/dev/null)
 	prev_round=$(apex_member_get "$manager" "$member" pair_defer_prev_round 2>/dev/null)
 	prev_turn=$(apex_member_get "$manager" "$member" pair_defer_prev_turn 2>/dev/null)
 	local -i checks
 	checks=$(apex_member_get "$manager" "$member" pair_defer_checks 2>/dev/null)
-	[[ -n $from ]] || from="$member"
 	[[ $prev_round == <-> ]] || prev_round=1
 
 	local pr; pr=$(apex_member_get "$manager" "$from" pair_pr 2>/dev/null)
@@ -3681,14 +3689,25 @@ _cmd_pair_defer_check() {
 # seq was already delivered.
 _pair_escalate() {
 	local manager="$1" member="$2" state="$3" msg="$4"
-	local pair worker
-	pair=$(apex_member_get "$manager" "$member" pair)
+	local pair worker other
+	# The message never goes only to a record that is gone (reaped, recovered
+	# under a new key): a half that still names it takes its place. With none
+	# left, the event below is all there is.
+	if [[ ! -f $(apex_member_file "$manager" "$member") ]]; then
+		for other in ${(f)"$(apex_members "$manager")"}; do
+			if [[ $(apex_member_get "$manager" "$other" pair) == "$member" ]]; then
+				member=$other
+				break
+			fi
+		done
+	fi
+	pair=$(apex_member_get "$manager" "$member" pair) || pair=""
 	if [[ $(apex_member_get "$manager" "$member" pair_role) == worker ]]; then
 		worker="$member"
 	else
 		worker="$pair"
 	fi
-	# A half whose record is gone (reaped, recovered under a new key) is not
+	# A half whose record is gone is not
 	# created again, and the message goes to the one that is left.
 	[[ -n $worker && -f $(apex_member_file "$manager" "$worker") ]] || worker="$member"
 

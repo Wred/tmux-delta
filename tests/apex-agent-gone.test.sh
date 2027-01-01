@@ -776,5 +776,70 @@ hook set
 eq "a renamed member still reports" working "$(of "Z2:$PANE" .status)"
 tmux kill-session -t Z2; command rm -f "$REC" "$APEX_ROOT/mgr/members/Z2:$PANE.json"
 
+# ─── 9. the third review ─────────────────────────────────────────────
+
+# sender_gone <session> — the reviewer's findings are deferred on the worker,
+# and the reviewer is then removed.
+sender_gone() {
+	pair "$1" '.seq = 2' .
+	for REC in $WREC $RREC; do
+		patch ".pair_defer_target = \"$W\" | .pair_defer_pair = \"$W\" | .pair_defer_from = \"$R\"
+			| .pair_defer_text = \"look\" | .pair_defer_prev_round = 1 | .pair_defer_prev_turn = \"reviewer\"
+			| .pair_round = 2 | .pair_turn = \"worker\""
+	done
+	command rm -f "$RREC"; tmux kill-pane -t "$RPANE"
+}
+# stuck_on <member> — the loop's message reaches the manager on <member>.
+stuck_on() {
+	local out=$(apex pending --mark-delivered)
+	contains "the message goes to the half that is left" "session=$1 " "$out"
+	contains "saying it is stuck" "PAIRED REVIEW STUCK" "$out"
+	contains "on which PR" "PR #7" "$out"
+	eq "and its loop is stopped" stuck "$(of "$1" .pair_state)"
+	eq "without bringing the sender back" no "$(exists "$R")"
+}
+
+print "\nthe sender of a deferred relay is gone, the text still unsent"
+sender_gone AA
+PANE=$WPANE
+kill_agent "$PANE"
+tmux send-keys -t "$PANE" "clear; $BIN/claude -e '\$|=1; print \"\\xe2\\x94\\x82 > look   \\xe2\\x94\\x82\\n\"; sleep 600'" Enter
+wait_cmd "$PANE" claude
+sleep 0.5
+apex _settle "$W" mgr 2 >/dev/null 2>&1 || true
+stuck_on "$W"
+drop AA
+
+print "\nthe sender is gone, and the worker in a new pane"
+sender_gone BB
+tmux split-window -t BB -d -c "$WT"
+tmux kill-pane -t "$WPANE"
+by_hand BB worker-conv
+apex _settle "BB:$PANE" mgr 2 >/dev/null 2>&1 || true
+stuck_on "BB:$PANE"
+drop BB
+
+print "\nthe sender is gone, and the check's lock is held"
+sender_gone CC
+(
+	source "$SCRIPTS/lib/apex-state.sh"
+	apex_lock_acquire "$APEX_ROOT/mgr/.pair-defer-${R//[^A-Za-z0-9_-]/_}.lock"
+	touch "$TMPROOT/holding"
+	sleep 8
+) &
+while [[ ! -e $TMPROOT/holding ]]; do sleep 0.05; done
+APEX_LOCK_WAIT=1 apex _pair-defer-check "$W" mgr 999 >/dev/null 2>&1 || true
+kill $! 2>/dev/null || true; wait
+stuck_on "$W"
+drop CC
+
+print "\nan escalation from a member whose record is gone"
+pair DD . .
+command rm -f "$RREC"
+zsh -fc 'script=$1 gone=$2; set --; source "$script" >/dev/null 2>&1
+	_pair_escalate mgr "$gone" stuck "PAIRED REVIEW STUCK: on PR #7"' x "$SCRIPTS/tmux-apex.sh" "$R" || true
+stuck_on "$W"
+drop DD
+
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))
