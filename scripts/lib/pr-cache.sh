@@ -8,10 +8,13 @@
 PR_CACHE_DIR="${HOME}/.cache/tmux-pr"
 
 pr_cache_key() {
-	local pane_path="$1" branch="$2"
-	printf '%s_%s' "$pane_path" "$branch" \
-		| tr -cs 'A-Za-z0-9_-' '_' \
-		| cut -c1-120
+	local raw="${1}_${2}" key
+	key=$(printf '%s' "$raw" | tr -cs 'A-Za-z0-9_-' '_')
+	# Cut short, the keys of a long path would be the same for all its branches.
+	if (( ${#key} > 120 )); then
+		key="${key:0:100}_$(printf '%s' "$raw" | cksum | cut -d' ' -f1)"
+	fi
+	printf '%s' "$key"
 }
 
 pr_cache_file() {
