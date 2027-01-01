@@ -6088,6 +6088,106 @@ ${(F)events}" || rc=$?
 
 # ─── reap ────────────────────────────────────────────────────────────
 
+# _dir_ignores_itself <worktree> <dir> — does its own .gitignore ignore all that
+# is in it, as a tool's cache directory does? A tracked one is a rule of the
+# project's about what is in there, and not that.
+_dir_ignores_itself() {
+	local file="$1/$2/.gitignore" line
+	local -i all=0
+	[[ -f $file && ! -L $file ]] || return 1
+	! git -C "$1" ls-files --error-unmatch -- ":(literal)$2/.gitignore" >/dev/null 2>&1 || return 1
+	for line in "${(@f)$(<$file)}"; do
+		line=${line%$'\r'}
+		[[ $line != \#* && -n ${line// } ]] || continue
+		[[ ${line// } == '*' ]] || return 1
+		all=1
+	done
+	(( all ))
+}
+
+# _in_main_tree <worktree> <main tree> <path> — is nothing lost with the
+# worktree's copy: the main tree has the same content, or it is a link to it?
+_in_main_tree() {
+	local here="$1/$3" there="$2/$3"
+	[[ -n $2 && ${2:A} != "${1:A}" ]] || return 1
+	if [[ -L $here ]]; then
+		[[ ${here:A} == "${there:A}" ]] && return 0
+		[[ -L $there && $(readlink "$here") == "$(readlink "$there")" ]]
+		return
+	fi
+	# Not a link that leads back into the worktree. Only files are read: cmp on a
+	# pipe would wait for a writer.
+	[[ -f $here && -f $there && ${there:A} != "${1:A}"/* ]] && cmp -s -- "$here" "$there"
+}
+
+# _reap_ignored <worktree> — what removing it would take that `git status` does
+# not show. Sets:
+#   _ignored_held   ignored files found nowhere else: these hold the member
+#   _ignored_gone   ignored directories and regenerated files: only named
+#   _ignored_dirty  1 if anything is modified or untracked
+# Returns 1 if git cannot say. Goes by names: no content is printed.
+_reap_ignored() {
+	local wt="$1" main out entry file dir part
+	# Files that a tool writes again by itself, matched by name. Only such files
+	# belong here: they are deleted without asking.
+	local -a regenerated=('.coverage' '.coverage.*' '*.tsbuildinfo' 'next-env.d.ts'
+		'.eslintcache' '.DS_Store')
+	local -A itself=()
+	local pattern found
+	typeset -ga _ignored_held=() _ignored_gone=()
+	typeset -g _ignored_dirty=0
+	# `matching` keeps a directory that a rule names as one entry. The default
+	# also collapses one that only happens to hold nothing but ignored files.
+	# -uall, whatever status.showUntrackedFiles says.
+	out=$(git --no-optional-locks -C "$wt" status --porcelain -z --ignored=matching \
+		--untracked-files=all 2>/dev/null) || return 1
+	main=$(git -C "$wt" worktree list --porcelain 2>/dev/null) || return 1
+	main=${${(f)main}[1]#worktree }
+	for entry in ${(0)out}; do
+		if [[ $entry != '!! '* ]]; then
+			_ignored_dirty=1
+			continue
+		fi
+		file=${entry#'!! '}
+		# In a directory that ignores itself, and that no rule names?
+		found="" dir=""
+		for part in ${(s:/:)${${file%/}:h}}; do
+			[[ $part != . ]] || continue
+			dir+=${dir:+/}$part
+			if [[ -z ${itself[$dir]:-} ]]; then
+				if _dir_ignores_itself "$wt" "$dir"; then itself[$dir]=yes; else itself[$dir]=no; fi
+			fi
+			[[ $itself[$dir] != yes ]] || { found="$dir/"; break }
+		done
+		if [[ -n $found ]]; then
+			(( ${_ignored_gone[(Ie)$found]} )) || _ignored_gone+=("$found")
+		elif [[ $file == */ ]]; then
+			_ignored_gone+=("$file")
+		elif ! _in_main_tree "$wt" "$main" "$file"; then
+			found=""
+			for pattern in $regenerated; do
+				[[ ${file:t} != ${~pattern} ]] || { found=yes; break }
+			done
+			if [[ -n $found && -f $wt/$file ]]; then
+				_ignored_gone+=("$file")
+			else
+				_ignored_held+=("$file")
+			fi
+		fi
+	done
+	return 0
+}
+
+# _reap_names <most> <name> ... — "a, b and 3 more", fit to print.
+_reap_names() {
+	local -i most=$1
+	shift
+	local -a shown=("${(@V)@[1,most]}")
+	local out=${(j:, :)shown}
+	(( $# <= most )) || out+=" and $(( $# - most )) more"
+	print -r -- "$out"
+}
+
 # _reap_risk <facts> — one line saying why reaping this member unattended would
 # destroy work, or nothing if it is safe to take.
 #
@@ -6156,9 +6256,11 @@ _reap_risk() {
 	# are unreachable from any remote ref by construction. What was merged is
 	# the PR's head, so once the PR is merged, commits up to it are safe whatever
 	# has landed on the base since (issue #127), and any after it are not.
-	local pr_head=""
+	local pr_head="" head_unread=""
 	if [[ -n $unpushed ]] && (( unpushed > 0 )) && [[ $pr_state == MERGED && -n $pr_number ]]; then
-		pr_head=$(cd "$wt" && gh pr view "$pr_number" --json state,headRefOid \
+		# Read with the state by _reap_live_pr_state, where that could.
+		pr_head=$(printf '%s' "$facts" | jq -r '.pr_head // ""') || pr_head=""
+		[[ -n $pr_head ]] || pr_head=$(cd "$wt" && gh pr view "$pr_number" --json state,headRefOid \
 			-q 'select(.state == "MERGED") | .headRefOid' 2>/dev/null) || pr_head=""
 		[[ $pr_head =~ '^[0-9a-f]{40,64}$' ]] || pr_head=""
 		# Commits added to the PR from elsewhere are not here yet.
@@ -6166,6 +6268,7 @@ _reap_risk() {
 			GIT_TERMINAL_PROMPT=0 git -C "$wt" fetch -q origin "$pr_head" 2>/dev/null || true
 			git -C "$wt" cat-file -e "${pr_head}^{commit}" 2>/dev/null || pr_head=""
 		fi
+		[[ -n $pr_head ]] || head_unread=1
 	fi
 
 	# Without the head, content is all that survives the rewrite, so compare
@@ -6237,8 +6340,19 @@ _reap_risk() {
 
 	if [[ -z $unpushed ]]; then
 		why+=("could not read git state")
+	elif (( unpushed > 0 )) && [[ -n $head_unread ]]; then
+		why+=("could not read the head of PR #$pr_number, so $unpushed commit(s) may or may not be merged")
 	elif (( unpushed > 0 )); then
 		why+=("$unpushed unpushed commit(s)")
+	fi
+
+	# Last, after the calls to the remote: this is what can change meanwhile.
+	if _reap_ignored "$wt"; then
+		(( ! _ignored_dirty || ${why[(Ie)uncommitted changes]} )) || why=("uncommitted changes" $why)
+		(( ! ${#_ignored_held} )) \
+			|| why+=("ignored file(s) not in the main tree: $(_reap_names 5 "${_ignored_held[@]}")")
+	elif (( ! ${why[(Ie)could not read git state]} )); then
+		why+=("could not read git state")
 	fi
 
 	(( ${#why} )) && print -r -- "${(j:, :)why}"
@@ -6288,12 +6402,12 @@ _reap_live_pr_state() {
 	if [[ -n $pr_number ]]; then
 		live=""
 		if [[ -n $wt && -d $wt ]]; then
-			live=$(cd "$wt" && gh pr view "$pr_number" --json state,closedAt 2>/dev/null) || live=""
+			live=$(cd "$wt" && gh pr view "$pr_number" --json state,closedAt,headRefOid 2>/dev/null) || live=""
 		fi
 		verdict=$(printf '%s' "$live" | jq -r --arg spawned "$spawned" "$defs verdict" 2>/dev/null) || verdict=""
 		case "$verdict" in
 			open|mine)
-				printf '%s' "$facts" | jq --argjson pr "$live" '.pr_state = $pr.state'
+				printf '%s' "$facts" | jq --argjson pr "$live" '.pr_state = $pr.state | .pr_head = ($pr.headRefOid // "")'
 				return 0 ;;
 			# Not this member's PR: forget it, and look for one that is.
 			old)     facts=$(printf '%s' "$facts" | jq -c '.pr_number = "" | .pr_state = ""') ;;
@@ -6319,7 +6433,7 @@ _reap_live_pr_state() {
 		printf '%s' "$facts" | jq --argjson pr "$live" \
 			'if $pr.number == null then .
 			 elif $pr.verdict == "unknown" then .pr_state_unknown = true
-			 else .pr_number = ($pr.number | tostring) | .pr_state = $pr.state
+			 else .pr_number = ($pr.number | tostring) | .pr_state = $pr.state | .pr_head = $pr.headRefOid
 			 end'
 	else
 		printf '%s' "$facts" | jq '.pr_state_unknown = true'
@@ -6518,6 +6632,45 @@ _reap_cleanup() {
 	return 0
 }
 
+# _reap_judge <manager> <member> <force> — what reap does with the member as it
+# is now. Sets reply=(verdict line): "reap", "held", "kept" (the manager is
+# there), "unknown" (PR state), "unclear", or empty for one that is not finished.
+# Both passes of reap go by this.
+_reap_judge() {
+	local manager="$1" s="$2" force="$3" facts alive pr_state pr_unknown risk unclear tree
+	reply=("" "")
+	if unclear=$(_member_unclear "$manager" "$s"); then
+		reply=(unclear "$unclear")
+		return 0
+	fi
+	facts=$(_member_facts "$s")
+	facts=$(printf '%s' "$facts" | jq -c --arg t "$(apex_member_get "$manager" "$s" spawned_at)" '.spawned_at = $t')
+	facts=$(_reap_live_pr_state "$facts")
+	alive=$(printf '%s' "$facts" | jq -r '.alive')
+	pr_state=$(printf '%s' "$facts" | jq -r '.pr_state')
+	pr_unknown=$(printf '%s' "$facts" | jq -r '.pr_state_unknown // false')
+	# Unknown first: a cached MERGED that could not be confirmed must not
+	# offer a live member.
+	if [[ $alive == true && $pr_unknown == true ]]; then
+		reply=(unknown "could not confirm its PR state")
+	elif [[ $alive == false || $pr_state == MERGED || $pr_state == CLOSED ]]; then
+		# Not even with --force, and the record stays, so that a later run can
+		# finish it.
+		tree=$(apex_member_get "$manager" "$s" worktree)
+		if _manager_in "$manager" "$tree"; then
+			reply=(kept "KEPT: the manager is in its worktree ($tree); run reap again once it is not.")
+			return 0
+		fi
+		risk=$(_reap_risk "$facts")
+		if [[ -n $risk ]] && ! $force; then
+			reply=(held "HOLD: $risk — $(_facts_line "$facts")")
+		else
+			reply=(reap "$(_facts_line "$facts")")
+		fi
+	fi
+	return 0
+}
+
 _cmd_reap() {
 	local yes=false force=false a
 	for a in "$@"; do
@@ -6534,50 +6687,28 @@ _cmd_reap() {
 	# By the keys they have now: cleaning up goes by the session in them.
 	local -a done_members=() held=() unknown=()
 	local -i in_use=0
-	local s facts alive pr_state pr_unknown risk unclear tree
+	local s
+	local -a reply=()
 	for s in ${(f)"$(_apex_members_now "$manager")"}; do
 		[[ -z $s ]] && continue
-		if unclear=$(_member_unclear "$manager" "$s"); then
-			print "  $s  — $unclear"
-			continue
-		fi
-		facts=$(_member_facts "$s")
-		facts=$(printf '%s' "$facts" | jq -c --arg t "$(apex_member_get "$manager" "$s" spawned_at)" '.spawned_at = $t')
-		facts=$(_reap_live_pr_state "$facts")
-		alive=$(printf '%s' "$facts" | jq -r '.alive')
-		pr_state=$(printf '%s' "$facts" | jq -r '.pr_state')
-		pr_unknown=$(printf '%s' "$facts" | jq -r '.pr_state_unknown // false')
-		# Unknown first: a cached MERGED that could not be confirmed must not
-		# offer a live member.
-		if [[ $alive == true && $pr_unknown == true ]]; then
-			unknown+=("$s")
-		elif [[ $alive == false || $pr_state == MERGED || $pr_state == CLOSED ]]; then
-			# Not even with --force, and the record stays, so that a later run can
-			# finish it.
-			tree=$(apex_member_get "$manager" "$s" worktree)
-			if _manager_in "$manager" "$tree"; then
-				(( ++in_use ))
-				print "  $s  — KEPT: the manager is in its worktree ($tree); run reap again once it is not."
-				continue
-			fi
-			risk=$(_reap_risk "$facts")
-			if [[ -n $risk ]] && ! $force; then
-				held+=("$s")
-				print "  $s  — HOLD: $risk — $(_facts_line "$facts")"
-			else
-				done_members+=("$s")
-				print "  $s  — $(_facts_line "$facts")"
-			fi
-		fi
+		_reap_judge "$manager" "$s" $force
+		case $reply[1] in
+			unknown) unknown+=("$s"); continue ;;
+			kept)    (( ++in_use )) ;;
+			held)    held+=("$s") ;;
+			reap)    done_members+=("$s") ;;
+			"")      continue ;;
+		esac
+		print "  $s  — $reply[2]"
 	done
 
 	if (( ${#held} )); then
 		print "\n${#held} member(s) held back: reap force-removes the worktree and"
 		print "deletes the branch, so unpushed work would be unrecoverable — and"
 		print "\`recover\` cannot bring back a member whose worktree is gone."
-		print "Push or commit that work first (\`recover --yes\` puts a crashed"
-		print "member back on its own conversation so it can), or pass --force to"
-		print "reap them anyway."
+		print "Push or commit that work first, or copy ignored files out (\`recover --yes\`"
+		print "puts a crashed member back on its own conversation so it can), or pass"
+		print "--force to reap them anyway."
 	fi
 
 	if (( ${#unknown} )); then
@@ -6608,7 +6739,13 @@ _cmd_reap() {
 			wt=$(apex_member_get "$manager" "$s" worktree)
 			[[ -z $wt ]] || tasks[$wt]+=$(_member_task "$manager" "$s")
 		done
+		local -a lost=()
 		for wt in ${(k)tasks}; do
+			if [[ -d $wt ]] && _reap_ignored "$wt"; then
+				lost=("${_ignored_held[@]}" "${_ignored_gone[@]}")
+				(( ! ${#lost} )) \
+					|| print -r -- "  Removing $wt also deletes, ignored by git: $(_reap_names 10 "${lost[@]}")."
+			fi
 			for id in $(_worktree_sessions "$wt"); do
 				why=$(_session_stays "$id" "$wt" "$tasks[$wt]" $going)
 				[[ -z $why ]] \
@@ -6622,7 +6759,22 @@ _cmd_reap() {
 	local -aU gone=()
 	local -A tasks=()
 	local -i shared
+	# A held member's worktree stays, whoever else is done with it.
+	local -A held_trees=()
+	for s in "${held[@]}"; do
+		wt=$(apex_member_get "$manager" "$s" worktree)
+		[[ -z $wt ]] || held_trees[${wt:A}]=$s
+	done
 	for s in "${done_members[@]}"; do
+		# Again, right before it goes: the list took time, and a member or the user
+		# can have worked since.
+		_reap_judge "$manager" "$s" $force
+		if [[ $reply[1] != reap ]]; then
+			wt=$(apex_member_get "$manager" "$s" worktree)
+			[[ -z $wt ]] || held_trees[${wt:A}]=$s
+			print "  Kept $s — it changed after the list above: ${reply[2]:-it is not finished any more}"
+			continue
+		fi
 		wt=$(apex_member_get "$manager" "$s" worktree)
 		[[ -z $wt ]] || tasks[$wt]+=$(_member_task "$manager" "$s")
 
@@ -6650,6 +6802,8 @@ _cmd_reap() {
 		if user=$(_worktree_user "$wt" "$s"); then
 			# One that is reaped next takes the worktree along.
 			(( ${done_members[(Ie)$user]} )) || print "  Kept the worktree of $s: $user is using it."
+		elif [[ -n $wt && -n ${held_trees[${wt:A}]:-} ]]; then
+			print "  Kept the worktree of $s: $held_trees[${wt:A}] is held back."
 		elif (( shared )); then
 			print "  Kept the worktree of $s: another member is in the session that goes with it."
 		elif ! _reap_cleanup "$wt"; then

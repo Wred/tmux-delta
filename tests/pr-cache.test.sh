@@ -69,6 +69,14 @@ eq "an unreadable age is stale" 999999 "$(age)"
 stub_stat 'echo "not a number"'
 eq "so is one that is not a number" 999999 "$(age)"
 
+print "\npr_cache_key"
+
+long="$TMPROOT/${(l:150::d:):-}"
+[[ $(pr_cache_key "$long" old-branch) != "$(pr_cache_key "$long" new-branch)" ]] && same=no || same=yes
+eq "in a long path each branch has its own entry" no "$same"
+eq "…and the key still fits a file name" 1 "$(( $(pr_cache_key "$long" old-branch | wc -c) <= 120 ))"
+eq "a short key is as before" _a_b_topic "$(pr_cache_key /a/b topic)"
+
 print "\nrefresh"
 
 cat > "$BIN/tmux" <<'EOF'
