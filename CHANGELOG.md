@@ -16,6 +16,24 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   commits unpushed.
 - In a worktree with a long path, a new branch no longer gets the cached PR of
   the old one.
+- **A message codex did not answer for in time is no longer typed as well**, which
+  could deliver it twice. `send` says that codex may have it. A pair loop stays
+  armed and tells the manager.
+- **Approvals for MCP tools, and codex's and MCP servers' questions, are
+  recognised.** `status` shows them instead of `unknown`, and `polite` holds pings
+  while one is open.
+- `recover` no longer gives up on nudging a codex member whose input box is not
+  drawn yet, and a nudge that fails no longer claims the member is at an empty prompt.
+- The `PAIRED REVIEW WAITING` note, that a worker went idle without pushing, reaches
+  the manager also when its idle ping was already delivered.
+- apex no longer types into an MCP approval of a codex that runs as `node` and is
+  not a member.
+- When unsent text in a codex box cannot be cleared, neither the message nor the
+  event log claims that it was appended to.
+- `doctor` says when events wait for apex to see which conversation the manager's
+  pane shows, and, run from a codex it cannot place, why.
+- A codex whose prompt mentions `--no-daemon` is no longer taken to have the option
+  (Linux).
 - pi and opencode members no longer get a message that `check` could not mark as
   handled, which then arrived a second time. A member whose inbox lock file cannot be
   written is now reported as having its messages held back, and a member reaped while
