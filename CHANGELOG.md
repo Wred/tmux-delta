@@ -5,6 +5,9 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- Messages and pings are no longer delivered again and again while apex cannot
+  save that it delivered them (disk full, state directory not writable). They are
+  held back until it can, and `status` lists held member messages.
 - **Nothing is typed into a codex pane unless its empty input box is on screen.**
   codex's approval dialog was not recognised, so a typed message could approve a
   command. `send` and pair relays now say why they typed nothing, a draft in a
