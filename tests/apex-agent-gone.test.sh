@@ -469,12 +469,14 @@ print "\nreaped"
 two_records w
 PANE=$RPANE REC=$RREC KEY="w:$RPANE"
 patch '.status = "attention" | .seq = 2'
-# The reviewer's pane goes, then reap kills it: between that and removing the
-# record, where cleanup sits, is when the hook looks.
+# The reviewer's pane goes, then reap takes the member: between its mark for that
+# and removing the record, where cleanup sits, is when the hook looks.
 tmux kill-pane -t "$RPANE"
-print -r -- "'$SCRIPTS/tmux-apex.sh' watch mgr --once >/dev/null 2>&1
-'$SCRIPTS/tmux-apex.sh' pending > '$TMPROOT/during'" > "$TMPROOT/hook"
-print -r -- "kill-pane -t $RPANE" > "$TMPROOT/on"
+print -r -- "if grep -q '\"reaping\": *[0-9]' '$RREC'; then
+'$SCRIPTS/tmux-apex.sh' watch mgr --once >/dev/null 2>&1
+'$SCRIPTS/tmux-apex.sh' pending > '$TMPROOT/during'
+else echo list-panes > '$TMPROOT/on'; fi" > "$TMPROOT/hook"
+print -r -- "list-panes" > "$TMPROOT/on"
 apex reap --yes --force >/dev/null 2>&1 || true
 [[ -f $TMPROOT/during ]] && ok "looked during the reap" || bad "looked during the reap" "hook never ran"
 lacks "not reported as dead meanwhile" "w:$RPANE" "$(<$TMPROOT/during)"
@@ -711,7 +713,7 @@ lacks "does not end the loop" "STUCK" "$(apex pending)"
 contains "it arrives" "PAIRED REVIEW round 2" "$(apex check "S2:$WPANE")"
 contains "and it can be sent to by its old name" "Stored in S2:$WPANE's inbox" "$(apex send "$W" hello 2>&1 || true)"
 tick
-eq "nor is it dead" 0 "$(grep -cF "\"agent-gone\",\"session\":\"S2:$WPANE\"" "$APEX_ROOT/mgr/events.jsonl" || true)"
+eq "nor is it dead, by either key" 0 "$(grep -cE "\"agent-gone\",\"session\":\"S2?:$WPANE\"" "$APEX_ROOT/mgr/events.jsonl" || true)"
 tmux kill-session -t S2; drop S; command rm -f "$APEX_ROOT/mgr/members/S2:$WPANE.json"
 
 print "\nnode run in a dead member's pane"

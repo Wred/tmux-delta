@@ -1302,6 +1302,13 @@ remote-tracking view when the remote cannot be reached) rather than reading
 `commits_ahead`, because a worker branch often has no local remote-tracking ref
 under a narrow `remote.origin.fetch` — exactly the member whose work is at stake.
 
+`reap` and `recover` also never act on a guess about who is alive. A worktree stays
+as long as any live member's record names it, whatever its session is called now,
+and `reap` says who is using it. A member marked `UNCLEAR` is left alone by both:
+its pane may be its own, renamed, or that of another member with the same pane id.
+That can only happen to a pane registered before panes carried their key and renamed
+before its agent's next hook. Giving the session its old name back settles it.
+
 For the same reason, `commits_ahead` in `status`, `status --json` and the manager
 ping lines is **nullable**. Where the count cannot be determined it is `null`,
 rendered as `unpushed?` in the table and `commits_ahead=unknown(unpushed?)` in a
@@ -1439,7 +1446,9 @@ vs 42) not matching each other's transcripts. `tmux`, `gh` and `git` are stubbed
 server on a private socket: sessions renamed and panes moved during a running
 pair loop, `recover` of either half or both, also after the server died, a relay
 that is undecided at the time, and sends, hooks, reads and renames all at once,
-where each message has to arrive exactly once.
+where each message has to arrive exactly once. Moves are also killed, and records
+moved under a reader, at fixed points. It runs `reap` on real worktrees, for what
+it must not delete.
 
 `apex-lock.test.sh` covers the per-member mutex (see below). It runs real
 concurrent processes, because the claim being tested is a
@@ -1509,11 +1518,19 @@ back. So `apex_lock_acquire` checks that what it locked is still the file at tha
 path, and starts over if not.
 
 `apex_member_rekey` is the only thing that gives a member another key. It holds the
-locks of both records and both inboxes, and first leaves a note under the old key,
-in `moved/`, that says what the new one is. Every read or write by the old key
-follows it, and one that was waiting for a lock looks up the key again once it has
-it. So a hook, a `send` or a relay that arrives during a move lands in the record
-or inbox that is in use.
+locks of both records and both inboxes, copies the inbox to the new key and leaves a
+note under the old one, in `moved/`, that says what the new one is. Then it renames
+the record, and that one `mv` is the move: killed before it, the member still has
+everything under the old key, and killed after it, everything under the new one.
+Whatever is left on the other side is nobody's and is replaced or cleared later.
+Every read or write by the old key follows the note, and one that was waiting for a
+lock looks up the key again once it has it. So a hook, a `send` or a relay that
+arrives during a move lands in the record or inbox that is in use.
+
+Reads take no lock, so read a record with `apex_member_get` or `apex_member_jq`, not
+with `jq` on a path looked up earlier. The record can move in between, and the error
+looks like an empty field. For the same reason, ask `apex_member_exists` whether a
+member is still there, rather than testing for the file.
 
 Two writers need more than a merge. `apex_member_merge_bump` increments `seq` in
 the same critical section as the status write, because `_settle` arms a callback

@@ -793,7 +793,9 @@ branch, and that is not undoable. See "After a tmux crash" above before reaching
 for `--force`.
 
 `reap` targets members whose session has died or whose PR is already merged or
-closed. It never merges or closes anything itself.
+closed. It never merges or closes anything itself. `UNCLEAR:` means it could not
+tell whether a member is alive, and left it alone: report it, and do not kill its
+pane or remove its worktree by hand.
 
 **After you merge a PR, reap without being asked.** Cleaning up finished work is
 already yours (see "Authority"), and `reap`'s `HOLD:` guard is what makes it safe

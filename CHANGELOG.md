@@ -35,6 +35,10 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   member keeps one record, and commands accept its old name too. `recover` and
   `relink` after a tmux restart no longer overwrite the record of another dead
   member whose pane id came back.
+- `reap` no longer removes a worktree that a live member still works in after its
+  session was renamed, kills the pane of another member that got a dead one's pane
+  id, or kills a session whose name only begins with the reaped one's. Where it is
+  unclear whether a member is alive, `reap` and `recover` say so and leave it alone.
 - The manager is told when a relay was never sent and its sender has since been
   removed. Before, it waited for the other half to do something.
 

@@ -212,6 +212,25 @@ wait
 eq "every waiter gets it"      3 "$(grep -c . "$TMPROOT/won" 2>/dev/null || print 0)"
 eq "none beside the new holder" 0 "$(grep -c . "$TMPROOT/overlap" 2>/dev/null || print 0)"
 
+# The same, with the file gone at the moment before it is opened.
+reset
+apex_member_create "$MGR" "$M" '{}'
+r=$(
+	zsystem() {
+		if [[ $1 == flock && $2 == -t && ! -e $TMPROOT/removed ]]; then
+			touch "$TMPROOT/removed"
+			rm -f "${@[-1]}"
+		fi
+		builtin zsystem "$@"
+	}
+	apex_member_merge "$MGR" "$M" '{"status":"working"}'
+	apex_lock_acquire "$LOCK"; rm -f "$TMPROOT/removed"; apex_lock_release "$LOCK"
+	apex_lock_acquire "$LOCK" && print held || print "gave up"
+)
+eq "a file removed before it was opened is no timeout" held "$r"
+eq "nor logged as one" 0 "$(cat "$(apex_events_file "$MGR")" 2>/dev/null | grep -c lock_timeout || true)"
+eq "the write is there" working "$(get status)"
+
 # ── merge_bump ───────────────────────────────────────────────────────
 # Every concurrent bump must get a number of its own: _cmd_event arms a settle
 # callback keyed on the seq it was handed, so two hooks claiming the same one

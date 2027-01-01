@@ -636,5 +636,361 @@ eq "and no note of an old key" "" "$(print -r -- "$APEX_ROOT"/mgr/moved/C*(N))"
 contains "so a send to it fails" "not running" "$(apex send "C:$WP" hello 2>&1 || true)"
 drop C2 Cr
 
+print "\na new member on the key of one that was renamed, then died"
+# <session>1 is what it was called when it died. Its note still leads there.
+was_renamed() {
+	tmux new-session -d -s "$1" -x 200 -y 50 -c "$WT"
+	WP=$(tmux display-message -p -t "=$1:" '#{pane_id}')
+	mkdir -p "$MEMBERS" "$APEX_ROOT/mgr/moved"
+	jq -nc --arg wt "$WT" '{role:"worker", worktree:$wt, agent:"claude", issue:"50", review_pr:"", status:"idle",
+		seq:3, pinged_seq:3, spawned_at:1, agent_session_id:"dead-conv"}' > "$MEMBERS/$1-1:$WP.json"
+	print -rn -- "$1-1:$WP" > "$APEX_ROOT/mgr/moved/$1:$WP"
+	# Another command, when the pane has all its options but no record yet.
+	print -r -- "TMUX_PANE='$MGR_PANE' '$SCRIPTS/tmux-apex.sh' recover >/dev/null 2>&1" > "$TMPROOT/hook"
+	print -r -- "set-option -p -t $WP @apex_task" > "$TMPROOT/on"
+}
+was_renamed Da
+apex _register-member "$WP" mgr worker issue:51 "$WT" "" "" autonomous claude "" 51 "" new-conv >/dev/null 2>&1 || true
+[[ ! -e $TMPROOT/on ]] && ok "looked at during the registration" || bad "looked at during the registration" "hook never ran"
+eq "the dead one keeps its record" 50 "$(of "Da-1:$WP" .issue)"
+eq "the new one has its own" 51 "$(of "Da:$WP" .issue)"
+drop Da
+was_renamed Db
+jq -c '.issue = "52" | .agent_session_id = "db-conv"' "$MEMBERS/Db-1:$WP.json" > "$MEMBERS/Db:%999.json"
+start_agent "$WP"
+( cd "$WT" && TMUX_PANE=$WP apex relink --agent-session db-conv >/dev/null 2>&1 ) || true
+[[ ! -e $TMPROOT/on ]] && ok "looked at during a relink" || bad "looked at during a relink" "hook never ran"
+eq "the dead one keeps its record" 50 "$(of "Db-1:$WP" .issue)"
+eq "the relinked one has its own" 52 "$(of "Db:$WP" .issue)"
+drop Db
+
+# ─── 7. a move that is killed ────────────────────────────────────────
+
+# killed <before|after> <old> <new> — a move that is killed right before, or right
+# after, the record gets its new name.
+killed() {
+	lib 'when=$1 old=$2
+		mv() {
+			if [[ $2 == */members/$old.json ]]; then
+				[[ $when == before ]] || command mv "$@"
+				kill -9 $$
+			fi
+			command mv "$@"
+		}
+		_apex_member_move mgr "$2" "$3"' "$@" >/dev/null 2>&1 || true
+}
+# half_moved <before|after> <session> — one message read, one not, and a move to
+# <session>2 that was killed.
+half_moved() {
+	pair "$2" "$2r"
+	apex send "$2:$WP" "read" >/dev/null
+	read_inbox "$2:$WP" >/dev/null
+	apex send "$2:$WP" "unread" >/dev/null
+	tmux rename-session -t "=$2" "$2"2
+	killed "$1" "$2:$WP" "$2"2":$WP"
+}
+for when in before after; do
+	print "\na move killed $when the record has its new name"
+	half_moved $when Ea
+	eq "the record is there once" 1 "$(count Ea Ea2)"
+	# A sender that had looked up the key before, and waited for the lock.
+	lib '_inbox_put mgr "$1" mgr "[apex from:mgr] sent meanwhile"' "Ea:$WP"
+	hook "$WP" set
+	eq "the message from before and the one sent then arrive" $'unread\nsent meanwhile' "$(read_inbox "Ea2:$WP")"
+	eq "once" "" "$(read_inbox "Ea2:$WP")$(read_inbox "Ea:$WP")"
+	eq "one record, under the new name" "Ea2:$WP" "$(records Ea Ea2)"
+	drop Ea2 Ear
+
+	half_moved $when Eb
+	tmux rename-session -t "=Eb2" Eb
+	eq "renamed back, the message is there" unread "$(read_inbox "Eb:$WP")"
+	eq "once" "" "$(read_inbox "Eb:$WP")"
+	hook "$WP" set
+	eq "one record, under the old name" "Eb:$WP" "$(records Eb Eb2)"
+	drop Eb Ebr
+
+	half_moved $when Ec
+	tmux rename-session -t "=Ec2" Ec3
+	eq "under a third name, the message is there" unread "$(read_inbox "Ec3:$WP")"
+	hook "$WP" set; hook "$WP" clear
+	eq "one record, under the third name" "Ec3:$WP" "$(records Ec Ec2 Ec3)"
+	findings "Ecr:$RP" 2
+	settle "Ecr:$RP"
+	contains "the partner still reaches it" "PAIRED REVIEW round 2" "$(read_inbox "Ec3:$WP")"
+	drop Ec3 Ecr
+done
+
+print "\na new member where a killed move left an inbox"
+half_moved after Ed
+tmux rename-session -t "=Ed2" Ed
+apex _register-member "$WP" mgr worker issue:60 "$WT" "" "" autonomous claude "" 60 "" new-conv >/dev/null 2>&1 || true
+eq "the message is not for it" "" "$(read_inbox "Ed:$WP")"
+drop Ed Edr
+
+print "\na move that has no room for the inbox"
+pair Ee Eer
+apex send "Ee:$WP" "unread" >/dev/null
+lib 'cp() { return 1 }; _apex_member_move mgr "$1" "$2"' "Ee:$WP" "Ee2:$WP" >/dev/null 2>&1 || true
+eq "does not happen" "Ee:$WP" "$(records Ee Ee2)"
+eq "and the message is still there" unread "$(read_inbox "Ee:$WP")"
+# Nor when a dead member is on the new key and cannot be set aside.
+jq -c '.issue = "88"' "$MEMBERS/Ee:$WP.json" > "$MEMBERS/Ee2:$WP.json"
+command mv "$(inbox "Ee:$WP")" "$(inbox "Ee2:$WP")"
+command rm -f "$(inbox "Ee:$WP").handled"
+lib 'cp() { return 1 }; _apex_member_move mgr "$1" "$2"' "Ee:$WP" "Ee2:$WP" >/dev/null 2>&1 || true
+eq "a dead member there is not overwritten" "1 88" "$(of "Ee:$WP" .issue) $(of "Ee2:$WP" .issue)"
+drop Ee Eer
+
+# ─── 8. a read while the record moves ────────────────────────────────
+
+# on_jq <text> <command> — run it before the first jq call with <text>, which is
+# after the file to read was looked up.
+REAL_JQ=$(whence -p jq)
+on_jq() {
+	print -r -- "$2" > "$TMPROOT/jqhook"
+	print -r -- "#!/bin/sh
+case \"\$*\" in *'$1'*) if mv '$TMPROOT/jqhook' '$TMPROOT/jqhook.run' 2>/dev/null; then . '$TMPROOT/jqhook.run' </dev/null; fi ;; esac
+exec '$REAL_JQ' \"\$@\"" > "$BIN/jq"
+	chmod +x "$BIN/jq"
+}
+# renamed <session> <new name> <pane> — the command that renames a member's session
+# and has its record moved.
+renamed() {
+	print -r -- "'$REAL_TMUX' -S '$SOCK' rename-session -t '=$1' '$2'
+'$SCRIPTS/tmux-apex.sh' check --peek '$1:$3' >/dev/null 2>&1"
+}
+off_jq() {
+	command rm -f "$BIN/jq"
+	[[ ! -e $TMPROOT/jqhook ]] && ok "moved during the read" || bad "moved during the read" "jq was never called so"
+	command rm -f "$TMPROOT"/jqhook*
+}
+
+print "\na lookup of a member whose record moves meanwhile"
+# The record moves once, to the key it is looked up by or away from it: before the
+# first command of the lookup, before the second, and so on to the last.
+lookup() {
+	lib 'root=$APEX_ROOT/mgr
+	apex_lock_acquire() { return 0 }; apex_lock_release() { }; apex_lock_retire() { }
+	functions[_file]=$functions[apex_member_file]
+	apex_member_file() { step; _file "$@" }
+	step() {
+		(( ++n >= at )) && mkdir "$root/moved-at-$1$at" 2>/dev/null || return 0
+		apex_member_rekey mgr "$from" "$to" >/dev/null 2>&1
+	}
+	for from to in "Fz:%901" "Fy:%901" "Fy:%901" "Fz:%901"; do
+		for at in {1..40}; do
+			rm -rf "${root:?}"/moved "${root:?}"/moved-at-*(N) "${root:?}"/members/F[yz]:%901.json(N)
+			mkdir -p "$root/members"
+			print "{\"agent\":\"claude\"}" > "$root/members/$to.json"
+			# There before, so that each of the keys leads to the other.
+			apex_member_rekey mgr "$to" "$from" >/dev/null 2>&1
+			n=0 found=no
+			trap step DEBUG
+			if apex_member_exists mgr "Fz:%901"; then found=yes; fi
+			trap - DEBUG
+			[[ -n $root/moved-at-*(#qN) ]] || break
+			print "$found"
+		done
+	done
+	rm -rf "${root:?}"/moved "${root:?}"/moved-at-*(N) "${root:?}"/members/F[yz]:%901.json(N)'
+}
+out=$(lookup)
+eq "moved at several points of it" yes "$( (( ${(w)#out} > 6 )) && print yes || print "no: $out")"
+eq "it is never said to be gone" yes "$(print -r -- "$out" | sort -u | paste -sd' ' -)"
+
+print "\na send that reads the agent while the record moves"
+pair Fa Far
+on_jq "--arg k agent " "$(renamed Fa Fa2 "$WP")"
+out=$(apex send "Fa:$WP" "hello" 2>&1 || true)
+off_jq
+lacks "is not typed into the pane" "Delivered to" "$out"
+eq "but stored" hello "$(read_inbox "Fa2:$WP")"
+drop Fa2 Far
+
+for field in seq pair_turn pair; do
+	print "\na turn that ends, its $field read while the record moves"
+	pair Fb Fbr
+	findings "Fbr:$RP" 2
+	on_jq "--arg k $field " "$(renamed Fbr Fbr2 "$RP")"
+	patch "Fbr:$RP" '.status = "idle" | .seq = 2'
+	apex _settle "Fbr:$RP" mgr 2 >/dev/null 2>&1 || true
+	off_jq
+	contains "the findings still reach the worker" "PAIRED REVIEW round 2" "$(read_inbox "Fb:$WP")"
+	drop Fb Fbr2
+done
+
+print "\na hook that reads what is open while the record moves"
+pair Fc Fcr
+on_jq ".claude.prompts // []" "$(renamed Fc Fc2 "$WP")"
+eq "finds the member" yes "$(lib '_claude_event mgr "$1" set "{}" && print yes || print no' "Fc:$WP")"
+off_jq
+drop Fc2 Fcr
+
+print "\na session start that reads the status while the record moves"
+pair Fd Fdr
+patch "Fd:$WP" '.status = "attention"'
+on_jq 'if $s and .status' "$(renamed Fd Fd2 "$WP")"
+lib '_apex_member_back mgr "$1" true' "Fd:$WP" >/dev/null 2>&1 || true
+off_jq
+eq "clears what an earlier agent had open" idle "$(of "Fd2:$WP" .status)"
+drop Fd2 Fdr
+
+print "\ntwo hooks that relink the same pane"
+tmux new-session -d -s Fe -x 200 -y 50 -c "$WT"
+WP=$(tmux display-message -p -t "=Fe:" '#{pane_id}')
+start_agent "$WP"
+mkdir -p "$MEMBERS"
+jq -nc --arg wt "$WT" '{role:"worker", worktree:$wt, agent:"claude", issue:"1", review_pr:"", status:"idle",
+	seq:3, pinged_seq:3, spawned_at:1, agent_session_id:"fe-conv"}' > "$MEMBERS/Fe:%999.json"
+relink="cd '$WT' && TMUX_PANE='$WP' '$SCRIPTS/tmux-apex.sh' relink --agent-session fe-conv >/dev/null 2>&1"
+on_jq '.role // "worker"' "$relink"
+( eval "$relink" ) || true
+off_jq
+eq "one record" "Fe:$WP" "$(records Fe)"
+eq "and the pane has its role and task" "worker issue:1" \
+	"$(tmux show-option -p -t "$WP" -qv @apex_role) $(tmux show-option -p -t "$WP" -qv @apex_task)"
+drop Fe
+
+# ─── 9. reap ─────────────────────────────────────────────────────────
+
+# Real worktrees, because what is asked is whether they are still there.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+	GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+git init -q --bare "$TMPROOT/remote.git"
+git init -q "$TMPROOT/repo"
+git -C "$TMPROOT/repo" commit -q --allow-empty -m init
+git -C "$TMPROOT/repo" remote add origin "$TMPROOT/remote.git"
+# in_worktree <name> <member>… — give them a clean, pushed worktree. Sets TREE.
+in_worktree() {
+	TREE="$TMPROOT/$1"
+	git -C "$TMPROOT/repo" worktree add -q -b "$1" "$TREE" >/dev/null 2>&1
+	git -C "$TREE" push -q origin "$1" 2>/dev/null
+	shift
+	local m
+	for m in "$@"; do patch "$m" ".worktree = \"$TREE\""; done
+}
+# From the repo, as the manager does: gwtrm works on the one it is called in.
+reap() { ( cd "$TMPROOT/repo" && apex reap --yes 2>&1 ) || true }
+pane() { tmux list-panes -a -F '#{pane_id}' | grep -xF -- "$1" || true }
+there() { [[ -d $1 ]] && print yes || print no }
+
+# No session name here begins with another's, except where that is the point.
+
+print "\nreap of a dead member"
+pair Ga rev-ga
+in_worktree tree-ga "Ga:$WP"
+tmux kill-session -t "=Ga"
+contains "takes it" "Reaped Ga:$WP" "$(reap)"
+eq "and its worktree" no "$(there "$TREE")"
+drop rev-ga
+
+print "\na renamed member that may be one of two"
+pair Gb Gbr
+in_worktree tree-gb "Gb:$WP" "Gbr:$RP"
+# A dead one from before tmux restarted, with the same pane id, and a pane from
+# before panes carried their key.
+jq -c '.issue = "77" | del(.pair)' "$MEMBERS/Gb:$WP.json" > "$MEMBERS/Gold:$WP.json"
+tmux set-option -pu -t "$WP" @apex_member
+tmux rename-session -t "=Gb" Gb2
+hook "$WP" set
+out=$(reap)
+eq "its pane is left alone" "$WP" "$(pane "$WP")"
+eq "its worktree too" yes "$(there "$TREE")"
+eq "and its record" yes "$(exists "Gb:$WP")"
+contains "reap says why" "Gb:$WP  — UNCLEAR" "$out"
+contains "of the dead one as well" "Gold:$WP  — UNCLEAR" "$out"
+out=$(apex recover 2>&1 || true)
+contains "recover leaves it alone too" "Gb:$WP  — UNCLEAR" "$out"
+lacks "and offers no second agent" "recoverable" "$out"
+eq "status does not call it dead" true "$(apex status --json | jq -r --arg s "Gb:$WP" '[.. | objects | select(.session? == $s) | .alive | values][0]')"
+tmux rename-session -t "=Gb2" Gb
+hook "$WP" set
+eq "with its old name back, it is clear" "Gb:$WP" "$(tmux show-option -p -t "$WP" -qv @apex_member)"
+contains "so that the dead one can go" "Gold:$WP" "$(apex reap 2>&1)"
+drop Gb Gbr
+
+print "\na member from before panes carried their key, not renamed yet"
+pair Gc Gcr
+jq -c '.issue = "77" | del(.pair)' "$MEMBERS/Gc:$WP.json" > "$MEMBERS/Gold:$WP.json"
+tmux set-option -pu -t "$WP" @apex_member
+hook "$WP" set
+eq "gets it from its next hook" "Gc:$WP" "$(tmux show-option -p -t "$WP" -qv @apex_member)"
+tmux rename-session -t "=Gc" Gc2
+hook "$WP" set
+eq "so that a rename is clear" "Gc2:$WP yes" "$(records Gc Gc2) $(exists "Gold:$WP")"
+drop Gc2 Gcr
+
+print "\nthe dead half of a pair, its session renamed since"
+pair Gd
+in_worktree tree-gd "Gd:$WP" "Gd:$RP"
+tmux kill-pane -t "$RP"
+tmux rename-session -t "=Gd" now-gd
+hook "$WP" set
+out=$(reap)
+eq "is reaped" no "$(exists "Gd:$RP")"
+eq "the live half keeps the worktree" yes "$(there "$TREE")"
+contains "reap says so" "now-gd:$WP is using it" "$out"
+eq "and its pane" "$WP" "$(pane "$WP")"
+drop now-gd
+
+print "\nthe dead half of a pair, the live half moving while reap looks"
+pair Gi
+in_worktree tree-gi "Gi:$WP" "Gi:$RP"
+tmux kill-pane -t "$RP"
+on_jq ".worktree // empty" "$(renamed Gi now-gi "$WP")"
+eq "it is seen to use the worktree" "now-gi:$WP" "$(lib '_worktree_user "$1" "$2"' "$TREE" "Gi:$RP")"
+off_jq
+eq "and is alive by the key it had" yes "$(lib '_member_alive_elsewhere mgr "$1" && print yes || print no' "Gi:$WP")"
+drop now-gi
+
+print "\na member from before panes carried their key, moving while it is looked up"
+pair Gj rev-gj
+tmux set-option -pu -t "$WP" @apex_member
+eq "is found" "now-gj:$WP" "$(lib 'functions[_reg]=$functions[_apex_registered]
+	_apex_registered() {
+		if mkdir "$3/once" 2>/dev/null; then apex_member_rekey mgr "Gj:$pane" "now-gj:$pane"; fi
+		_reg "$1" "$2"
+	}
+	pane=$1; functions[_apex_registered]=${functions[_apex_registered]//\$3/$2}
+	_apex_pane_member mgr "$pane"' "$WP" "$TMPROOT")"
+drop Gj rev-gj
+
+print "\nthe dead half of a pair, the live half one of two"
+pair Gg
+in_worktree tree-gg "Gg:$WP" "Gg:$RP"
+tmux kill-pane -t "$RP"
+jq -c '.issue = "77" | .worktree = "" | del(.pair)' "$MEMBERS/Gg:$WP.json" > "$MEMBERS/Gold:$WP.json"
+tmux set-option -pu -t "$WP" @apex_member
+tmux rename-session -t "=Gg" now-gg
+contains "is reaped" "Reaped Gg:$RP" "$(reap)"
+eq "the worktree is kept, as it may be in use" yes "$(there "$TREE")"
+drop now-gg
+
+print "\na dead member whose pane id is another's now"
+pair Ge Ger
+jq -c ".issue = \"77\" | .worktree = \"$TMPROOT/none\" | del(.pair)" "$MEMBERS/Ge:$WP.json" > "$MEMBERS/Gold:$WP.json"
+contains "is reaped" "Reaped Gold:$WP" "$(reap)"
+eq "the other's pane is left alone" "$WP" "$(pane "$WP")"
+drop Ge Ger
+
+print "\na dead member whose session name another one begins with"
+pair Gf rev-gf
+patch "Gf:$WP" ".worktree = \"$TMPROOT/none\""
+tmux new-session -d -s Gf-notes -x 200 -y 50
+tmux kill-session -t "=Gf"
+contains "is reaped" "Reaped Gf:$WP" "$(reap)"
+eq "the other session is left alone" Gf-notes "$(tmux list-sessions -F '#S' | grep -x Gf-notes || true)"
+drop Gf-notes rev-gf
+
+print "\na live member in another window of a dead one's session"
+pair Gh
+patch "Gh:$WP" ".worktree = \"$TMPROOT/none\""
+tmux break-pane -d -s "$RP" -t "=Gh:"
+tmux new-window -t "=Gh:" -c "$WT"
+tmux kill-pane -t "$WP"
+contains "the dead one is reaped" "Reaped Gh:$WP" "$(reap)"
+eq "the session is kept for the other" "$RP" "$(pane "$RP")"
+drop Gh
+
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

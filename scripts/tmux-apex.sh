@@ -142,14 +142,15 @@ _apex_registered() {
 
 # _apex_pane_member <manager> <pane> — the key of the member that <pane> is,
 # whatever its session is called now. 1 when it is none of this manager's, or its
-# record was removed.
+# record was removed. 2 when it is one of several and there is no telling which.
 #
 # The pane says so itself (@apex_member), because its id does not prove it: a
 # restarted tmux server hands the same ids out again, and a record from before
-# that may still be there. Without that option, in a pane registered before there
-# was one, only a pane id that a single record has counts.
+# that may still be there. A pane registered before there was that option gets it
+# from _apex_member_current. Until then it is the member whose key is what the
+# pane is called now, or else the only one with its pane id.
 _apex_pane_member() {
-	local own f
+	local own="" f i
 	local -a keys=()
 	tmux list-panes -a -F '#{pane_id}' 2>/dev/null | grep -qxF -- "$2" || return 1
 	[[ -n $1 && $(tmux show-option -p -t "$2" -qv @apex_session 2>/dev/null) == "$1" ]] || return 1
@@ -157,11 +158,19 @@ _apex_pane_member() {
 	if [[ -n $own ]]; then
 		own=$(apex_member_key "$1" "$own")
 	else
-		for f in "$(apex_members_dir "$1")"/*:"$2".json(N:t:r); do
-			_apex_registered "$1" "$f" && keys+=("$f")
+		# Listed once more when there was none: it can have moved after the list was
+		# made and before it was read.
+		for i in 1 2; do
+			for f in "$(apex_members_dir "$1")"/*:"$2".json(N:t:r); do
+				_apex_registered "$1" "$f" || continue
+				keys+=("$f")
+				_member_alive "$f" && own=$f
+			done
+			(( ! ${#keys} )) || break
 		done
-		(( ${#keys} == 1 )) || return 1
-		own=$keys[1]
+		(( ${#keys} )) || return 1
+		[[ -n $own ]] || (( ${#keys} == 1 )) || return 2
+		own=${own:-$keys[1]}
 	fi
 	# Looked up again: another process can be moving it just now.
 	apex_member_exists "$1" "$own" || return 1
@@ -173,9 +182,26 @@ _apex_pane_member() {
 # and nothing has moved its record yet. Only for asking whether its agent is dead
 # (the watcher, _member_facts, the last look of recover), which should change
 # nothing. Whoever has something for it calls _apex_member_current.
+#
+# Yes too when the pane may be its own or another member's: what follows from "no"
+# is a second agent in its worktree, or the worktree removed. And when its record
+# has moved since the caller got <member> from a list of them.
 _member_alive_elsewhere() {
+	local own rc=0
 	_is_member "$2" || return 1
-	[[ $(_apex_pane_member "$1" "${2#*:}") == "$2" ]] && ! _member_alive "$2"
+	own=$(_apex_pane_member "$1" "${2#*:}") || rc=$?
+	(( rc == 2 )) || [[ $own == "$2" || $own == "$(apex_member_key "$1" "$2")" ]] || return 1
+	! _member_alive "$2"
+}
+
+# _member_unclear <manager> <member> — is that the reason? Prints what to tell the
+# human, for reap and recover, which then leave the member alone.
+_member_unclear() {
+	local rc=0
+	_is_member "$2" || return 1
+	_apex_pane_member "$1" "${2#*:}" >/dev/null || rc=$?
+	(( rc == 2 )) && ! _member_alive "$2" || return 1
+	print -r -- "UNCLEAR: pane ${2#*:} may be this member's, its session renamed, or that of another member with the same pane id. Left alone. Giving the session its old name back makes it clear."
 }
 
 # _apex_member_current <manager> <key> — the key that the member known as <key>
@@ -200,9 +226,13 @@ _apex_member_current() {
 				if _member_alive "$now"; then
 					# Fails when another process was first, which is as good.
 					_apex_member_move "$manager" "$own" "$now" || true
-					tmux set-option -p -t "${own#*:}" @apex_member "$now" 2>/dev/null || true
+					own=$now
 				fi
 			fi
+			# Also in a pane from before there was this option, as long as it is
+			# still clear whose it is.
+			[[ $(tmux show-option -p -t "${own#*:}" -qv @apex_member 2>/dev/null) == "$own" ]] \
+				|| tmux set-option -p -t "${own#*:}" @apex_member "$own" 2>/dev/null || true
 			# Only by a name the pane has now: a removed member's key can have the
 			# same pane id.
 			if ! _apex_registered "$manager" "$key" && _member_alive "$key"; then key=$own; fi
@@ -240,8 +270,38 @@ _apex_members_now() {
 # Does any pane in <session> already have a registered apex member on it?
 _session_has_apex_member() {
 	local p
-	for p in ${(f)"$(tmux list-panes -t "$1" -F '#{pane_id}' 2>/dev/null)"}; do
+	for p in ${(f)"$(_session_panes "$1")"}; do
 		[[ -n $(tmux show-option -p -t "$p" -qv @apex_role 2>/dev/null) ]] && return 0
+	done
+	return 1
+}
+
+# _session_panes <session> — the ids of all its panes. By comparing names:
+# `list-panes -t` also takes a session, or a window, whose name only begins with
+# this, and lists one window.
+_session_panes() {
+	local p
+	for p in ${(f)"$(tmux list-panes -a -F '#{session_name}:#{pane_id}' 2>/dev/null)"}; do
+		[[ ${p%:*} != "$1" ]] || print -r -- "${p##*:}"
+	done
+}
+
+# _worktree_user <worktree> <member> — another member, of any manager, whose
+# record has that worktree and that is alive, or may be. 1 when there is none.
+_worktree_user() {
+	local f wt key
+	[[ -n $1 ]] || return 1
+	for f in "$APEX_ROOT"/*/members/*.json(N); do
+		key=${f:t:r}
+		[[ $key != "$2" ]] || continue
+		wt=$(jq -r '.worktree // empty' "$f" 2>/dev/null)
+		# A record that has just moved is read again where it is now.
+		[[ -f $f ]] || wt=$(apex_member_get "${f:h:h:t}" "$key" worktree) || continue
+		[[ -n $wt && ${wt:A} == "${1:A}" ]] || continue
+		if _member_alive "$key" || _member_alive_elsewhere "${f:h:h:t}" "$key"; then
+			apex_member_key "${f:h:h:t}" "$key"
+			return 0
+		fi
 	done
 	return 1
 }
@@ -1456,10 +1516,9 @@ _member_facts() {
 	esac
 	if [[ -n $attention || -n $attn_pair ]] && $alive; then
 		[[ -z $attn_pair && $(apex_member_get "$APEX_SESSION" "$session" agent 2>/dev/null) == pi ]] \
-			&& attn_pair=$(jq -r '.dialog // empty
+			&& attn_pair=$(apex_member_jq "$APEX_SESSION" "$session" -r '.dialog // empty
 				| [.title // "", (if (.kind // "") != "" then "(\(.kind))" else empty end)]
-				| "dialog\t" + (map(select(. != "")) | join(" "))' \
-				"$(apex_member_file "$APEX_SESSION" "$session")" 2>/dev/null)
+				| "dialog\t" + (map(select(. != "")) | join(" "))')
 		[[ -n $attn_pair ]] || attn_pair=$(_pane_attention_reason "$apane" 2>/dev/null)
 		attn_reason=${attn_pair%%$'\t'*}
 		attn_detail=${attn_pair#*$'\t'}
@@ -2013,9 +2072,8 @@ _apex_nested_agent() {
 # manager has not seen is still reported, and one it has is not repeated.
 _apex_member_back() {
 	local manager="$1" member="$2" started="$3" had
-	had=$(jq -r --argjson s "$started" \
-		'if $s and .status == "attention" then "restarted" elif .gone then "back" else empty end' \
-		"$(apex_member_file "$manager" "$member")" 2>/dev/null)
+	had=$(apex_member_jq "$manager" "$member" -r --argjson s "$started" \
+		'if $s and .status == "attention" then "restarted" elif .gone then "back" else empty end')
 	[[ -n $had ]] || return 0
 	if [[ $had == back ]]; then
 		# The watcher drops a death mark too, but cannot see an agent that was
@@ -2080,8 +2138,11 @@ _apex_member_move() {
 					'{event:"member-set-aside", session:$s, previous_session:$o}')"
 			fi
 		fi
-		apex_member_rekey "$manager" "$old" "$new" "$patch" "$filter"
-		rc=$?
+		# Not over a record that could not be set aside.
+		if [[ $old == "$new" ]] || ! _apex_registered "$manager" "$new"; then
+			apex_member_rekey "$manager" "$old" "$new" "$patch" "$filter"
+			rc=$?
+		fi
 		if (( rc == 0 )); then
 			_apex_pair_rekey "$manager" "$old" "$new"
 			[[ $old == "$new" ]] || apex_event "$manager" "$(jq -nc --arg s "$new" --arg o "$old" \
@@ -2222,17 +2283,21 @@ _cmd_relink() {
 	(( ${#matches} == 1 )) || return 0
 
 	f="${matches[1]}"
-	local manager role issue review_pr task new_key
+	local manager role issue review_pr task new_key rec
 	manager="${f:h:h:t}"
+	# Read once: another hook of this pane may be relinking it just now, and then
+	# the file is gone from here. That one does the rest.
+	rec=$(cat "$f" 2>/dev/null)
+	[[ -n $rec ]] || return 0
 	# A record whose own pane still runs its agent is not looking for one: this
 	# is some other pane, such as the shell `recover` left behind.
 	old_key="${f:t:r}"
 	[[ ${old_key#*:} != "$pane" ]] && _member_alive "$old_key" \
 		&& [[ -n $(tmux show-option -p -t "${old_key#*:}" -qv @apex_role 2>/dev/null) ]] \
 		&& ! _member_agent_exited "$manager" "$old_key" && return 0
-	role=$(jq -r '.role // "worker"' "$f" 2>/dev/null)
-	issue=$(jq -r '.issue // empty' "$f" 2>/dev/null)
-	review_pr=$(jq -r '.review_pr // empty' "$f" 2>/dev/null)
+	role=$(jq -r '.role // "worker"' <<< "$rec" 2>/dev/null)
+	issue=$(jq -r '.issue // empty' <<< "$rec" 2>/dev/null)
+	review_pr=$(jq -r '.review_pr // empty' <<< "$rec" 2>/dev/null)
 	# One task per member. Concatenating both when a corrupted record carries
 	# both is how "issue:12pr:34" got onto a live pane's @apex_task (issue #18);
 	# the record is already wrong at that point, so pick one and stay legible.
@@ -2245,6 +2310,7 @@ _cmd_relink() {
 	fi
 
 	new_key="${session}:${pane}"
+	apex_member_claim "$manager" "$new_key"
 	# The key first: from @apex_session on, the pane is asked whose it is.
 	tmux set-option -p -t "$pane" @apex_member "$new_key"
 	tmux set-option -p -t "$pane" @apex_session "$manager"
@@ -2495,6 +2561,7 @@ _cmd_register_member() {
 	[[ -z $session ]] && _die "_register-member: pane '$pane_id' not found"
 	member="${session}:${pane_id}"
 
+	apex_member_claim "$manager" "$member"
 	# The key first: from @apex_session on, the pane is asked whose it is.
 	tmux set-option -p -t "$pane_id" @apex_member "$member"
 	tmux set-option -p -t "$pane_id" @apex_role "${role:-worker}"
@@ -3851,7 +3918,7 @@ _cmd_pair_defer_check() {
 		# The sender got a timer under its new key when it moved (_apex_pair_rekey).
 		[[ $(apex_member_get "$manager" "$now" pair_defer_from) != "$now" ]] || return 0
 		member=$now
-	elif [[ ! -f $(apex_member_file "$manager" "$member") ]]; then
+	elif ! apex_member_exists "$manager" "$member"; then
 		# Its record was removed (`reap`), and this timer is all that is left to
 		# decide the relay it sent: the half that was to get it may be idle, and
 		# would then never come to it. So go on from that one.
@@ -3896,7 +3963,7 @@ _pair_escalate() {
 	# The message never goes only to a record that is gone (reaped): a half that
 	# still names it takes its place. With none left, the event below is all there
 	# is.
-	if [[ ! -f $(apex_member_file "$manager" "$member") ]]; then
+	if ! apex_member_exists "$manager" "$member"; then
 		for other in ${(f)"$(apex_members "$manager")"}; do
 			if [[ $(apex_member_get "$manager" "$other" pair) == "$member" ]]; then
 				member=$other
@@ -4321,7 +4388,7 @@ _cmd_link() {
 
 	local m
 	for m in "$worker" "$reviewer"; do
-		[[ -f $(apex_member_file "$manager" "$m") ]] || _die "link: '$m' is not a member of $manager (see 'status')"
+		apex_member_exists "$manager" "$m" || _die "link: '$m' is not a member of $manager (see 'status')"
 		_member_alive "$m" || _die "link: '$m' is not running"
 	done
 
@@ -4726,10 +4793,9 @@ _claude_event() {
 	local manager="$1" session="$2" verb="$3" ev="$4"
 	local -a had
 	# status, open prompts, those of the main conversation
-	had=(${=$(jq -r '(.claude.prompts // []) as $p
+	had=(${=$(apex_member_jq "$manager" "$session" -r '(.claude.prompts // []) as $p
 		| select((.agent // "") == "" or .agent == "claude")
-		| "\(.status // "-") \($p | length) \([$p[] | select(.agent == "")] | length)"' \
-		"$(apex_member_file "$manager" "$session")" 2>/dev/null)})
+		| "\(.status // "-") \($p | length) \([$p[] | select(.agent == "")] | length)"')})
 	(( ${#had} )) || return 1
 	REPLY=$verb
 	# Nothing to settle: the caller records the event along with the status.
@@ -4950,7 +5016,7 @@ _cmd_status() {
 	for s in ${(f)"$(apex_members "$manager")"}; do
 		[[ -z $s ]] && continue
 		facts=$(_member_facts "$s" --with-pane-input --with-remote)
-		stored=$(cat "$(apex_member_file "$manager" "$s")" 2>/dev/null)
+		stored=$(apex_member_jq "$manager" "$s" -c .) || stored=""
 		[[ -z $stored ]] && stored='{}'
 		# Only claude records a mode per turn; for any other agent
 		# permission_mode holds its own argv and there is nothing to compare.
@@ -5737,7 +5803,8 @@ _reap_live_pr_state() {
 _reap_cleanup() {
 	local session="$1" wt="$2"
 	if [[ -z $wt || ! -d $wt ]]; then
-		tmux kill-session -t "$session" 2>/dev/null
+		# "=", or a session whose name only begins with this would do.
+		tmux kill-session -t "=$session" 2>/dev/null
 		return 0
 	fi
 
@@ -5766,9 +5833,13 @@ _cmd_reap() {
 
 	# By the keys they have now: cleaning up goes by the session in them.
 	local -a done_members=() held=() unknown=()
-	local s facts alive pr_state pr_unknown risk
+	local s facts alive pr_state pr_unknown risk unclear
 	for s in ${(f)"$(_apex_members_now "$manager")"}; do
 		[[ -z $s ]] && continue
+		if unclear=$(_member_unclear "$manager" "$s"); then
+			print "  $s  — $unclear"
+			continue
+		fi
 		facts=$(_member_facts "$s")
 		facts=$(printf '%s' "$facts" | jq -c --arg t "$(apex_member_get "$manager" "$s" spawned_at)" '.spawned_at = $t')
 		facts=$(_reap_live_pr_state "$facts")
@@ -5824,7 +5895,7 @@ _cmd_reap() {
 		return
 	fi
 
-	local wt session
+	local wt session user
 	for s in "${done_members[@]}"; do
 		wt=$(apex_member_get "$manager" "$s" worktree)
 		session=$(_member_session "$s")
@@ -5832,7 +5903,10 @@ _cmd_reap() {
 		# Before the pane goes: from here until the record does, it is not a
 		# death to report (issue #117).
 		apex_member_merge_existing "$manager" "$s" "{\"reaping\":$(date +%s)}" || true
-		tmux kill-pane -t "$(_member_pane "$s")" 2>/dev/null
+		# Only its own: after a tmux restart another member, or anyone, can have a
+		# dead one's pane id.
+		[[ $(_apex_pane_member "$manager" "$(_member_pane "$s")") != "$(apex_member_key "$manager" "$s")" ]] \
+			|| tmux kill-pane -t "$(_member_pane "$s")" 2>/dev/null
 
 		# Worktree first, member record second. The record carries
 		# agent_session_id, and that is the only thing `recover` can put a
@@ -5840,9 +5914,14 @@ _cmd_reap() {
 		# fail makes every such failure unrecoverable by construction. The pane
 		# is expendable either way: `recover` makes a new one.
 		#
-		# Only clean up the shared worktree/session once no other apex member
-		# (e.g. a worker, if we just reaped a reviewer) still owns a pane there.
-		if ! _session_has_apex_member "$session"; then
+		# Only clean up the shared worktree once no other apex member (e.g. a
+		# worker, if we just reaped a reviewer) is at work in it. Its record says
+		# so, and not the name of the session, which may have been renamed since a
+		# dead member's key was made. The session goes too, so the same holds for
+		# whoever is in there.
+		if user=$(_worktree_user "$wt" "$s"); then
+			print "  Kept the worktree of $s: $user is using it."
+		elif ! _session_has_apex_member "$session"; then
 			if ! _reap_cleanup "$session" "$wt"; then
 				apex_member_merge_existing "$manager" "$s" '{"reaping":null}' || true
 				print "  Kept $s — its record is the only way \`recover\` can reach that work."
@@ -6063,6 +6142,10 @@ _cmd_recover() {
 	for s in $members; do
 		[[ -z $s ]] && continue
 		(( ${#want} )) && [[ ${want[(Ie)$s]} == 0 ]] && continue
+		if note=$(_member_unclear "$manager" "$s"); then
+			print "  $s  — $note"
+			continue
+		fi
 		exited=""
 		if _member_alive "$s"; then
 			_member_agent_exited "$manager" "$s" || continue
@@ -6099,7 +6182,7 @@ _cmd_recover() {
 		# this session that is already an apex member".
 		if _session_alive "$session"; then
 			dup=""
-			for p in ${(f)"$(tmux list-panes -t "$session" -F '#{pane_id}' 2>/dev/null)"}; do
+			for p in ${(f)"$(_session_panes "$session")"}; do
 				[[ $p == "$exited" ]] && continue
 				if [[ -n $task ]]; then
 					[[ $(tmux show-option -p -t "$p" -qv @apex_task 2>/dev/null) == "$task" ]] \

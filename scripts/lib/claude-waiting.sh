@@ -93,8 +93,7 @@ _claude_waiting() {
 	local rec transcript line first="" kind title how=""
 	local -a f state
 	integer open=0 since=0
-	rec=$(jq -c 'select((.agent // "") == "" or .agent == "claude") | .claude // empty' \
-		"$(apex_member_file "$1" "$2")" 2>/dev/null)
+	rec=$(apex_member_jq "$1" "$2" -c 'select((.agent // "") == "" or .agent == "claude") | .claude // empty')
 	[[ -n $rec ]] || return 0
 	f=("${(@f)$(printf '%s' "$rec" | jq -r '.transcript // "", .notice.kind // "", .notice.since // 0, .notice.title // ""')}")
 	transcript=$f[1] kind=$f[2] since=$f[3] title=$f[4]

@@ -105,7 +105,8 @@ _apex_mtime() {
 # The lock is on the file that was opened, not on its path. If that was removed
 # meanwhile (apex_lock_retire) and the path is in use again, as when a session is
 # renamed and renamed back, this has locked nothing that anyone else looks at. So
-# it starts over on the new file.
+# it starts over on the new file. Likewise when the file is gone before it could
+# be opened, which zsystem reports at once and as it does a timeout.
 apex_lock_acquire() {
 	setopt localoptions no_err_return
 	local lock="$1" fd i
@@ -113,8 +114,10 @@ apex_lock_acquire() {
 	if _apex_have_flock; then
 		for i in {1..20}; do
 			: >> "$lock" 2>/dev/null || return 1
-			zsystem flock -t "$APEX_LOCK_WAIT" -i "$APEX_LOCK_POLL" -f fd "$lock" \
-				2>/dev/null || return 1
+			if ! zsystem flock -t "$APEX_LOCK_WAIT" -i "$APEX_LOCK_POLL" -f fd "$lock" 2>/dev/null; then
+				[[ ! -e $lock ]] || return 1
+				continue
+			fi
 			if _apex_lock_current "$lock" "$fd"; then
 				APEX_LOCK_FD[$lock]=$fd
 				return 0
@@ -220,23 +223,46 @@ _apex_member_lock() {
 # One note is enough to get there (apex_member_rekey sees to that), but another
 # move can be under way, so a few more are followed.
 apex_member_key() {
-	setopt localoptions no_err_return
-	local key="$2" note i
-	for i in {1..10}; do
-		if [[ -f $APEX_ROOT/$1/members/$key.json ]]; then
-			printf '%s' "$key"
-			return 0
-		fi
-		note="$APEX_ROOT/$1/moved/$key"
-		[[ -f $note ]] || break
-		key=$(<"$note")
-	done
-	printf '%s' "$2"
+	local APEX_FOUND
+	_apex_member_find "$1" "$2" || true
+	printf '%s' "$APEX_FOUND"
 }
 
 # apex_member_exists <manager> <session> — is there a record of that member, under
 # whatever key it has now?
-apex_member_exists() { [[ -f $(apex_member_file "$1" "$(apex_member_key "$1" "$2")") ]]; }
+#
+# One lookup, and not a key first and then a look at its file: a member that moved
+# in between would be taken for gone, and "gone" is what a caller drops a message
+# or a write for.
+apex_member_exists() {
+	local APEX_FOUND
+	_apex_member_find "$1" "$2"
+}
+
+# _apex_member_find <manager> <key> — look for the record. Sets APEX_FOUND to the
+# key it was seen under, or to <key>, returning 1, when there is none.
+#
+# A record is always under one key, but this looks at one after the other, and a
+# session renamed and renamed back can have it pass by on the other side. So "none"
+# has to hold for a few rounds. Those cost little: they start no process.
+_apex_member_find() {
+	setopt localoptions no_err_return
+	local key note i round
+	for round in {1..5}; do
+		key="$2"
+		for i in {1..10}; do
+			if [[ -f $APEX_ROOT/$1/members/$key.json ]]; then
+				APEX_FOUND=$key
+				return 0
+			fi
+			note="$APEX_ROOT/$1/moved/$key"
+			[[ -f $note ]] || break
+			{ key=$(<"$note") } 2>/dev/null
+		done
+	done
+	APEX_FOUND=$2
+	return 1
+}
 
 # _apex_member_take <manager> <session> — lock a member's record, under the key
 # it has now. It can move while this waits, so that is looked up again once the
@@ -330,14 +356,21 @@ apex_member_merge_here() {
 	return $rc
 }
 
+# apex_member_claim <manager> <key> — from now on this key is that of whoever is
+# about to be registered or moved there. The member that had it before is no
+# longer found by it. To be called before the pane says that it has the key: with
+# the note still there, the pane would pass for that other member, and have its
+# record moved here.
+apex_member_claim() { rm -f "$(apex_moved_file "$1" "$2")"; }
+
 # apex_member_remove <manager> <session> — the record, under the lock so that no
 # merge_existing can land between its check and its write, and what goes with it:
 # the inbox, which is not for the next member on this key, and the notes of the
-# keys it had before.
+# keys it had before, and one here that no move followed up.
 apex_member_remove() {
 	setopt localoptions no_err_return
 	local held inbox note
-	local -a notes=()
+	local -a notes=("$(apex_moved_file "$1" "$2")")
 	for note in "$APEX_ROOT/$1/moved"/*(N); do
 		[[ $(<"$note") != "$2" ]] || notes+=("$note")
 	done
@@ -364,10 +397,14 @@ apex_member_remove() {
 # would take: both inboxes, then both records. Nothing else takes two, so the
 # order is only for its own sake. Like other writers it goes on after a timeout.
 #
-# The note under <old> comes first, and only counts once the record is gone from
-# there: at every moment in between, the member has one key, and a writer that
-# waited for a lock finds out which by asking again (_apex_member_take,
-# _inbox_take).
+# The `mv` of the record is the whole move, and everything else only prepares it or
+# cleans up after it, because a hook process can be killed at any point. A note
+# counts only without a record beside it, and an inbox only at the key of its
+# member. So until the `mv` the member has all it had under <old>, and what is under
+# <new> is a copy that the next attempt replaces. After it the member has all of it
+# under <new>, and what is left under <old> is nobody's, until a registration or
+# another move clears it. At every moment it has one key, and a writer that waited
+# for a lock finds out which by asking again (_apex_member_take, _inbox_take).
 apex_member_rekey() {
 	setopt localoptions no_err_return
 	local manager="$1" old="$2" new="$3" patch="${4:-}" filter="${5:-.}" rc=1 lock
@@ -386,18 +423,20 @@ apex_member_rekey() {
 		apex_lock_acquire "$lock" && held=("$lock" $held)
 	done
 	if [[ -f $from ]]; then
-		# An inbox under the new key is some earlier member's, unless this move was
-		# begun before and cut short: then it may be this one's.
-		[[ -f $note && $(<"$note") == "$new" ]] || rm -f "$goes" "$goes.handled"
-		apex_write_atomic "$note" "$new"
-		[[ ! -f $inbox ]] || mv -f "$inbox" "$goes"
-		[[ ! -f $inbox.handled ]] || mv -f "$inbox.handled" "$goes.handled"
-		[[ $patch == '{}' && $filter == . ]] || _apex_member_write "$from" "$patch" "$filter"
-		mv -f "$from" "$to"
-		rc=$?
+		rm -f "$goes" "$goes.handled"
+		rc=0
+		[[ ! -f $inbox ]] || cp "$inbox" "$goes" || rc=1
+		[[ ! -f $inbox.handled ]] || cp "$inbox.handled" "$goes.handled" || rc=1
+		# A full disk: the member stays where it is, whole.
+		(( rc )) || apex_write_atomic "$note" "$new" || rc=1
+		if (( rc == 0 )); then
+			[[ $patch == '{}' && $filter == . ]] || _apex_member_write "$from" "$patch" "$filter"
+			mv -f "$from" "$to"
+			rc=$?
+		fi
 	fi
 	if (( rc == 0 )); then
-		rm -f "$(apex_moved_file "$manager" "$new")"
+		rm -f "$inbox" "$inbox.handled" "$(apex_moved_file "$manager" "$new")"
 		# The keys it had before <old> lead straight to <new>, not by way of a key
 		# that can be given to another member.
 		for note in "$APEX_ROOT/$manager/moved"/*(N); do
@@ -456,14 +495,35 @@ apex_member_merge_cas() {
 	return $rc
 }
 
+# apex_member_jq <manager> <session> <jq-arg>… — run jq on a member's record,
+# wherever that is now. Prints nothing and returns 1 without a record.
+#
+# For every read by a key that was looked up earlier. The record can move between
+# finding the file and opening it, and then jq says nothing, which a caller would
+# take for an empty field: no agent, no partner, nothing to settle. So that read
+# is done again, under the new key. 2 is what jq returns for a file it could not
+# open; any other status is its answer, and is passed on.
+apex_member_jq() {
+	setopt localoptions no_err_return
+	local file out rc i manager="$1" key="$2"
+	shift 2
+	for i in {1..10}; do
+		file=$(apex_member_file "$manager" "$(apex_member_key "$manager" "$key")")
+		out=$(jq "$@" "$file" 2>/dev/null)
+		rc=$?
+		if (( rc != 2 )); then
+			[[ -z $out ]] || print -r -- "$out"
+			return $rc
+		fi
+		apex_member_exists "$manager" "$key" || return 1
+	done
+	return 2
+}
+
 # apex_member_get <manager> <session> <key>
 # Prints the raw value ("" when absent or null).
 apex_member_get() {
-	local file
-	file=$(apex_member_file "$1" "$2")
-	[[ -f $file ]] || file=$(apex_member_file "$1" "$(apex_member_key "$1" "$2")")
-	[[ -f "$file" ]] || return 1
-	jq -r --arg k "$3" '.[$k] // "" | tostring' "$file" 2>/dev/null
+	apex_member_jq "$1" "$2" -r --arg k "$3" '.[$k] // "" | tostring'
 }
 
 # apex_event <manager> <json-object>

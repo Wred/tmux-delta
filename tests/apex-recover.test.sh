@@ -1430,7 +1430,7 @@ exit 1' > "$FAKE_SCRIPTS/tmux-picker.sh"
 out=$(cleanup dead-session "$TMPROOT/never-existed" 2>&1)
 ok "a worktree that is already gone counts as clean" $?
 lacks "…without invoking the picker" "must not be called" "$out"
-contains "…and kills the orphaned session instead" "kill-session -t dead-session" \
+contains "…and kills the orphaned session instead" "kill-session -t =dead-session" \
 	"$(cat "$STUB/log")"
 
 # ─── reap after recover (issue #107) ─────────────────────────────────
