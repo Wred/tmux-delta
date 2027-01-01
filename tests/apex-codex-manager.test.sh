@@ -167,10 +167,14 @@ eq "…without being touched" "" "$(<"$LOG/keys")"
 eq "a limit that is not a number falls back" 600 "$(APEX_POLITE_STALE=soon zsh -c "source ${(q)ROOT}/scripts/tmux-apex.sh >/dev/null 2>&1; print \$APEX_POLITE_STALE")"
 reset; print -r -- "no box at all" > "$LOG/screen"; tick >/dev/null
 eq "a screen it cannot read does not hold" 1 "$(sent)"
-for s in after shaded-dialog covered; do
+for s in after covered; do
 	reset; screen $s; tick >/dev/null
 	eq "$s: what only looks like a draft does not hold" 1 "$(sent)"
 done
+reset; screen shaded-dialog; tick >/dev/null
+eq "an approval dialog does: codex would keep the message if it were declined" 0 "$(sent)"
+reset; print eager > "$LOG/wake"; screen shaded-dialog; tick >/dev/null
+eq "…except in eager mode" 1 "$(sent)"
 reset; screen shaded-draft; print "1 2" > "$LOG/cursor"; tick >/dev/null
 eq "nor does a box without the cursor in it" 1 "$(sent)"
 for s in shaded-after copied; do
