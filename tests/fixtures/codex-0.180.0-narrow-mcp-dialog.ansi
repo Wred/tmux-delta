@@ -1,0 +1,41 @@
+
+  [38;2;99;168;248m>_ [1m[39mOpenAI Codex[0;2m (v0.180.0)[0m
+     [2m/var/tmp/issue-131/live/work[0m
+
+[38;2;238;238;238m[48;2;68;68;68m
+[1;2m› [0m[38;2;238;238;238m[48;2;68;68;68muse-mcp
+
+[39m[49m
+[2m    ▸ Calling demo.write_note
+[0m
+
+
+
+
+
+  [2mField 1/1[0m
+  Allow the demo MCP server to run
+  tool "write_note"?
+
+  text: hello
+
+  [1;7m› 1. Allow             [0;7mRun the[1m    [0m
+  [1;7m                       [0;7mtool and[1m   [0m
+  [1;7m                       [0;7mcontinue[1m   [0m
+    2. Allow for this    [2mRun the[0m
+       session           [2mtool and[0m
+                         [2mremember[0m
+                         [2mthis choice[0m
+                         [2mfor this[0m
+                         [2msession[0m
+    3. Always allow      [2mRun the[0m
+                         [2mtool and[0m
+                         [2mremember[0m
+                         [2mthis choice[0m
+                         [2mfor future[0m
+                         [2mtool calls[0m
+    4. Cancel            [2mCancel this[0m
+                         [2mtool call[0m
+  [1menter[0m to submit[2m | [0;1mesc[0m to cancel
+
+0 38

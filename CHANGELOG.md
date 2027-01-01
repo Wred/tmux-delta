@@ -5,6 +5,20 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **A message codex did not answer for in time is no longer typed as well**, which
+  could deliver it twice. `send` says that codex may have it. A pair loop stays
+  armed and tells the manager.
+- **Approvals for MCP tools, and codex's and MCP servers' questions, are
+  recognised.** `status` shows them instead of `unknown`, and `polite` holds pings
+  while one is open.
+- `recover` no longer gives up on nudging a codex member whose input box is not
+  drawn yet, and a nudge that fails no longer claims the member is at an empty prompt.
+- When unsent text in a codex box cannot be cleared, neither the message nor the
+  event log claims that it was appended to.
+- `doctor` says when events wait for apex to see which conversation the manager's
+  pane shows, and, run from a codex it cannot place, why.
+- A codex whose prompt mentions `--no-daemon` is no longer taken to have the option
+  (Linux).
 - **Another codex session no longer ends a codex manager's role or changes another
   pane's status.** codex 0.180 runs the hooks and commands of all open codex sessions
   in one shared server, as if they came from the pane that started it. Apex now goes by

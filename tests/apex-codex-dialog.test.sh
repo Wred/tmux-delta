@@ -7,7 +7,9 @@
 # tests/fixtures/codex-0.180.0-*.ansi are real captures, see
 # apex-codex-manager.test.sh. The *dialog* ones are codex asking for an approval:
 # shaded-dialog and dialog for a command, shaded-patch-dialog for a file edit,
-# narrow-dialog in a pane of 38 columns. shaded-trust and shaded-model are other
+# narrow-dialog in a pane of 38 columns. *-mcp-dialog asks to run an MCP tool,
+# *-elicit-dialog is an MCP server's question and *-question-dialog codex's own,
+# all from a codex talking to a stub model. shaded-trust and shaded-model are other
 # things with the keyboard, and shaded-list is a reply that lists a dialog's words.
 #
 # Run: tests/apex-codex-dialog.test.sh
@@ -58,10 +60,12 @@ case "$1" in
 esac
 exit 0
 STUB
-# Exits with $LOG/exit: 2 is what a codex without `queue` does.
+# Exits with $LOG/exit: 2 is what a codex without `queue` does. With $LOG/hang it
+# does not answer.
 cat > "$T/bin/codex" <<'STUB'
 #!/usr/bin/env zsh
 print -rl -- "$@" >> "$LOG/codex"
+[[ ! -e $LOG/hang ]] || exec sleep 20
 exit $(<"$LOG/exit")
 STUB
 chmod +x "$T/bin/"*
@@ -93,12 +97,21 @@ typed() { cat "$LOG/keys" }
 dialog_of() { local REPLY; _codex_dialog "$(sed '$d' "$FIX/codex-0.180.0-$1.ansi")" && print -r -- "yes: $REPLY" || print no }
 send_rc() { local rc=0; _send_to_pane %7 hello ${1:-} 2>/dev/null || rc=$?; print $rc }
 
-DIALOGS=(shaded-dialog dialog shaded-patch-dialog narrow-dialog)
+APPROVALS=(shaded-dialog dialog shaded-patch-dialog narrow-dialog)
+FORMS=({shaded,narrow}-{mcp,elicit,question}-dialog)
+DIALOGS=($APPROVALS $FORMS)
 
 for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 	export LC_ALL=$loc
 	print "[$loc] what is a dialog"
-	for f in $DIALOGS; do contains "$f is one" "yes: Would you like to" "$(dialog_of $f)"; done
+	for f in $APPROVALS; do contains "$f is one" "yes: Would you like to" "$(dialog_of $f)"; done
+	for f in {shaded,narrow}-mcp-dialog; do
+		eq "$f is one" 'yes: Allow the demo MCP server to run tool "write_note"? text: hello' "$(dialog_of $f)"
+	done
+	for f in {shaded,narrow}-elicit-dialog; do
+		eq "$f is one" "yes: Server: demo Which name should the note have? name" "$(dialog_of $f)"
+	done
+	for f in {shaded,narrow}-question-dialog; do eq "$f is one" "yes: Which one?" "$(dialog_of $f)"; done
 	contains "…and says what is asked" '$ touch made.txt' "$(dialog_of dialog)"
 	for f in shaded-list shaded-idle shaded-working shaded-slash shaded-trust shaded-model; do
 		[[ -e $FIX/codex-0.180.0-$f.ansi ]] || continue
@@ -144,6 +157,67 @@ reset; print 2 > "$LOG/exit"; screen dialog then-
 out=$(send_to) && rc=0 || rc=$?
 eq "a dialog that opens after typing: fails" 1 $rc
 eq "…and gets no Enter" 0 "$(grep -c Enter "$LOG/keys" || true)"
+
+print "codex queue does not answer: it may have the message, so it is not typed too"
+_APEX_CODEX_QUEUE_SECS=1
+events() { cat "$(apex_dir $MGR)/events.jsonl" }
+reset; touch "$LOG/hang"
+out=$(send_to) && rc=0 || rc=$?
+eq "send fails" 1 $rc
+contains "…saying why" "codex may have the message, so it was not typed" "$out"
+eq "…and types nothing" "" "$(typed)"
+contains "…and logs it" '"event":"send-unanswered"' "$(events)"
+
+# pair <role of w:%7> <role of w:%1> <whose turn>
+pair() {
+	local m role pr=w:%1
+	for m role in w:%7 $1 w:%1 $2; do
+		[[ -f $(apex_member_file $MGR $m) ]] || apex_write_atomic "$(apex_member_file $MGR $m)" \
+			'{"agent":"codex","worktree":"/nowhere","status":"idle","seq":3,"agent_session_id":"thread-8"}'
+		apex_member_merge $MGR $m "$(jq -nc --arg p "$pr" --arg r $role --arg t $3 \
+			'{pair:$p, pair_role:$r, pair_turn:$t, pair_state:"active", pair_round:1, pair_max_rounds:3,
+			  pair_pr:"5", pinged_seq:2, verdict_round:1, verdict_findings:2}')"
+		pr=w:%7
+	done
+}
+for sender target turn in w:%1 w:%7 reviewer w:%7 w:%1 worker; do
+	reset; touch "$LOG/hang"; pair worker reviewer $turn
+	[[ $turn == reviewer ]] && next=worker round=2 || next=reviewer round=1
+	rc=0; ( unsetopt err_return; _pair_advance $MGR $sender ) >/dev/null 2>&1 || rc=$?
+	eq "from the $turn: the ping is left for the manager" 1 $rc
+	eq "…nothing is typed" "" "$(typed)"
+	eq "…the loop stays armed" active "$(apex_member_get $MGR $sender pair_state)"
+	eq "…with the turn passed on" "$next $round" \
+		"$(apex_member_get $MGR $target pair_turn) $(apex_member_get $MGR $target pair_round)"
+	contains "…the manager is told" "PAIRED REVIEW UNCONFIRMED" "$(apex_member_get $MGR $sender pair_message)"
+	eq "…and not yet as delivered" 2 "$(apex_member_get $MGR $sender pinged_seq)"
+	contains "…and it is logged" '"event":"pair-relay-unanswered"' "$(events)"
+done
+
+print "recover's nudge"
+nudge() {
+	( unsetopt err_return
+	  APEX_RECOVER_NUDGE_WAIT=${1:-5} APEX_RECOVER_NUDGE_CONFIRM=0 _apex_continue_resumed $MGR w:%7 %7 ) 2>&1
+}
+# codex is running, but has not drawn its input box yet.
+reset; print 2 > "$LOG/exit"; print 'starting' > "$LOG/screen"
+{ sleep 2; screen shaded-idle } &
+out=$(nudge)
+wait
+contains "is typed once the box is there" "[apex from:recover]" "$(typed)"
+contains "…and says so" "Nudged it" "$out"
+eq "…without printing each try" 0 "$(print -r -- "$out" | grep -c 'not typing' || true)"
+reset; print 2 > "$LOG/exit"; screen dialog
+out=$(nudge 1)
+contains "one that never gets there says why" "nothing was typed: codex is asking for an approval" "$out"
+eq "…not that it waits at an empty prompt" 0 "$(print -r -- "$out" | grep -c 'empty prompt' || true)"
+eq "…and types nothing" "" "$(typed)"
+# As recover registers it: no turn yet.
+reset; touch "$LOG/hang"; apex_member_merge $MGR w:%7 '{"status":"starting","seq":0}'
+out=$(nudge)
+contains "one codex did not answer for says so" "codex may have the nudge, so it was not typed" "$out"
+eq "…and types nothing" "" "$(typed)"
+contains "…and does not record it as delivered" '"delivered":false' "$(events)"
 
 print "a dialog that opens while a retype clears the box"
 # The text stays in the box, as after a lost Enter.
@@ -203,6 +277,15 @@ contains "…" " -l -- hello" "$(typed)"
 reset; leftover
 eq "one that will not clear is not typed after" 3 "$(send_rc codex)"
 eq "…" 0 "$(grep -c -- ' -l ' "$LOG/keys" || true)"
+reset; leftover
+err=$(_send_to_pane %7 hello codex 2>&1) || true
+contains "…and says so" "did not clear; not typing into it" "$err"
+eq "…not that it is appended to" 0 "$(print -r -- "$err" | grep -c 'appended' || true)"
+reset; leftover; print 2 > "$LOG/exit"
+_pair_relay $MGR w:%7 "2 findings" >/dev/null 2>&1 || true
+ev=$(grep pair-relay-failed "$(apex_dir $MGR)/events.jsonl")
+eq "…nor does the event claim it, or that anything was cleared" "null null" \
+	"$(print -r -- "$ev" | jq -r '"\(.spliced_onto) \(.cleared_input)"')"
 reset; leftover; screen dialog clear-
 eq "nor is a dialog that opens while clearing" 3 "$(send_rc codex)"
 eq "…" 0 "$(grep -c -- ' -l ' "$LOG/keys" || true)"

@@ -498,6 +498,8 @@ reset; used 300 $started $complete; locked other 300
 contains "a closed conversation is reported before there are events" "Wakes: NONE. The codex conversation that ran 'init' is closed (thread-1)" "$(_cmd_pending --mark-delivered >/dev/null 2>&1; wakes)"
 tick >/dev/null; settled 4; tick >/dev/null
 contains "…and with them as what holds them" "  the codex conversation that ran 'init' is closed." "$(wakes)"
+reset; used 300 $started $complete; locked thread-1 300; locked other 5
+contains "so is waiting to see which one the pane shows" "Wakes: WAITING. A conversation was opened after the one that manages (thread-1)" "$(wakes)"
 reset; record '{"session":"mgr","agent":"codex"}'
 contains "so is having no conversation" "No codex conversation is on record" "$(wakes)"
 
