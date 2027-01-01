@@ -82,6 +82,16 @@ removed "err_return, aborting midway"      'setopt err_return; false; :'
 removed "a failing command in its trap"    'setopt err_return; trap "false; :" EXIT'
 removed "killed by TERM"                   'kill -TERM $$'
 
+# The trap stops at its failing command, before the rm.
+print -r -- "source \"$ROOT/tests/lib/hermetic.zsh\""'
+setopt err_return
+d=$(mktemp -d); print -r -- $d
+trap "false; rm -rf ${(q)d}" EXIT' > "$T/made.zsh"
+made=$(zsh -f "$T/made.zsh" 2>/dev/null) || true
+for i in {1..50}; do [[ -e $made ]] || break; sleep 0.1; done
+[[ $made == */dh.*/* && ! -e $made ]] && ok "and so is what it made, its own trap cut short" \
+	|| bad "and so is what it made, its own trap cut short" "left: $made"
+
 print "\nevery suite"
 line='source "${0:A:h}/lib/hermetic.zsh"'
 missing=()

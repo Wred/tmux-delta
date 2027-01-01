@@ -5,7 +5,7 @@
 #
 # Against a real tmux server on a private socket, with real worktrees, and with
 # the panes of a finished member laid out by tmux-dev-layout.sh itself. The agent
-# and the editor are copies of perl under their names.
+# and the editor are one copy of perl, linked under their names.
 #
 # Run: tests/apex-reap-session.test.sh
 #      REAP_TEST_SCRIPTS=<dir> runs it against another copy of the scripts.
@@ -50,7 +50,8 @@ case \"\$*\" in *'worktree remove'*)
   [ ! -f '$TMPROOT/hook' ] || { mv '$TMPROOT/hook' '$TMPROOT/hook.ran'; . '$TMPROOT/hook.ran'; } ;;
 esac
 exec '$REAL_GIT' \"\$@\"" > "$BIN/git"
-for name in claude nvim codex emacs; do cp "$(whence -p perl)" "$BIN/$name"; done
+cp "$(whence -p perl)" "$BIN/claude"
+for name in nvim codex emacs; do ln "$BIN/claude" "$BIN/$name"; done
 # dev-layout asks which agent the pane will run, then launches it.
 print -r -- "#!/bin/sh
 case \"\$*\" in *__delta_agent__*) echo __delta_agent__=claude; exit 0 ;; esac

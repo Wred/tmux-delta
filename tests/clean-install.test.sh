@@ -31,9 +31,9 @@ eq() {
 
 REAL_TMUX=$(command -v tmux) || { bad "tmux is installed" "not on PATH"; exit 1 }
 
-# Short path: a unix socket path is limited to ~100 bytes and $TMPDIR on macOS
+# Short name: a unix socket path is limited to ~100 bytes and $TMPDIR on macOS
 # is already half of that.
-TMPROOT=$(mktemp -d /tmp/clean-install.XXXXXX) || exit 1
+TMPROOT=$(mktemp -d "$TMPDIR/ci.XXXXXX") || exit 1
 mkdir -p "$TMPROOT/bin" "$TMPROOT/home" || exit 1
 
 # Every tmux call, the test's own and the plugin's (bash, run-shell jobs), finds
