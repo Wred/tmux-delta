@@ -929,7 +929,10 @@ _delete_wt() {
 		return 0
 	fi
 	local session_name=$(basename "$wt_path" | tr . _)
-	gwtrm -f "$wt_path"
+	# `reap` without --force leaves a worktree with changes to git to refuse.
+	local how=-f
+	[[ -z ${TMUX_DELTA_KEEP_CHANGES:-} ]] || how=-y
+	gwtrm $how "$wt_path"
 	local rc=$?
 	# Only forget the worktree if it is actually gone.
 	if [[ ! -d $wt_path && -f $_HIST_FILE ]]; then

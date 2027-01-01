@@ -992,7 +992,7 @@ eq "…and gains no second pane" "$before" "$(grep -c '' "$STUB/panes")"
 
 print "\nreap guard"
 
-for fn in _dir_ignores_itself _in_main_tree _is_regenerated _reap_ignored _reap_names _reap_risk; do
+for fn in _dir_ignores_itself _in_main_tree _is_regenerated _reap_hidden _names_directory _reap_ignored _reap_names _reap_risk; do
 	eval "$(sed -n "/^$fn()/,/^}/p" "$SCRIPTS/tmux-apex.sh")"
 done
 (( ${+functions[_reap_risk]} )) || {
