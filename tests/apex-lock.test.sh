@@ -47,7 +47,7 @@ get()   { apex_member_get "$MGR" "$M" "$1" }
 # reads the same starting record and the last mv wins, so most fields vanish.
 print "concurrent merges keep every writer's fields"
 reset
-apex_member_merge "$MGR" "$M" '{"status":"idle"}'
+apex_member_create "$MGR" "$M" '{"status":"idle"}'
 for i in {1..16}; do
 	( apex_member_merge "$MGR" "$M" "$(jq -nc --arg k "f$i" '{($k): true}')" ) &
 done
@@ -62,7 +62,7 @@ eq "pre-existing field survives" idle    "$(get status)"
 # the partner's own hooks merge {status,seq} into it. Neither may lose.
 print "\npair-state write vs partner's own status write"
 reset
-apex_member_merge "$MGR" "$M" '{"pair_turn":"reviewer","status":"idle","seq":1}'
+apex_member_create "$MGR" "$M" '{"pair_turn":"reviewer","status":"idle","seq":1}'
 ( apex_member_merge "$MGR" "$M" '{"pair_round":2,"pair_turn":"worker"}' ) &
 ( apex_member_merge "$MGR" "$M" '{"status":"working","seq":2}' ) &
 wait
@@ -125,7 +125,7 @@ eq "no two held it at once"     0 "$(grep -c . "$TMPROOT/overlap" 2>/dev/null ||
 # but it must leave a trace, since silent loss is the whole bug.
 print "\nlock timeout still writes, and is logged"
 reset
-apex_member_merge "$MGR" "$M" '{"status":"idle"}'
+apex_member_create "$MGR" "$M" '{"status":"idle"}'
 (
 	apex_lock_acquire "$(apex_member_lockpath "$MGR" "$M")"
 	touch "$TMPROOT/holding"
@@ -184,6 +184,12 @@ eq "nothing left behind" "" \
 # means a callback can fire for a turn that is already over.
 print "\napex_member_merge_bump"
 reset
+apex_member_merge "$MGR" "$M" '{"status":"idle"}' && ok "a merge without a record is no failure" \
+	|| bad "a merge without a record is no failure" "returned 1"
+apex_member_merge_bump "$MGR" "$M" '{"status":"working"}' >/dev/null \
+	&& bad "a bump without a record is refused" "returned 0" || ok "a bump without a record is refused"
+[[ ! -e $(apex_member_file "$MGR" "$M") ]] && ok "neither creates one" || bad "neither creates one" "it exists"
+apex_member_create "$MGR" "$M" '{}'
 eq "first bump is 1" 1 "$(apex_member_merge_bump "$MGR" "$M" '{"status":"working"}')"
 eq "patch applied"   working "$(get status)"
 
@@ -199,7 +205,7 @@ eq "no seq handed out twice"      12 \
 # ── merge_cas ────────────────────────────────────────────────────────
 print "\napex_member_merge_cas"
 reset
-apex_member_merge "$MGR" "$M" '{"seq":4,"pinged_seq":1}'
+apex_member_create "$MGR" "$M" '{"seq":4,"pinged_seq":1}'
 apex_member_merge_cas "$MGR" "$M" '{"pinged_seq":4}' seq 4 \
 	&& ok "matching CAS writes" || bad "matching CAS writes" "returned 1"
 eq "pinged_seq advanced" 4 "$(get pinged_seq)"
@@ -212,7 +218,7 @@ eq "pinged_seq untouched" 4 "$(get pinged_seq)"
 # `pending` reads a member with no seq field at all as seq 0 but passes the raw
 # "" through, so absent-vs-"" has to compare equal or first delivery never marks.
 reset
-apex_member_merge "$MGR" "$M" '{"status":"idle"}'
+apex_member_create "$MGR" "$M" '{"status":"idle"}'
 apex_member_merge_cas "$MGR" "$M" '{"pinged_seq":0}' seq '' \
 	&& ok "absent key matches an empty expectation" \
 	|| bad "absent key matches an empty expectation" "returned 1"

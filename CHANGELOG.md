@@ -26,6 +26,10 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   `attention(unknown)`. One whose pane has closed, or is back at a shell, is
   reported as `agent-exited` by pings and `status`, and `recover` now restarts
   those left at a shell too.
+- The manager is now pinged, once, when a member's agent dies. An agent started
+  again in the same pane no longer leaves the member reported as waiting, a
+  relinked half of a paired review no longer leaves the loop stuck, and `reap`
+  no longer raises a ping for the member it is removing.
 
 ## 0.1.0 — 2026-12-22
 

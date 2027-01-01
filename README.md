@@ -894,9 +894,9 @@ never on a worker's transition. So between two manager turns the manager is
 blind — a worker can go `attention` and sit there indefinitely while `pending`
 would have reported it correctly the whole time (issue #14). `tmux-apex.sh
 watch` closes that gap. It is a plain background process, not an agent turn:
-one tick reads the member state files and nothing else (no `git`, no `gh`), so
-it runs at ~1s, and it costs the manager nothing until there is something to
-deliver. When there is, and the manager takes no in-process delivery (Claude
+one tick reads the member state files and lists the tmux panes (no `git`, no
+`gh`; a pane found dead or at a shell is looked at further), so it runs at ~1s,
+and it costs the manager nothing until there is something to deliver. When there is, and the manager takes no in-process delivery (Claude
 Code and pi do, see below), it types one short nudge into the manager's pane,
 which fires `UserPromptSubmit`, which attaches the real `pending` output as
 context — so the watcher never formats or dedupes a ping itself.
@@ -1228,8 +1228,16 @@ It does the same for a member whose pane is still there but whose agent has
 exited (one started by hand from a shell, or a dead pane kept by
 `remain-on-exit`). It adds a new pane and leaves the old one, with its
 scrollback, as a plain pane. Pings and `status` report both cases as
-`agent-exited` or `dead`. Nothing watches for an agent dying: a ping says so only
-for a member that has one to send, and `status` shows it at any time.
+`agent-exited` or `dead`.
+
+A dying agent sends no event, so the watcher looks: each tick it checks every
+member it has something to learn about, with the same test as `status` and
+`recover`, and pings the manager once per death. It stays quiet about a member
+still launching, one being reaped, and one already reported as finished (idle
+and delivered outside a running pair loop, or part of a completed pair).
+
+An agent started again by hand in the same pane clears an `attention` left on
+record by the earlier one. An event the manager has not seen is still delivered.
 
 It can do that because each member record carries an `agent_session_id`: the
 id of the conversation it is in, for every supported agent. The member's own

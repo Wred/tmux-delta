@@ -241,7 +241,9 @@ export const TmuxDeltaStatus = async ({ client } = {}) => {
 				case "session.created":
 					if (props.info?.parentID) subagents.add(sessionId);
 					else createdSession = sessionId;
-					carry(sessionId, await pending("session-start", sessionId));
+					// A subagent's is no new start: "session-start" would drop a
+					// prompt the main conversation has open.
+					carry(sessionId, await pending(props.info?.parentID ? "poll" : "session-start", sessionId));
 					break;
 				case "permission.asked":
 					tmuxStatus("notify", sessionId);

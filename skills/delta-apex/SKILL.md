@@ -712,8 +712,8 @@ does not re-do work it has already done. Pass member keys to limit it to those.
 
 It also takes a member whose pane is still there with no agent in it. A ping or
 `status` saying `agent-exited` means exactly that, or that the pane is gone: do
-not `send` to it, run `recover`. An agent dying raises no ping by itself, so
-check `status` when a worker has been quiet for too long.
+not `send` to it, run `recover`. The watcher pings you once when a member's
+agent dies, unless its work was already reported as finished.
 
 **A resumed agent comes back waiting, not working.** Restoring a conversation
 restores context and then leaves the agent at an empty prompt: it is never
