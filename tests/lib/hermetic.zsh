@@ -9,7 +9,11 @@
 exec </dev/null
 
 _hermetic=$(mktemp -d "${TMPDIR:-/tmp}/dh.XXXXXX") || exit 1
-mkdir -p "$_hermetic/home" "$_hermetic/bin"
+mkdir -p "$_hermetic/home" "$_hermetic/bin" "$_hermetic/t"
+# What a suite and the scripts it runs make goes in here, and so is removed with
+# the rest. A suite's own trap cannot be relied on for that: under err_return a
+# failing command, such as a kill with nothing to kill, ends it early.
+export TMPDIR="$_hermetic/t"
 # Removed by a watcher, not by this shell. An EXIT trap would be replaced by the
 # suite's own. A zshexit hook is skipped when err_return ends the suite, and
 # runs when a subshell calls `exit`, deleting the directory mid-suite.
@@ -18,7 +22,7 @@ mkdir -p "$_hermetic/home" "$_hermetic/bin"
 {
 	trap '' HUP INT TERM
 	while kill -0 $$; do sleep 0.2; done
-	rm -rf "$_hermetic"
+	rm -rf "${_hermetic:?}"
 } >/dev/null 2>&1 &!
 
 # The calling tmux client, agent, apex session and user preferences.
