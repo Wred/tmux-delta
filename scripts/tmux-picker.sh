@@ -17,6 +17,7 @@ _APEX_SPAWN=""
 source "${SCRIPTS}/gwt.zsh"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/agent-default.sh"
+source "${SCRIPTS}/lib/session-mark.sh"
 
 # ─── Directory history ───────────────────────────────────────────────
 
@@ -939,7 +940,9 @@ _delete_wt() {
 		done < "$_HIST_FILE"
 		printf '%s\n' "${lines[@]}" >| "$_HIST_FILE"
 	fi
-	if [[ ! -d $wt_path ]] && tmux has-session -t="$session_name" 2>/dev/null; then
+	# `reap` closes the sessions itself: which ones it may is more than a name.
+	if [[ -z ${TMUX_DELTA_KEEP_SESSION:-} && ! -d $wt_path ]] \
+		&& tmux has-session -t="$session_name" 2>/dev/null; then
 		tmux kill-session -t "$session_name"
 		echo "Session '$session_name' killed."
 		sleep 0.5
@@ -986,7 +989,7 @@ _open_session() {
 	git -C "$selected" rev-parse --git-dir &>/dev/null && is_git=true
 	local newly_created=false
 	if [[ -z $TMUX ]] && [[ -z $tmux_running ]]; then
-		tmux new-session -ds "$selected_name" -c "$selected"
+		delta_new_session "$selected_name" "$selected"
 		newly_created=true
 		_set_session_label "$selected_name" "$selected"
 		tmux attach-session -t "$selected_name"
@@ -997,7 +1000,7 @@ _open_session() {
 		exit 0
 	fi
 	if ! tmux has-session -t="$selected_name" 2>/dev/null; then
-		tmux new-session -ds "$selected_name" -c "$selected"
+		delta_new_session "$selected_name" "$selected"
 		newly_created=true
 	fi
 	tmux switch-client -t "$selected_name"
@@ -1110,7 +1113,7 @@ _open_pr_review() {
 	}
 
 	if [[ -z $TMUX ]] && [[ -z $tmux_running ]]; then
-		tmux new-session -ds "$selected_name" -c "$selected"
+		delta_new_session "$selected_name" "$selected"
 		_set_pr_env
 		_set_session_label "$selected_name" "$selected" "$pr_number"
 		tmux attach-session -t "$selected_name"
@@ -1156,7 +1159,7 @@ _open_pr_review() {
 
 	local newly_created=false
 	if ! tmux has-session -t="$selected_name" 2>/dev/null; then
-		tmux new-session -ds "$selected_name" -c "$selected"
+		delta_new_session "$selected_name" "$selected"
 		newly_created=true
 	fi
 	_set_session_label "$selected_name" "$selected" "$pr_number"
@@ -1264,7 +1267,7 @@ _open_issue() {
 	}
 
 	if [[ -z $TMUX ]] && [[ -z $tmux_running ]]; then
-		tmux new-session -ds "$selected_name" -c "$selected"
+		delta_new_session "$selected_name" "$selected"
 		_set_issue_env
 		_set_session_label "$selected_name" "$selected"
 		tmux attach-session -t "$selected_name"
@@ -1299,7 +1302,7 @@ _open_issue() {
 
 	local newly_created=false
 	if ! tmux has-session -t="$selected_name" 2>/dev/null; then
-		tmux new-session -ds "$selected_name" -c "$selected"
+		delta_new_session "$selected_name" "$selected"
 		newly_created=true
 	fi
 	_set_session_label "$selected_name" "$selected"
