@@ -30,6 +30,13 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   again in the same pane no longer leaves the member reported as waiting, a
   relinked half of a paired review no longer leaves the loop stuck, and `reap`
   no longer raises a ping for the member it is removing.
+- Renaming a member's session, moving its pane to another session, or `recover`
+  no longer loses its unread messages or ends its paired review as stuck. The
+  member keeps one record, and commands accept its old name too. `recover` and
+  `relink` after a tmux restart no longer overwrite the record of another dead
+  member whose pane id came back.
+- The manager is told when a relay was never sent and its sender has since been
+  removed. Before, it waited for the other half to do something.
 
 ## 0.1.0 — 2026-12-22
 
