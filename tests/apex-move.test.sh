@@ -1540,53 +1540,74 @@ drop now-ij Ij rev-ij
 
 # ─── a relink that cannot have its locks (issue #143) ────────────────
 
-# back_in <session> [reviewer] — the agent of a dead member is back in a new pane of
+# back_in <session> [<pane>] — the agent of a dead member is back in a new pane of
 # it, $WP, and while another process holds the lock of all moves, it is relinked.
-# With a reviewer, the session has the record of one too.
+# <pane> is the id it had before tmux was restarted: "editor" for the one that the
+# editor of its session has now.
 back_in() {
+	local id=${2:-%999}
 	in_worktree "tree-$1"
 	tmux new-session -d -s "$1" -x 200 -y 50 -c "$TREE"
 	WP=$(tmux display-message -p -t "=$1:" '#{pane_id}')
-	mkdir -p "$MEMBERS" "$APEX_ROOT/mgr/inbox"
-	jq -nc --arg wt "$TREE" --arg c "$1-conv" '{role:"worker", worktree:$wt, agent:"claude", issue:"1", review_pr:"",
-		status:"working", seq:3, pinged_seq:3, spawned_at:1, agent_session_id:$c}' > "$MEMBERS/$1:%999.json"
-	[[ -z ${2:-} ]] || jq '.role = "reviewer" | .issue = "" | .review_pr = "2" | .agent_session_id = "other"' \
-		"$MEMBERS/$1:%999.json" > "$MEMBERS/$1:%998.json"
-	print '{"text":"unread"}' > "$(inbox "$1:%999")"
+	[[ $id != editor ]] || { id=$WP; WP=$(tmux split-window -d -t "=$1:" -P -F '#{pane_id}' -c "$TREE") }
+	OLD="$1:$id"
+	dead "$OLD" worker "$1-conv"
+	print '{"text":"unread"}' > "$(inbox "$OLD")"
 	start_agent "$WP"
+	hold
+	refused "$WP" "$1-conv"
+}
+# dead <key> <role> <conversation> — a record from before the restart, in $TREE.
+dead() {
+	local issue=1 pr=""
+	[[ $2 == worker ]] || { issue="" pr=2 }
+	mkdir -p "$MEMBERS" "$APEX_ROOT/mgr/inbox"
+	jq -nc --arg wt "$TREE" --arg c "$3" --arg r "$2" --arg i "$issue" --arg p "$pr" '{role:$r, worktree:$wt,
+		agent:"claude", issue:$i, review_pr:$p, status:"working", seq:3, pinged_seq:3, spawned_at:1,
+		agent_session_id:$c}' > "$MEMBERS/$1.json"
+}
+hold() {
 	command rm -rf "$H"; mkdir -p "$H"
 	lib "$UNTIL"'H=$1; apex_lock_acquire "$(apex_dir mgr)/.rekey.lock"; touch "$H/hangs"; until_any "$H/free"' "$H" &
 	until_any "$H/hangs"
-	( cd "$TREE" && APEX_LOCK_WAIT=1 TMUX_PANE=$WP apex relink --agent-session "$1-conv" >/dev/null 2>&1 ) || true
 }
+refused() { ( cd "$TREE" && APEX_LOCK_WAIT=1 TMUX_PANE=$1 apex relink --agent-session "$2" >/dev/null 2>&1 ) || true }
 free() { touch "$H/free"; wait }
+# The next hook of a pane in $TREE, and what its integration does every 30 seconds.
+next_hook() { ( cd "$TREE" && TMUX_PANE=$1 apex event set >/dev/null 2>&1 ) || true }
+next_check() { ( cd "$TREE" && TMUX_PANE=$1 read_inbox "$(tmux display-message -p -t "$1" '#S'):$1" ) }
+mark() { tmux show-option -p -t "$1" -qv @apex_member }
+# left_alone — what may not happen to a running agent that was refused.
+left_alone() {
+	contains "recover offers no second agent" "Nothing to recover" "$(APEX_LOCK_WAIT=1 apex recover 2>&1 || true)"
+	lacks "reap does not take the member for dead" "Reaped" "$(APEX_LOCK_WAIT=1 reap)"
+	eq "its worktree is there" yes "$(there "$TREE")"
+	tick
+	eq "and no death is reported" "" "$(apex pending)"
+}
 
 print "\na relink while another move hangs"
 back_in Ik
 eq "leaves the record as it was" "Ik:%999" "$(records Ik)"
-contains "recover offers no second agent" "Nothing to recover" "$(APEX_LOCK_WAIT=1 apex recover 2>&1 || true)"
-lacks "reap does not take the member for dead" "Reaped" "$(APEX_LOCK_WAIT=1 reap)"
-eq "its worktree is there" yes "$(there "$TREE")"
-tick
-eq "and no death is reported" "" "$(apex pending)"
+left_alone
 free
-( cd "$TREE" && TMUX_PANE=$WP apex event set >/dev/null 2>&1 ) || true
+next_hook "$WP"
 eq "its next hook does it, and counts" "Ik:$WP working 4" "$(records Ik) $(of "Ik:$WP" '"\(.status) \(.seq)"')"
-eq "the pane has the new key" "Ik:$WP" "$(tmux show-option -p -t "$WP" -qv @apex_member)"
+eq "the pane has the new key" "Ik:$WP" "$(mark "$WP")"
 eq "the message arrives" unread "$(read_inbox "Ik:$WP")"
 drop Ik
 
 print "\nthe same, and its agent is idle"
 back_in Il
 free
-# What its integration does every 30 seconds.
-eq "the next check has the message" unread "$( cd "$TREE" && TMUX_PANE=$WP read_inbox "Il:$WP" )"
+eq "the next check has the message" unread "$(next_check "$WP")"
 eq "and the record is moved" "Il:$WP idle" "$(records Il) $(of "Il:$WP" .status)"
 contains "so that a send arrives" "Il:$WP" "$(apex send "Il:%999" hello 2>&1 || true)"
 drop Il
 
 print "\nthe same, in a folder of the worktree, and a reviewer has a record there too"
-back_in In reviewer
+back_in In
+dead "In:%998" reviewer other
 free
 mkdir -p "$TREE/folder"
 # pi and Claude Code do not say which conversation asks.
@@ -1598,13 +1619,110 @@ print "\nthe same, and its agent exits before the record is moved"
 back_in Im
 free
 kill_agent "$WP"
-OLD=$WP
+GONE=$WP
 contains "recover offers it" "Im:%999  — role=worker" "$(apex recover --yes 2>&1 || true)"
 W=$(records Im)
 eq "and brings it back in a new pane, with its message" "yes unread" \
-	"$([[ ${W#*:} != $OLD ]] && print yes || print no) $(read_inbox "$W")"
-eq "the other pane is no longer the member" "" "$(tmux show-option -p -t "$OLD" -qv @apex_role)"
+	"$([[ ${W#*:} != $GONE ]] && print yes || print no) $(read_inbox "$W")"
+eq "the other pane is no longer the member" "" "$(tmux show-option -p -t "$GONE" -qv @apex_role)"
 drop Im
+
+# After a restart of tmux, the id in the record can be anyone's.
+
+print "\na refused relink, when another live member has the old pane id"
+pair Io
+BP=$WP
+apex send "Io:$BP" "for the other" >/dev/null
+back_in Ip "$BP"
+left_alone
+free
+next_hook "$WP"
+hook "$BP" set
+eq "each has its own record" "Io:$BP Io:$RP Ip:$WP" "$(records Io Ip)"
+eq "and its own message" "for the other, unread" "$(read_inbox "Io:$BP"), $(read_inbox "Ip:$WP")"
+eq "and says so" "Io:$BP Ip:$WP" "$(mark "$BP") $(mark "$WP")"
+drop Io Ip
+
+print "\nwhen a shell of the user has it"
+tmux new-session -d -s own -x 200 -y 50
+back_in Iq "$(tmux display-message -p -t "=own:" '#{pane_id}')"
+left_alone
+free
+next_hook "$WP"
+eq "the next hook moves the record" "Iq:$WP" "$(records Iq own)"
+eq "the message arrives" unread "$(read_inbox "Iq:$WP")"
+drop Iq own
+
+print "\nwhen the editor pane of the same session has it"
+back_in Ir editor
+left_alone
+contains "nothing is typed into it" "is not running" "$(APEX_LOCK_WAIT=1 apex send "$OLD" hello 2>&1 || true)"
+free
+next_hook "$WP"
+eq "the next hook moves the record" "Ir:$WP" "$(records Ir)"
+eq "the message arrives" unread "$(read_inbox "Ir:$WP")"
+drop Ir
+back_in Is editor
+free
+kill_agent "$WP"
+tick
+contains "when its agent exits, that is reported" "No agent is running for it" "$(apex pending)"
+apex recover --yes >/dev/null 2>&1 || true
+W=$(records Is)
+eq "and recover adds one pane, and moves the record there" "yes 3 unread" \
+	"$([[ ${W#*:} != $WP && $W != $OLD ]] && print yes || print no) $(tmux list-panes -s -t "=Is" | wc -l | tr -d ' ') $(read_inbox "$W")"
+drop Is
+
+print "\nwhen the old pane is still there, with its agent gone"
+back_in It editor
+tmux set-option -p -t "${OLD#*:}" @apex_session mgr
+tmux set-option -p -t "${OLD#*:}" @apex_role worker
+tmux set-option -p -t "${OLD#*:}" @apex_member "$OLD"
+left_alone
+free
+next_hook "$WP"
+eq "the next hook moves the record" "It:$WP" "$(records It)"
+eq "and the old pane is no longer the member" "" "$(mark "${OLD#*:}")"
+drop It
+
+print "\na refused relink of two agents that both pass for the member"
+back_in Iu
+SP=$(tmux split-window -d -t "=Iu:" -P -F '#{pane_id}' -c "$TREE")
+start_agent "$SP"
+refused "$SP" someone
+left_alone
+free
+next_hook "$WP"
+eq "the first to try again has it" "Iu:$WP" "$(records Iu)"
+eq "the other one does not get its messages" "" "$(next_check "$SP")"
+next_hook "$SP"
+eq "nor the record" "Iu:$WP" "$(records Iu)"
+eq "and it is no member" "" "$(mark "$SP")$(tmux show-option -p -t "$SP" -qv @apex_role)"
+eq "the message arrives" unread "$(next_check "$WP")"
+drop Iu
+
+print "\na refused relink of a worker and its reviewer, which have each other's pane id now"
+in_worktree tree-Iv
+tmux new-session -d -s Iv -x 200 -y 50 -c "$TREE"
+WP=$(tmux display-message -p -t "=Iv:" '#{pane_id}')
+RP=$(tmux split-window -d -t "=Iv:" -P -F '#{pane_id}' -c "$TREE")
+dead "Iv:$RP" worker worker-conv
+dead "Iv:$WP" reviewer reviewer-conv
+print '{"text":"for the worker"}' > "$(inbox "Iv:$RP")"
+print '{"text":"for the reviewer"}' > "$(inbox "Iv:$WP")"
+start_agent "$WP"; start_agent "$RP"
+hold
+refused "$WP" worker-conv
+refused "$RP" reviewer-conv
+left_alone
+contains "a message does not go to the wrong one" "is not running" "$(APEX_LOCK_WAIT=1 apex send "Iv:$RP" hello 2>&1 || true)"
+free
+eq "the worker gets its message" "for the worker" "$(next_check "$WP")"
+left_alone
+eq "the reviewer too" "for the reviewer" "$(next_check "$RP")"
+eq "and each has its record" "Iv:$WP Iv:$RP worker reviewer" \
+	"$(records Iv) $(of "Iv:$WP" .role) $(of "Iv:$RP" .role)"
+drop Iv
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

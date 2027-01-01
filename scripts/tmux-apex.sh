@@ -136,8 +136,15 @@ _member_alive() {
 		# Session-scoped on purpose. Pane ids are recycled across a tmux server
 		# restart, so matching a bare pane id finds "%7" alive in some unrelated
 		# session and reports a dead member as healthy — which made `recover`
-		# skip exactly the members it exists to recover (issue #18).
-		tmux list-panes -a -F '#{session_name}:#{pane_id}' 2>/dev/null | grep -qxF "$1"
+		# skip exactly the members it exists to recover (issue #18). Nor is it the
+		# pane in the key when that one, or another one for it, has a mark that
+		# says so (_apex_pane_member).
+		local -a own panes=(${(f)"$(tmux list-panes -a -F '#{session_name}:#{pane_id} #{@apex_member}' 2>/dev/null)"})
+		own=(${(M)panes:#"$1"(| *)})
+		(( ${#own} )) || return 1
+		[[ $own[1] != *' '?* ]] || { [[ ${own[1]##*:} == "${1#*:}" ]]; return }
+		panes=(${(M)panes:#*" $1"})
+		(( ! ${#panes} ))
 	else
 		_session_alive "$1"
 	fi
@@ -167,6 +174,12 @@ _apex_same_task() {
 # _apex_pane_member <manager> <pane> — the key of the member that <pane> is,
 # whatever its session is called now. 1 when it is none of this manager's, or its
 # record was removed. 2 when it is one of several and there is no telling which.
+# 3 when it is none yet, but wants a record that relink could not move to it.
+#
+# For that last one, @apex_member is a key with another pane's id. Such a mark says
+# only that this pane wants that record, and has its agent. It is never who the
+# pane is, and nothing may act on the pane that it names: after a restart of tmux
+# that one can be anyone's (issue #143).
 #
 # The pane says so itself (@apex_member), because its id does not prove it: a
 # restarted tmux server hands the same ids out again, and a record from before
@@ -183,6 +196,7 @@ _apex_pane_member() {
 	own=$(tmux show-option -p -t "$2" -qv @apex_member 2>/dev/null)
 	if [[ -n $own ]]; then
 		own=$(apex_member_key "$1" "$own")
+		[[ ${own#*:} == "$2" ]] || return 3
 	else
 		task=$(tmux show-option -p -t "$2" -qv @apex_task 2>/dev/null)
 		# Listed once more when there was none: it can have moved after the list was
@@ -206,12 +220,23 @@ _apex_pane_member() {
 	print -r -- "$own"
 }
 
-# _member_marked_pane <member> — the pane that says it is that member: its own, or
-# one that relink marked and could not move the record to. Nothing when none does.
-_member_marked_pane() {
-	local -a panes=(${(f)"$(tmux list-panes -a -F '#{@apex_member} #{pane_id}' 2>/dev/null)"})
-	panes=(${(M)panes:#"$1 "*})
-	print -r -- "${panes[1]##* }"
+# _member_panes <manager> <member> — the panes with that key for a mark: its own,
+# and those that want its record (_apex_pane_member).
+_member_panes() {
+	local -a panes=(${(f)"$(tmux list-panes -a -F '#{@apex_session} #{@apex_member} #{pane_id}' 2>/dev/null)"})
+	panes=(${(M)panes:#"$1 $2 "*})
+	(( ! ${#panes} )) || print -rl -- ${panes##* }
+}
+
+# _member_agent_pane <manager> <member> — the one of them that its agent is in, or
+# was. Nothing when there are none.
+_member_agent_pane() {
+	local p
+	local -a panes=(${(f)"$(_member_panes "$1" "$2")"})
+	(( ${#panes} < 2 )) || for p in $panes; do
+		_pane_agent_exited "$p" "$(apex_member_get "$1" "$2" agent)" || { print -r -- "$p"; return }
+	done
+	print -r -- "${panes[1]:-}"
 }
 
 # _member_alive_elsewhere <manager> <member> — the member's pane is there under
@@ -233,7 +258,7 @@ _member_alive_elsewhere() {
 		! _member_alive "$2"
 		return
 	fi
-	own=$(_member_marked_pane "$2")
+	own=$(_member_agent_pane "$1" "$2")
 	[[ -n $own ]] && ! _pane_agent_exited "$own" "$(apex_member_get "$1" "$2" agent)"
 }
 
@@ -250,22 +275,26 @@ _member_unclear() {
 	print -r -- "UNCLEAR: pane $pane, now in session $(tmux display-message -p -t "$pane" '#S' 2>/dev/null), may be this member or another one with the same pane id. Left alone until you say which. If it is this one: tmux set-option -p -t $pane @apex_member ${(q-)2}"
 }
 
-# _apex_member_current <manager> <key> — the key that the member known as <key>
-# has now, for anyone about to read, write or deliver something of its.
+# _apex_member_current <manager> <key> [<pane>] — the key that the member known as
+# <key> has now, for anyone about to read, write or deliver something of its.
 #
 # A rename tells nobody, so this is also where it is noticed: when the member's
 # pane is no longer in the session its key names, its state is moved first. <key>
 # may be the old one (a partner, a timer, the manager) or the one it should have
 # (its own hooks and integration). For a key that is no member, or one that is
-# dead or gone, prints <key>.
+# dead or gone, prints <key>. 1 when its pane is waiting for a record. <pane> is
+# the one that asks: about itself, a note of where a member with that key went is
+# about an earlier one.
 #
 # A pane in a window that several sessions share has more than one name. It keeps
 # the one it was registered under for as long as that is right.
 _apex_member_current() {
-	local manager="$1" key="$2" own now
+	local manager="$1" key="$2" own now rc=0
 	if [[ -n $manager ]] && _is_member "$key"; then
 		key=$(apex_member_key "$manager" "$key")
-		if own=$(_apex_pane_member "$manager" "${key#*:}"); then
+		[[ ${2#*:} != "${3:-}" || ${key#*:} == "$3" ]] || key=$2
+		own=$(_apex_pane_member "$manager" "${key#*:}") || rc=$?
+		if (( ! rc )); then
 			if ! _member_alive "$own"; then
 				now=$(tmux display-message -p -t "${own#*:}" '#S' 2>/dev/null)
 				now="$now:${own#*:}"
@@ -285,9 +314,10 @@ _apex_member_current() {
 			# it has this very name.
 			if _member_alive "$key"; then key=$own; fi
 		fi
-		key=$(apex_member_key "$manager" "$key")
+		(( rc == 3 )) || key=$(apex_member_key "$manager" "$key")
 	fi
 	print -r -- "$key"
+	(( rc != 3 ))
 }
 
 # _member_reachable <manager> <member> — can something be delivered to it? Like
@@ -439,10 +469,11 @@ _pane_agent_exited() {
 	return 0
 }
 
-# _member_agent_exited <manager> <member> — _pane_agent_exited for a member,
+# _member_agent_exited <manager> <member> [<pane>] — _pane_agent_exited for a member,
 # except while it is still launching: its pane is a shell until the agent execs.
 _member_agent_exited() {
-	_pane_agent_exited "$(_agent_pane "$2")" "$(apex_member_get "$1" "$2" agent)" || return 1
+	local pane=${3:-$(_member_agent_pane "$1" "$2")}
+	_pane_agent_exited "${pane:-$(_agent_pane "$2")}" "$(apex_member_get "$1" "$2" agent)" || return 1
 	[[ $(apex_member_get "$1" "$2" status) == starting ]] || return 0
 	local since
 	since=$(apex_member_get "$1" "$2" recovered_at)
@@ -1608,7 +1639,8 @@ _require_manager() {
 #
 # A member whose session was renamed, or whose pane was moved, still has its state
 # under the old key. This is where its own hooks and commands find out, and move
-# it (_apex_member_current) instead of starting a second record.
+# it (_apex_member_current) instead of starting a second record. 1 when there is no
+# session, or the record could not be moved to this pane yet (relink).
 _cur_member() {
 	local session pane key own
 	session=$(_cur_session) || return 1
@@ -1618,7 +1650,8 @@ _cur_member() {
 		key="${session}:${pane}"
 		own=$(tmux show-option -p -t "$pane" -qv @apex_member 2>/dev/null)
 		[[ $own == "$key" ]] \
-			|| key=$(_apex_member_current "$(tmux show-option -p -t "$pane" -qv @apex_session 2>/dev/null)" "$key")
+			|| key=$(_apex_member_current "$(tmux show-option -p -t "$pane" -qv @apex_session 2>/dev/null)" "$key" "$pane") \
+			|| return 1
 		print -r -- "$key"
 		return 0
 	fi
@@ -1797,19 +1830,21 @@ _member_facts() {
 		fi
 	fi
 
-	local exited=false
-	$alive && _member_agent_exited "$APEX_SESSION" "$session" && exited=true
+	local exited=false pane="" at="$session"
+	$alive && pane=$(_member_agent_pane "$APEX_SESSION" "$session")
+	[[ -z $pane ]] || at=":$pane"
+	$alive && _member_agent_exited "$APEX_SESSION" "$session" "$pane" && exited=true
 
 	local pane_input=""
 	if $want_pane_input && $alive && ! $exited; then
 		local mpane
-		mpane=$(_agent_pane "$session" 2>/dev/null)
+		mpane=$(_agent_pane "$at" 2>/dev/null)
 		[[ -n $mpane ]] && pane_input=$(_pane_input_line "$mpane" 2>/dev/null)
 	fi
 
 	local working attention
-	working=$(_sopt "$session" @agent_working)
-	attention=$(_sopt "$session" @agent_needs_attention)
+	working=$(_sopt "$at" @agent_working)
+	attention=$(_sopt "$at" @agent_needs_attention)
 
 	# Why the member wants attention, not just that it does (issue #63).
 	# Computed only for members actually in the state, so the extra
@@ -1829,7 +1864,7 @@ _member_facts() {
 	# Nothing is working or waiting where no agent runs, whatever the flags say.
 	$exited && working="" attention=""
 	if $alive && ! $exited; then
-		apane=$(_agent_pane "$session" 2>/dev/null)
+		apane=$(_agent_pane "$at" 2>/dev/null)
 		attn_pair=$(_claude_waiting "$APEX_SESSION" "$session" 2>/dev/null)
 		if [[ -n $attn_pair ]] && ! _pane_is_agent "$apane"; then attn_pair=""; fi
 	fi
@@ -2485,7 +2520,7 @@ typeset -gA _APEX_SET_ASIDE
 _apex_member_move() {
 	setopt localoptions no_err_return
 	local manager="$1" old="$2" new="$3" patch="${4:-}" filter="${5:-.}"
-	local rekey="$(apex_dir "$manager")/.rekey.lock" locked aside rc=1
+	local rekey="$(apex_dir "$manager")/.rekey.lock" locked aside p rc=1
 	# A rename is the one move that keeps the pane.
 	[[ ${old%%:*} != "${new%%:*}" ]] || filter="($filter) | .pane_since = $(date +%s)"
 	apex_lock_acquire "$rekey" && locked=1 || locked=0
@@ -2499,6 +2534,9 @@ _apex_member_move() {
 			if apex_member_rekey "$manager" "$new" "$aside"; then
 				_apex_pair_rekey "$manager" "$new" "$aside"
 				_APEX_SET_ASIDE[$new]=$aside
+				for p in ${(f)"$(_member_panes "$manager" "$new")"}; do
+					tmux set-option -p -t "$p" @apex_member "$aside"
+				done
 				apex_event "$manager" "$(jq -nc --arg s "$aside" --arg o "$new" \
 					'{event:"member-set-aside", session:$s, previous_session:$o}')"
 			fi
@@ -2593,17 +2631,18 @@ _cmd_relink() {
 		return 0
 	fi
 	local -a matches=()
+	local of=""
 	if [[ -n $pane ]] && [[ -n $(tmux show-option -p -t "$pane" -qv @apex_role 2>/dev/null) ]]; then
 		# Member already linked, unless the record could not be moved here (below).
-		local of member
+		local member
 		of=$(tmux show-option -p -t "$pane" -qv @apex_session 2>/dev/null)
 		[[ -n $of ]] || return 0
-		member=$(_cur_member)
-		if [[ ${member#*:} == "$pane" ]]; then
+		if member=$(_cur_member); then
 			_apex_member_back "$of" "$member" $started
 			return 0
 		fi
 		# Surer than the search below, which needs the folder and the conversation.
+		member=$(apex_member_key "$of" "$(tmux show-option -p -t "$pane" -qv @apex_member 2>/dev/null)")
 		matches=("$(apex_member_file "$of" "$member")")
 	fi
 
@@ -2669,9 +2708,13 @@ _cmd_relink() {
 	# A record whose own pane still runs its agent is not looking for one: this
 	# is some other pane, such as the shell `recover` left behind.
 	old_key="${f:t:r}"
-	[[ ${old_key#*:} != "$pane" ]] && _member_alive "$old_key" \
+	if [[ ${old_key#*:} != "$pane" ]] && _member_alive "$old_key" \
 		&& [[ -n $(tmux show-option -p -t "${old_key#*:}" -qv @apex_role 2>/dev/null) ]] \
-		&& ! _member_agent_exited "$manager" "$old_key" && return 0
+		&& ! _member_agent_exited "$manager" "$old_key" "${old_key#*:}"; then
+		# Another pane that wanted it was first.
+		[[ -z $of ]] || _apex_pane_release "$pane"
+		return 0
+	fi
 	role=$(jq -r '.role // "worker"' <<< "$rec" 2>/dev/null)
 	issue=$(jq -r '.issue // empty' <<< "$rec" 2>/dev/null)
 	review_pr=$(jq -r '.review_pr // empty' <<< "$rec" 2>/dev/null)
@@ -2689,7 +2732,8 @@ _cmd_relink() {
 	new_key="${session}:${pane}"
 	apex_member_claim "$manager" "$new_key"
 	# The key first: from @apex_session on, the pane is asked whose it is. The one
-	# its record has until it is moved, and from then on the note there leads here.
+	# its record has until it is moved (_apex_pane_member), and from then on the note
+	# there leads here.
 	tmux set-option -p -t "$pane" @apex_member "$old_key"
 	tmux set-option -p -t "$pane" @apex_session "$manager"
 	tmux set-option -p -t "$pane" @apex_role "$role"
@@ -3564,10 +3608,10 @@ _cmd_check() {
 	# The member's own integration asks by the name its session has now, possibly
 	# before any hook ran under it, or after a relink that could not move the record.
 	local asked="$member"
-	member=$(_apex_member_current "$manager" "$member")
-	if [[ ${asked#*:} == "${TMUX_PANE:-}" && ${member#*:} != "${asked#*:}" ]]; then
+	if ! member=$(_apex_member_current "$manager" "$asked" "${TMUX_PANE:-}") && [[ ${asked#*:} == "${TMUX_PANE:-}" ]]; then
 		_cmd_relink >/dev/null 2>&1
-		member=$(_apex_member_current "$manager" "$asked")
+		member=$(_apex_member_current "$manager" "$asked" "$TMUX_PANE") \
+			|| _die "check: the record of this pane's member could not be moved to it yet"
 	fi
 	local file seen
 	file=$(apex_inbox_file "$manager" "$member")
@@ -5229,7 +5273,7 @@ _cmd_verdict() {
 	[[ $findings == <-> ]] || _die "verdict: --findings must be a non-negative integer"
 
 	local member manager
-	member=$(_cur_member) || _die "verdict: not inside a tmux pane"
+	member=$(_cur_member) || _die "verdict: not inside a tmux pane, or the record of its member could not be moved to it yet"
 	manager=$(_sopt "$member" @apex_session)
 	[[ -n $manager ]] || _die "verdict: this pane is not an apex member"
 	APEX_SESSION="$manager"
@@ -5443,13 +5487,8 @@ _claude_nested() {
 _cmd_event() {
 	local verb="$1"
 	local session manager
-	session=$(_cur_member) || return 0
-	# The key of an earlier pane: relink could not move the record to this one.
-	if [[ -n ${TMUX_PANE:-} ]] && _is_member "$session" && [[ ${session#*:} != "$TMUX_PANE" ]]; then
-		_cmd_relink >/dev/null 2>&1
-		session=$(_cur_member)
-		[[ ${session#*:} == "$TMUX_PANE" ]] || return 0
-	fi
+	# relink could not move the record here: once more.
+	session=$(_cur_member) || { _cmd_relink >/dev/null 2>&1; session=$(_cur_member) } || return 0
 	manager=$(_sopt "$session" @apex_session)
 	[[ -n $manager ]] || return 0            # not an apex member; nothing to do
 	APEX_SESSION="$manager"
@@ -7287,13 +7326,11 @@ _cmd_recover() {
 			print "  $s  — $note"
 			continue
 		fi
-		exited=""
+		exited=$(_member_agent_pane "$manager" "$s")
 		# Alive under another name too, when its record could not be moved there.
 		if _member_alive "$s" || _member_alive_elsewhere "$manager" "$s"; then
-			_member_agent_exited "$manager" "$s" || continue
-			exited=$(_member_pane "$s")
-		else
-			exited=$(_member_marked_pane "$s")
+			_member_agent_exited "$manager" "$s" "$exited" || continue
+			exited=${exited:-$(_member_pane "$s")}
 		fi
 
 		wt=$(apex_member_get "$manager" "$s" worktree)
