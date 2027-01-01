@@ -123,10 +123,24 @@ _member_alive() {
 		# restart, so matching a bare pane id finds "%7" alive in some unrelated
 		# session and reports a dead member as healthy — which made `recover`
 		# skip exactly the members it exists to recover (issue #18).
-		tmux list-panes -a -F '#{session_name}:#{pane_id}' 2>/dev/null | grep -qxF "$1"
+		tmux list-panes -a -F '#{session_name}:#{pane_id}' 2>/dev/null | grep -qxF "$1" \
+			|| _member_moved "$1"
 	else
 		_session_alive "$1"
 	fi
+}
+
+# _member_moved <member> — the pane is there under another session name: its
+# session was renamed, or it was moved to another one. A recycled pane id does
+# not pass: the pane still has to name this manager, and no member may be
+# registered on the key it has now (a hook's own write there is not one).
+_member_moved() {
+	local pane="${1#*:}" now
+	[[ -n ${APEX_SESSION:-} ]] || return 1
+	[[ $(tmux show-option -p -t "$pane" -qv @apex_session 2>/dev/null) == "$APEX_SESSION" ]] || return 1
+	now=$(tmux display-message -p -t "$pane" '#{session_name}' 2>/dev/null)
+	[[ -n $now && $now != "${1%%:*}" ]] || return 1
+	[[ -z $(apex_member_get "$APEX_SESSION" "$now:$pane" spawned_at 2>/dev/null) ]]
 }
 
 # Does any pane in <session> already have a registered apex member on it?
@@ -1891,15 +1905,19 @@ _apex_member_back() {
 		'if $s and .status == "attention" then "restarted" elif .gone then "back" else empty end' \
 		"$(apex_member_file "$manager" "$member")" 2>/dev/null)
 	[[ -n $had ]] || return 0
-	[[ $had == restarted ]] && _apex_nested_agent && return 0
-	apex_member_merge_existing "$manager" "$member" \
-		"{\"_now\":$(date +%s),\"_started\":$started}" '
-		._now as $t | ._started as $s | del(._now, ._started) | .gone = null | .gone_pinged = null
-		| if $s and .status == "attention"
+	if [[ $had == back ]]; then
+		# The watcher drops a death mark too, but cannot see an agent that was
+		# started through a shell wrapper.
+		apex_member_merge_existing "$manager" "$member" '{}' 'del(.gone, .gone_pinged)' || true
+		return 0
+	fi
+	_apex_nested_agent && return 0
+	apex_member_merge_existing "$manager" "$member" "{\"_now\":$(date +%s)}" '
+		._now as $t | del(._now, .gone, .gone_pinged)
+		| if .status == "attention"
 		  then .relinked = {seq: (.seq // 0), was: .status, how: "restart"}
 		     | .status = "idle" | .updated_at = $t | .claude = null | .dialog = null
 		  else . end' || return 0
-	[[ $had == restarted ]] || return 0
 	local opt
 	for opt in @agent_working @agent_needs_attention @agent_prompt; do
 		tmux set-option -u -p -t "${member#*:}" "$opt" 2>/dev/null || true
@@ -1909,20 +1927,26 @@ _apex_member_back() {
 }
 
 # _apex_pair_rekey <manager> <old> <new> — a member has moved from <old> to
-# <new>: point its own pair record and its partner's at the new key, and restart
-# a deferred relay's timer, which was armed with the old one (issue #117).
+# <new>: point every pair record that names the old key at the new one (issue
+# #117). The records are searched, not the mover's `pair`, which is out of date
+# if its partner moved first. The caller holds the manager's rekey lock.
+#
+# pair_defer_target stays: see _pair_defer_adjudicate. The timer of a deferred
+# relay was armed with its sender's key, so only a sender's move needs a new one.
 _apex_pair_rekey() {
-	local manager="$1" old="$2" new="$3" partner m
-	partner=$(apex_member_get "$manager" "$new" pair 2>/dev/null)
-	[[ -n $partner ]] || return 0
-	for m in "$new" "$partner"; do
-		apex_member_merge_existing "$manager" "$m" \
-			"$(jq -nc --arg o "$old" --arg n "$new" '{_old:$o, _new:$n}')" '
+	local manager="$1" old="$2" new="$3" m
+	local patch
+	patch=$(jq -nc --arg o "$old" --arg n "$new" '{_old:$o, _new:$n}')
+	for m in ${(f)"$(apex_members "$manager")"}; do
+		jq -e --arg o "$old" '[.pair, .pair_defer_from, .pair_defer_pair] | index($o)' \
+			"$(apex_member_file "$manager" "$m")" >/dev/null 2>&1 || continue
+		apex_member_merge_existing "$manager" "$m" "$patch" '
 			._old as $o | ._new as $n | del(._old, ._new)
-			| with_entries(if (.key | IN("pair", "pair_defer_target", "pair_defer_from", "pair_defer_pair"))
+			| with_entries(if (.key | IN("pair", "pair_defer_from", "pair_defer_pair"))
 			                  and .value == $o then .value = $n else . end)' || true
 	done
-	[[ -z $(apex_member_get "$manager" "$new" pair_defer_target 2>/dev/null) ]] \
+	[[ $(apex_member_get "$manager" "$new" pair_defer_from 2>/dev/null) != "$new" ]] \
+		|| [[ -z $(apex_member_get "$manager" "$new" pair_defer_target 2>/dev/null) ]] \
 		|| _pair_defer_schedule "$manager" "$new"
 }
 
@@ -2059,12 +2083,17 @@ _cmd_relink() {
 
 	new_key="${session}:${pane}"
 	if [[ $old_key != $new_key ]]; then
-		local held
+		# One move at a time, so that when both halves of a pair come back together
+		# the second finds what the first wrote. Only this takes the rekey lock,
+		# and always before a member's.
+		local held rekey="$(apex_dir "$manager")/.rekey.lock" locked
+		apex_lock_acquire "$rekey" && locked=1 || locked=0
 		_apex_member_lock "$manager" "$old_key" && held=0 || held=1
 		mv -f "$f" "$(apex_member_file "$manager" "$new_key")" 2>/dev/null
 		(( held )) || apex_lock_release "$(apex_member_lockpath "$manager" "$old_key")"
 		apex_member_lock_forget "$manager" "$old_key"
 		_apex_pair_rekey "$manager" "$old_key" "$new_key"
+		(( ! locked )) || apex_lock_release "$rekey"
 		# One left behind with its agent gone is no longer the member.
 		_member_alive "$old_key" && _apex_pane_release "${old_key#*:}"
 	fi
@@ -2074,7 +2103,7 @@ _cmd_relink() {
 	# seq stays: an event the manager has not seen is still reported, and one it
 	# has is not repeated.
 	apex_member_merge "$manager" "$new_key" "{\"claude\":null,\"dialog\":null,\"_now\":$(date +%s)}" '
-		._now as $t | del(._now) | .gone = null | .gone_pinged = null
+		._now as $t | del(._now, .gone, .gone_pinged, .reaping)
 		| if .status == "attention" or .status == "working"
 		  then .relinked = {seq: (.seq // 0), was: .status} | .status = "idle" | .updated_at = $t
 		  else . end'
@@ -2366,7 +2395,8 @@ _cmd_register_member() {
 		  mode:$mode, agent:$agent, profile:$profile, issue:$issue, review_pr:$pr,
 		  status:"starting", seq:0, pinged_seq:-1,
 		  spawned_at:$t, updated_at:$t}
-		 + {agent_session_id:$sid, claude:null}')"
+		 + {agent_session_id:$sid, claude:null}')" \
+		'del(.gone, .gone_pinged, .reaping, .pair_done_seq, .relinked)'
 
 	apex_event "$manager" "$(jq -nc --arg s "$member" --arg role "${role:-worker}" \
 		--arg issue "$issue" --arg pr "$pr" \
@@ -3503,11 +3533,14 @@ _pair_defer_adjudicate() {
 
 	# A partner that has gone away answers the question outright, and it is the
 	# one answer that cannot improve by waiting.
-	if ! _member_alive "$target"; then
+	# So does one that moved to a new pane: the text was typed into the old one,
+	# and the new one's empty box would read as "submitted". `relink` leaves
+	# pair_defer_target on the old key, which no longer has a record.
+	if ! _member_alive "$target" || [[ ! -f $(apex_member_file "$manager" "$target") ]]; then
 		_pair_defer_clear "$manager" "$member"
 		_pair_rollback "$manager" "$from" "$pair" "$prev_round" "$prev_turn"
 		_pair_escalate "$manager" "$from" stuck \
-			"PAIRED REVIEW STUCK: a relay on PR #${pr} was left unconfirmed while its target pane ($target) was busy, and that session has since gone. Whatever it was working on is not coming back to this loop."
+			"PAIRED REVIEW STUCK: a relay on PR #${pr} was left unconfirmed while its target pane ($target) was busy, and that session has since gone or moved to a new pane. Whatever it was working on is not coming back to this loop."
 		return 1
 	fi
 
@@ -3641,13 +3674,15 @@ _pair_escalate() {
 	else
 		worker="$pair"
 	fi
-	[[ -n $worker ]] || worker="$member"
+	# A half whose record is gone (reaped, recovered under a new key) is not
+	# created again, and the message goes to the one that is left.
+	[[ -n $worker && -f $(apex_member_file "$manager" "$worker") ]] || worker="$member"
 
 	local m
 	for m in "$member" "$pair"; do
 		[[ -n $m ]] || continue
-		apex_member_merge "$manager" "$m" \
-			"$(jq -nc --arg st "$state" '{pair_state:$st}')"
+		apex_member_merge_existing "$manager" "$m" \
+			"$(jq -nc --arg st "$state" '{pair_state:$st}')" || true
 	done
 
 	apex_member_merge "$manager" "$worker" "$(jq -nc \
@@ -3661,7 +3696,7 @@ _pair_escalate() {
 	for m in "$member" "$pair"; do
 		[[ -n $m && $m != "$worker" ]] || continue
 		seq=$(apex_member_get "$manager" "$m" seq); [[ -n $seq ]] || seq=0
-		apex_member_merge "$manager" "$m" "$(jq -nc --argjson s "$seq" '{pinged_seq:$s}')"
+		apex_member_merge_existing "$manager" "$m" "$(jq -nc --argjson s "$seq" '{pinged_seq:$s}')" || true
 	done
 
 	# A finished pair's members may go without that being news. Tied to seq, so
@@ -3861,7 +3896,8 @@ _pair_advance() {
 	max=$(apex_member_get "$manager" "$member" pair_max_rounds); [[ -n $max ]] || max=$APEX_PAIR_MAX_ROUNDS
 	pr=$(apex_member_get "$manager" "$member" pair_pr)
 
-	if ! _member_alive "$pair"; then
+	# A pane that outlives its record (`recover` leaves the old one) is no partner.
+	if ! _member_alive "$pair" || [[ ! -f $(apex_member_file "$manager" "$pair") ]]; then
 		_pair_escalate "$manager" "$member" stuck \
 			"PAIRED REVIEW STUCK: the ${role} on PR #${pr} finished round ${round}, but its partner session ($pair) is gone. The loop cannot continue on its own."
 		return 0
@@ -4569,7 +4605,7 @@ _cmd_event() {
 	# record patch rides in the same write, so _record_status below sees it.
 	seq=$(apex_member_merge_bump "$manager" "$session" "$(jq -nc \
 		--arg st "$st" --argjson t "$(date +%s)" --argjson rec "$rec" \
-		'{status:$st, updated_at:$t, gone:null, gone_pinged:null} + $rec')" "$filter") || seq=""
+		'{status:$st, updated_at:$t} + $rec')" "$filter") || seq=""
 	[[ -n $fact ]] && apex_event "$manager" "$(printf '%s' "$fact" \
 		| jq -c --arg s "$session" '.log + {session:$s}')"
 
@@ -4909,6 +4945,14 @@ def stalled_start:
 	and (.seq // 0) == 0
 	and (([.spawned_at // 0, .recovered_at // 0] | max) as $since
 	     | $since > 0 and (now - $since) >= stale_after);
+# Finished, so a closed pane is not news: half of a completed pair that has done
+# nothing since (a pair completed before pair_done_seq has none), or idle and
+# already delivered, outside a running pair and not merely relinked or
+# restarted. The watcher, stalled_attention and `pending` all go by this.
+def finished:
+	(.pair_state == "complete" and (.pair_done_seq // .seq // 0) == (.seq // 0))
+	or ((.seq // 0) == (.pinged_seq // -1) and .status == "idle"
+	    and .pair_state != "active" and .relinked.seq != (.seq // 0));
 def attn_stale_after:
 	(env.APEX_ATTENTION_STALE | tonumber?)
 	// (env._APEX_ATTENTION_STALE_DEFAULT | tonumber?)
@@ -4918,7 +4962,8 @@ def stalled_attention:
 	and (.updated_at != null)
 	and (now - .updated_at) >= attn_stale_after
 	and (.attention_escalated_seq // -1) != (.seq // 0)
-	and .gone == null;
+	and .gone == null
+	and (finished | not);
 # Being reaped. Bounded, so that a reap that was killed does not hide a member
 # for good.
 def reaping: (now - (.reaping // 0)) < 600;
@@ -5066,6 +5111,16 @@ _cmd_pending() {
 		facts=$(_member_facts "$s")
 		summary=$(_facts_line "$facts")
 
+		# Marked as gone, but an agent is running: drop the mark, and the member
+		# with it unless something else is to report. Left on, it would be
+		# reported on every pull.
+		if [[ -n $(apex_member_get "$manager" "$s" gone) \
+			&& $(printf '%s' "$facts" | jq -r .agent) != exited ]]; then
+			$mark && { apex_member_merge_existing "$manager" "$s" '{}' 'del(.gone, .gone_pinged)' || true }
+			jq -e "$_APEX_REPORTABLE_JQ"'del(.gone, .gone_pinged) | reportable' \
+				"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1 || continue
+		fi
+
 		# Why this member wants attention, and whether it is being reported
 		# only because it has been wanting it for a while (issue #63). See
 		# _member_facts for where the reason comes from. It is worked out now,
@@ -5098,6 +5153,10 @@ _cmd_pending() {
 			exited) gone="its pane is still there, with no agent in it" ;;
 		esac
 		local gone_at=""
+		if [[ -n $gone ]] && jq -e "$_APEX_REPORTABLE_JQ"'finished' \
+			"$(apex_member_file "$manager" "$s")" >/dev/null 2>&1; then
+			gone="" attn_reason="" attn_note=""
+		fi
 		if [[ -n $gone ]]; then
 			gone_at=$(apex_member_get "$manager" "$s" gone)
 			[[ -n $gone_at ]] || gone_at=$(date +%s)
@@ -6164,49 +6223,56 @@ _apex_client_activity() {
 
 # _apex_watch_gone <manager> — mark each member whose agent has gone, once, for
 # `pending` to report: a dead agent sends no event (issue #117). The mark is
-# dropped when the member is heard from again (_apex_member_back, `event`).
+# dropped once the pane runs an agent again.
 #
 # Runs every tick, so the usual cost is one jq and one list-panes however many
 # members there are. Only a pane that is missing, dead or at a shell is looked
 # at further, with the check `status` and `recover` use.
 #
-# Left alone: a member already marked, one being reaped, and one whose work the
-# manager has been told is finished — delivered and idle outside a running pair
-# loop (unless a relink or restart made it so), or part of a completed pair.
+# Left alone: a member being reaped, and one that is `finished`.
 _apex_watch_gone() {
-	local manager="$1" dir f rows keys
+	local manager="$1" dir f rows
 	dir=$(apex_members_dir "$manager")
 	local -a files=("$dir"/*.json(N))
 	(( ${#files} )) || return 0
+	# "m <file>" for a marked member, "u <file>" for one to check.
 	local prog="$_APEX_REPORTABLE_JQ"'
-		select(.gone == null and (reaping | not)
-		  and (((.seq // 0) == (.pinged_seq // -1)
-		        and ((.status == "idle" and .pair_state != "active" and .relinked.seq != (.seq // 0))
-		             or .pair_done_seq == (.seq // 0))) | not))
-		| input_filename'
+		select((reaping | not) and (.gone != null or (finished | not)))
+		| "\(if .gone != null then "m" else "u" end) \(input_filename)"'
 	# One unreadable record must not hide the ones after it.
 	rows=$(jq -r "$prog" "${files[@]}" 2>/dev/null) \
 		|| rows=$(for f in "${files[@]}"; do jq -r "$prog" "$f" 2>/dev/null; done)
 	[[ -n $rows ]] || return 0
 
 	# "<pane> <dead> <session>:<command>"; a session name cannot contain ':'.
-	local line rest key
-	local -A running=()
+	# What runs in each pane, "" in a dead one.
+	local line rest key cmd
+	local -A panes=()
 	for line in ${(f)"$(tmux list-panes -a -F '#{pane_id} #{pane_dead} #{session_name}:#{pane_current_command}' 2>/dev/null)"}; do
 		[[ $line == %<->\ [01]\ *:* ]] || continue
 		rest=${line#* * }
-		key="${rest%%:*}:${line%% *}"
-		running[$key]=1
-		[[ ${line#* } == 1\ * ]] && running[$key]=0
-		(( ${_APEX_SHELLS[(Ie)${rest#*:}]} )) && running[$key]=0
+		cmd=${rest#*:}
+		[[ ${line#* } == 1\ * ]] && cmd=""
+		panes[${rest%%:*}:${line%% *}]=$cmd
 	done
 	# No panes at all is tmux not answering, not everybody dying.
-	(( ${#running} )) || return 0
+	(( ${#panes} )) || return 0
 
-	for f in ${(f)rows}; do
-		key=${${f:t}%.json}
-		if (( ${+running[$key]} )); then
-			(( running[$key] )) && continue
+	local -a agents=()
+	for line in ${(f)rows}; do
+		key=${${line:t}%.json}
+		cmd=""
+		(( ! ${+panes[$key]} )) || cmd=$panes[$key]
+		if [[ $line == m\ * ]]; then
+			# An agent there again: the next death is news again.
+			(( ${#agents} )) || agents=(${=$(_agent_cmds)})
+			[[ -z $cmd ]] || (( ! ${agents[(Ie)$cmd]} )) \
+				|| apex_member_merge_existing "$manager" "$key" '{}' 'del(.gone, .gone_pinged)' || true
+			continue
+		fi
+		[[ -z $cmd ]] || (( ${_APEX_SHELLS[(Ie)$cmd]} )) || continue
+		# A key missing from the list may still be a renamed session.
+		if _member_alive "$key"; then
 			_member_agent_exited "$manager" "$key" || continue
 		fi
 		apex_member_merge_existing "$manager" "$key" "{\"_now\":$(date +%s)}" \
