@@ -6718,8 +6718,8 @@ _cmd_reap() {
 		print "deletes the branch, so unpushed work would be unrecoverable — and"
 		print "\`recover\` cannot bring back a member whose worktree is gone."
 		print "Push or commit that work first, or copy ignored files out (\`recover --yes\`"
-		print "puts a crashed member back on its own conversation so it can), or pass"
-		print "--force to reap them anyway."
+		print "puts a crashed member back on its own conversation so it can), or"
+		print "pass --force to reap them anyway."
 	fi
 
 	if (( ${#unknown} )); then
