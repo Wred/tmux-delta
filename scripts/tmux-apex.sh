@@ -179,9 +179,10 @@ _pane_is_agent() {
 #   - the foreground job must be all shells (a wrapper script reads as a shell);
 #   - nothing on the tty may be stopped, whatever its name: a suspended agent,
 #     or what it runs under, need not be called after it;
-#   - nothing on the tty may be named after <agent>. Not the whole agent list:
-#     a claude that died can leave `node` children behind. The other agents are
-#     node scripts themselves, and a name only the user's list has still counts.
+#   - nothing on the tty may be named after <agent>, or by a name only the
+#     user's agent list has. Not the whole default list: a dead agent can leave
+#     `node` children behind. `node` counts only for pi, which can show up as
+#     that on macOS, and for an agent that is not in the default list.
 _pane_agent_exited() {
 	local pane="$1" agent="${2:-claude}" cmd tty line comm
 	[[ -n $pane ]] || return 1
@@ -191,8 +192,11 @@ _pane_agent_exited() {
 	(( ${shells[(Ie)$cmd]} )) || return 1
 	local -a listed=(${=$(_agent_cmds)}) defaults=(${=_APEX_AGENT_CMDS})
 	(( ${listed[(Ie)$cmd]} )) && return 1
+	agent=${agent:t}
 	local -a names=($agent ${listed:|defaults})
-	[[ $agent == claude ]] || names+=(node node-MainThread)
+	if [[ $agent == pi ]] || (( ! ${defaults[(Ie)$agent]} )); then
+		names+=(node node-MainThread)
+	fi
 	tty=$(tmux display-message -p -t "$pane" '#{pane_tty}' 2>/dev/null)
 	[[ $tty == /dev/* ]] || return 1
 	local -a procs=(${(f)"$(ps -o pgid=,tpgid=,stat=,comm= -t "${tty#/dev/}" 2>/dev/null)"})
@@ -1937,9 +1941,9 @@ _cmd_relink() {
 	# needing to be re-linked — but after a session is destroyed and
 	# recreated, old pane ids are gone, so a durable record's old
 	# "session:oldpane" key can't be found by exact match. Match by
-	# session-name prefix instead, and only act when unambiguous: more than
-	# one member previously registered for this session can't be
-	# disambiguated from here, and is left for manual recovery (respawn).
+	# session-name prefix instead, and only act when unambiguous: of more than
+	# one member previously registered for this session, only the one whose
+	# conversation this is. Otherwise it is left for manual recovery (respawn).
 	[[ -z $pane ]] && return 0
 	local f wt old_key
 	local -a matches=()
@@ -1948,19 +1952,29 @@ _cmd_relink() {
 		# Compare resolved paths: the recorded worktree and $PWD can be the same
 		# directory spelled differently (symlinked /tmp, doubled slashes).
 		[[ -n $wt && ${wt:A} != ${PWD:A} ]] && continue
-		# A record whose own pane still runs its agent is not looking for one:
-		# this is some other pane, such as the shell `recover` left behind.
-		old_key="${f:t:r}"
-		[[ ${old_key#*:} != "$pane" ]] && _member_alive "$old_key" \
-			&& [[ -n $(tmux show-option -p -t "${old_key#*:}" -qv @apex_role 2>/dev/null) ]] \
-			&& ! _member_agent_exited "${f:h:h:t}" "$old_key" && continue
 		matches+=("$f")
 	done
+	# Every record counts here, live or not: leaving some out first would make
+	# a worker and its reviewer look like one member.
+	if (( ${#matches} > 1 )); then
+		local -a own=()
+		for f in $matches; do
+			[[ -n $agent && $(jq -r '.agent_session_id // empty' "$f" 2>/dev/null) == "$agent" ]] \
+				&& own+=("$f")
+		done
+		matches=($own)
+	fi
 	(( ${#matches} == 1 )) || return 0
 
 	f="${matches[1]}"
 	local manager role issue review_pr task new_key
 	manager="${f:h:h:t}"
+	# A record whose own pane still runs its agent is not looking for one: this
+	# is some other pane, such as the shell `recover` left behind.
+	old_key="${f:t:r}"
+	[[ ${old_key#*:} != "$pane" ]] && _member_alive "$old_key" \
+		&& [[ -n $(tmux show-option -p -t "${old_key#*:}" -qv @apex_role 2>/dev/null) ]] \
+		&& ! _member_agent_exited "$manager" "$old_key" && return 0
 	role=$(jq -r '.role // "worker"' "$f" 2>/dev/null)
 	issue=$(jq -r '.issue // empty' "$f" 2>/dev/null)
 	review_pr=$(jq -r '.review_pr // empty' "$f" 2>/dev/null)
@@ -1979,7 +1993,6 @@ _cmd_relink() {
 	tmux set-option -p -t "$pane" @apex_role "$role"
 	[[ -n $task ]] && tmux set-option -p -t "$pane" @apex_task "$task"
 
-	old_key="${f:t:r}"
 	new_key="${session}:${pane}"
 	if [[ $old_key != $new_key ]]; then
 		mv -f "$f" "$(apex_member_file "$manager" "$new_key")" 2>/dev/null

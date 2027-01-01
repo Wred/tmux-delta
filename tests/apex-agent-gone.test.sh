@@ -193,9 +193,17 @@ kill_agent "$PANE"
 eq "the child is still there" yes \
 	"$(ps -o comm= -t "${$(tmux display-message -p -t "$PANE" '#{pane_tty}')#/dev/}" | grep -qx node && print yes)"
 eq "the agent is gone all the same" exited "$(state)"
-patch '.agent = "pi"'
-eq "a member that is a node script keeps the benefit of the doubt" needs-attention "$(state)"
+for a in pi someagent; do
+	patch ".agent = \"$a\""
+	eq "$a can be node itself, so it keeps the benefit of the doubt" needs-attention "$(state)"
+done
+for a in codex opencode /opt/bin/codex; do
+	patch ".agent = \"$a\""
+	eq "$a cannot, so it is gone too" exited "$(state)"
+done
 patch '.agent = "claude"'
+kill $(ps -o pid=,comm= -t "${$(tmux display-message -p -t "$PANE" '#{pane_tty}')#/dev/}" \
+	| awk '$2 == "node" { print $1 }')
 
 print "\nrecover, with the pane still there"
 out=$(apex recover)
@@ -230,6 +238,44 @@ eq "takes the record with it" yes "$([[ -f $REC ]] && print yes)"
 eq "and the role off the old pane" "" "$(tmux show-option -p -t "$old" -qv @apex_role)"
 eq "so there is nothing to recover" "Nothing to recover." "$(apex recover)"
 retire
+
+# two_records <session> — a worker and its reviewer, each with its own
+# conversation. Sets WPANE/WREC and RPANE/RREC.
+two_records() {
+	new_member "$1"; WPANE=$PANE WREC=$REC
+	patch '.agent_session_id = "worker-conv"'
+	RPANE=$(tmux split-window -t "$1" -P -F '#{pane_id}' -c "$WT")
+	apex _register-member "$RPANE" mgr reviewer pr:7 "$WT" "" "" autonomous claude "" "" 7 >/dev/null 2>&1 || true
+	RREC="$APEX_ROOT/mgr/members/$1:$RPANE.json" REC="$APEX_ROOT/mgr/members/$1:$RPANE.json"
+	patch '.agent_session_id = "reviewer-conv" | .status = "idle" | .seq = 1 | .pinged_seq = 1'
+	start_agent "$RPANE"
+}
+# by_hand <session> <conversation> — an agent started in another pane. Sets PANE.
+by_hand() {
+	PANE=$(tmux split-window -t "$1" -P -F '#{pane_id}' -c "$WT")
+	start_agent "$PANE"
+	( cd "$WT" && TMUX_PANE=$PANE apex relink --agent-session "$2" >/dev/null 2>&1 ) || true
+}
+records() { print -r -- "$APEX_ROOT"/mgr/members/$1:*.json(N:t) }
+drop() { tmux kill-session -t "$1"; command rm -f "$APEX_ROOT"/mgr/members/$1:*.json(N) }
+
+print "\nsomeone's own claude beside a live worker and a dead reviewer"
+two_records l
+tmux kill-pane -t "$RPANE"
+before=$(records l)
+by_hand l own-conv
+eq "takes no record" "$before" "$(records l)"
+eq "and no role" "" "$(tmux show-option -p -t "$PANE" -qv @apex_role)"
+drop l
+
+print "\na dead worker continued by hand beside a live reviewer"
+two_records m
+tmux kill-pane -t "$WPANE"
+by_hand m worker-conv
+eq "is relinked" worker "$(tmux show-option -p -t "$PANE" -qv @apex_role)"
+eq "with its record" "yes " "$([[ -f $APEX_ROOT/mgr/members/m:$PANE.json ]] && print yes) $([[ -f $WREC ]] && print old)"
+eq "and the reviewer keeps its own" yes "$([[ -f $RREC ]] && print yes)"
+drop m
 
 # no_variables <label> <output> — none of the loop's own `name=value` lines.
 no_variables() {
