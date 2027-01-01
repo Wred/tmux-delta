@@ -46,8 +46,10 @@ export TMUX_TMPDIR=/dev/null
 		above+=($pid)
 		pid=${$(ps -o ppid= -p $pid)// }
 	done
-	# Every caller asks about one process as `ps -o <field>= -p <pid>`.
+	# Callers ask about one process, as `ps -o <field>= -p <pid>`, or for all of
+	# them, as `ps -A … -o pid= …`.
 	print -r -- "#!/bin/sh
+case \"\$1\" in -A) '$real' \"\$@\" | awk 'index(\" $above \", \" \" \$1 \" \") == 0'; exit ;; esac
 for last; do :; done
 case ' $above ' in *\" \$last \"*) exit 1 ;; esac
 exec '$real' \"\$@\"" > "$_hermetic/bin/ps"

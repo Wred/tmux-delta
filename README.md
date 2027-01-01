@@ -371,6 +371,12 @@ new or changed hooks before it runs them. The older `notify` line in `~/.codex/c
 `UserPromptSubmit` and `Stop` were seen firing in codex 0.180.0; the other two are
 wired from its hook schema.)*
 
+When two or more codex sessions run without `--no-daemon`, they get no pill. codex 0.180
+runs their hooks in one shared server and does not say which pane a hook is for, so
+tmux-delta leaves the pills alone instead of changing the wrong one. Codex sessions
+outside tmux count too. Start them with `codex --no-daemon` to get pills for each; a
+single codex works either way.
+
 ### 4. Apex mode skills
 
 Installed by the same installer, for every agent: it links each skill under
@@ -495,6 +501,9 @@ back to the claude adapter. Adding one is a single file defining
 
 Resume is attempted first and falls back to a fresh session when there is
 nothing to resume.
+
+A codex member also gets `--no-daemon` when its codex has that option, unless the agent
+flags contain it or `--remote` (see *Several codex sessions at once* under apex mode).
 
 Neither codex nor opencode has an `--append-system-prompt`, so the
 managed-worker instructions apex mode adds need a workaround. opencode gets a
@@ -1002,8 +1011,12 @@ Checked against codex 0.180.0. Things to know:
 
 - The message goes to the conversation that ran `tmux-apex.sh init`. codex also takes
   one for a conversation that is no longer open, and holds it until that is resumed.
-  So after `/new`, or a restart without resuming, run `init` again, or events wait in
-  the old conversation.
+  The watcher sees by codex's lock files that it was closed, or its codex killed, and
+  then sends and types nothing. So after `/new`, or a restart without resuming, run `init` again. `doctor`
+  says when events wait for that.
+- codex closes a conversation only a minute after the last pane has left it. So when
+  another one was opened meanwhile, in any codex, events wait until that minute is
+  over, once per conversation. One that a member is known to be in does not count.
 - The events are in the message itself and count as delivered once codex has taken
   it, so this does not depend on codex's hooks being trusted. When codex does not
   answer within 8 seconds it may or may not have it: the events stay pending and are
@@ -1026,11 +1039,45 @@ Checked against codex 0.180.0. Things to know:
   esc to interrupt)" runs.
 - `polite` also holds events while codex asks for an approval. In its queue they
   would stay if the approval were declined with Esc. `eager` sends them anyway.
-- Known problem: codex 0.180 runs every codex's hooks and commands in one shared
-  daemon, with the `TMUX_PANE` of the pane that started it. So `init` can mark the
-  wrong session, and a prompt in another codex can end the manager role. A codex
-  started with `--disable daemon_auto_start` runs its own instead; it asks first
-  when the daemon is already up.
+- Start it with `codex --no-daemon`, see below.
+
+**Several codex sessions at once** (issue #125). codex 0.180 runs the hooks and tool
+commands of every open codex in one shared server, with the `TMUX_PANE` of the codex
+that started it. Nothing in them says which pane they are for, only which
+conversation. So apex goes by that:
+
+- A conversation on record for a manager or a member belongs to the pane on record.
+- Any other one belongs to the only codex that can be using that server, unless the
+  conversation on record for that pane is still open. All codex processes of yours
+  count, also those outside tmux, except the ones started with `--no-daemon`.
+- Otherwise it is not clear which pane is meant, and nothing is changed: no role ends,
+  no status or pill is written, no event counts as delivered. `init` and the other
+  commands stop with an error that says so. Only `doctor` and `help` still run.
+
+A conversation is open while a codex holds its lock file, which apex reads from
+`/proc/locks`, or with `lsof` where there is none. It never takes the lock itself. With
+neither, apex takes the recorded conversation of the only codex to be closed, so that a
+single codex can always run `init`.
+
+A codex started with `--no-daemon` runs its own hooks, with the right pane, and `codex
+queue` still reaches it. Members are started that way when their codex has the option.
+For a manager do it yourself; an open conversation is moved with `codex --no-daemon
+resume <id>`, in which codex may ask for a minute's patience before `r` continues it.
+`doctor` and `init` name each manager and member that uses the shared server.
+
+What is left without it: a new member's status stands still until its conversation is
+on record, and after `/new` in a manager's pane the role ends up to a minute late. When
+that pane goes over to a conversation that another codex already had open, events can
+still go to the one it left until that is closed.
+
+A codex that an agent runs itself, such as `codex exec` in a tool call, fires the same
+hooks in that agent's pane. They are ignored. A wrapper that is called `codex` too, such
+as Volta's, is not taken for one, because it shares the terminal of the real codex.
+
+**In codex's sandbox** (such as `-s workspace-write`) the codex that runs a
+command cannot be seen, so there `tmux-apex.sh` refuses too, except for `doctor` and
+`help`. That also goes for a codex with `--no-daemon`. Let codex run `tmux-apex.sh`
+outside the sandbox. Its hooks do not run in the sandbox and are not affected.
 
 `send`, pair relays and `recover` nudges to an advertising *member* go into
 its inbox (`$XDG_CACHE_HOME/tmux-delta/apex/<manager>/inbox/<member>.jsonl`,
@@ -1079,8 +1126,12 @@ server restart. The on-disk state does; re-run `init` to re-adopt it.
 
 ### Sending into a member's pane
 
-A member without in-process delivery (codex when it has no thread to queue to, or
-a Claude, pi or opencode that does not advertise it) gets `send` typed into its
+A codex member is sent messages with `codex queue`, to the conversation on record for
+it. When there is none yet, that is the only open one in its worktree that is nobody
+else's: a worker and its reviewer share that directory.
+
+A member without in-process delivery (codex when its conversation is closed or not
+known, or a Claude, pi or opencode that does not advertise it) gets `send` typed into its
 pane with `send-keys`, so it has to cope with whatever is already in that pane's
 input box:
 
