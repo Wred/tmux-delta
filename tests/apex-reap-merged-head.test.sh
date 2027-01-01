@@ -39,21 +39,29 @@ esac
 exit 0
 EOF
 # `pr view 50` answers from $PR_JSON, through the query it was given as gh would.
-# GH_NO_HEAD makes the request for the head fail, and GH_HEAD_SAYS answers it.
+# GH_NO_HEAD leaves the head out of the state read and makes the request for it
+# alone fail. GH_HEAD_SAYS answers both with that head. Calls go to $GH_LOG.
 cat > "$BIN/gh" <<'EOF'
 #!/bin/sh
 [ "$1 $2 $3" = "pr view 50" ] || exit 1
-case "$*" in
-	*headRefOid*)
-		[ -z "$GH_NO_HEAD" ] || exit 1
-		[ -z "$GH_HEAD_SAYS" ] || { echo "$GH_HEAD_SAYS"; exit 0; } ;;
-esac
+echo "$*" >> "$GH_LOG"
 q="" prev=""
 for a in "$@"; do [ "$prev" = -q ] && q=$a; prev=$a; done
+case "$*" in
+	*headRefOid*)
+		if [ -n "$q" ]; then
+			[ -z "$GH_NO_HEAD" ] || exit 1
+			[ -z "$GH_HEAD_SAYS" ] || { echo "$GH_HEAD_SAYS"; exit 0; }
+		elif [ -n "$GH_NO_HEAD" ]; then
+			exec jq -c 'del(.headRefOid)' "$PR_JSON"
+		elif [ -n "$GH_HEAD_SAYS" ]; then
+			exec jq -c --arg h "$GH_HEAD_SAYS" '.headRefOid = $h' "$PR_JSON"
+		fi ;;
+esac
 jq -r "${q:-.}" "$PR_JSON"
 EOF
 chmod +x "$BIN/tmux" "$BIN/gh"
-export PR_JSON="$TMPROOT/pr.json"
+export PR_JSON="$TMPROOT/pr.json" GH_LOG="$TMPROOT/gh.log"
 
 source "$SCRIPTS/lib/pr-cache.sh"
 
@@ -137,7 +145,11 @@ fixture merged
 squash_merge
 offered "a merged member is reapable"
 another_merge
+: > "$GH_LOG"
 offered "…and still is once another PR has landed"
+calls=$(wc -l < "$GH_LOG")
+if (( calls == 2 )); then ok "with one gh call for each member"
+else bad "with one gh call for each member" "made $calls"; fi
 
 print uncommitted >> "$WT/one"
 held "uncommitted changes hold it" "uncommitted changes"
@@ -192,7 +204,8 @@ held "…and a commit it does not contain holds the member" "1 unpushed commit(s
 fixture elsewhere-offline
 pushed_elsewhere
 git -C "$WT" remote set-url origin "$TMPROOT/gone.git"
-held "a head that cannot be fetched holds the member" "2 unpushed commit(s)"
+held "a head that cannot be fetched holds the member" \
+	"could not read the head of PR #50, so 2 commit(s) may or may not be merged"
 
 print "\nthe PR's head cannot be read"
 
@@ -200,9 +213,9 @@ fixture unread
 squash_merge
 GH_NO_HEAD=1 offered "a member with nothing but the base's content is reapable"
 another_merge
-GH_NO_HEAD=1 held "…and held once the base has moved on" "2 unpushed commit(s)"
+GH_NO_HEAD=1 held "…and held once the base has moved on" "could not read the head of PR #50"
 # A name git would resolve is not a commit id.
-GH_HEAD_SAYS=HEAD held "an answer that is no commit id is not used" "2 unpushed commit(s)"
+GH_HEAD_SAYS=HEAD held "an answer that is no commit id is not used" "could not read the head of PR #50"
 
 print "\nclosed without a merge"
 

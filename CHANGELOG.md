@@ -5,6 +5,17 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **`reap` no longer deletes ignored files without saying so.** An ignored file
+  that the main tree does not have, with the same content, now holds the member,
+  unless it is in an ignored directory that a rule names or that ignores itself,
+  or a tool writes it again by itself (such as `.coverage` or `*.pyc`). `reap`
+  names the ignored files it removes.
+- `reap --yes` checks each member again right before removing it, so work done
+  after the list was printed is kept.
+- `reap` says when it could not read a merged PR's head, and no longer calls the
+  commits unpushed.
+- In a worktree with a long path, a new branch no longer gets the cached PR of
+  the old one.
 - **A message codex did not answer for in time is no longer typed as well**, which
   could deliver it twice. `send` says that codex may have it. A pair loop stays
   armed and tells the manager.

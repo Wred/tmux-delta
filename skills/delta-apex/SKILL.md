@@ -802,7 +802,9 @@ tmux-apex.sh reap              # list finished/dead members
 tmux-apex.sh reap --yes        # remove their worktrees and sessions
 ```
 
-`reap` holds back any member with uncommitted changes or commits no remote has,
+`reap` holds back any member with uncommitted changes, commits no remote has, or
+ignored files the main tree does not have (ignored directories and regenerated
+files do not count; the dry run names them),
 printing `HOLD:` and the reason — it force-removes the worktree and deletes the
 branch, and that is not undoable. See "After a tmux crash" above before reaching
 for `--force`.
