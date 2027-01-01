@@ -900,6 +900,9 @@ So:
   stderr and as `cleared_input` on the `send` event in `status --json`), so the
   next delivery cannot be spliced onto it. Set `APEX_SEND_CLEAR=0` to keep the
   old append-anyway behaviour if you ever need it.
+- **codex members are the exception.** `send` does not clear their box: with
+  text in it nothing is typed, and someone has to clear it in the pane first.
+  Only apex's own leftover (`[apex from:…`) is cleared.
 
 A `send-unsubmitted` event means the opposite and does matter: the text was
 typed into the pane, Enter was re-sent three times, and it is still unsent.

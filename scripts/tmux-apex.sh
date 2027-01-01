@@ -682,6 +682,50 @@ _codex_ready() {
 	[[ -n $codex_box && -z $codex_draft ]] && ! _codex_turn_live "$1" "$3"
 }
 
+# _codex_dialog <capture> — is codex asking for an approval? 0 when it is, with
+# what it asks in REPLY. Goes by the footer at the very bottom, which a narrow
+# pane wraps, and the caret on a numbered choice. In codex's output neither can be
+# at the bottom, where its input box and status lines are.
+#
+# Only for knowing and saying what a pane shows. What may be typed into is decided
+# the other way round, by _pane_refuses.
+_codex_dialog() {
+	setopt localoptions extendedglob
+	local line
+	local -a lines=()
+	for line in "${(@f)1}"; do
+		_strip_escapes "$line"
+		line=${${REPLY##[[:space:]]##}%%[[:space:]]##}
+		[[ -n $line ]] && lines+=("$line")
+	done
+	REPLY=""
+	[[ ${(L)${(j: :)lines[-3,-1]}//[[:space:]]##/ } == *"press enter to confirm or esc to cancel" ]] || return 1
+	integer i selected=0 first=0
+	for (( i = ${#lines}; i > 0; i-- )); do
+		if (( ! selected )); then
+			[[ $lines[i] == ›\ <->.\ * ]] && selected=i
+		fi
+		if (( selected )) && [[ $lines[i] == (›\ |)1.\ * ]]; then first=i; break; fi
+	done
+	(( selected )) || return 1
+	for (( i = first - 1; i > 0; i-- )); do
+		[[ $lines[i] == "Would you like"* ]] && break
+	done
+	(( i > 0 )) || i=$(( first > 4 ? first - 4 : 1 ))
+	local what=""
+	(( first > i )) && what=${(j: :)${(@)lines[i,first-1]:#Environment:*}}
+	what=${what//[[:space:]]##/ }
+	(( ${#what} > 220 )) && what="${what[1,217]}..."
+	REPLY=$what
+}
+
+# _pane_codex_dialog <pane> — _codex_dialog for what the pane shows now.
+_pane_codex_dialog() {
+	local cap
+	cap=$(tmux capture-pane -p -t "$1" 2>/dev/null) || return 1
+	_codex_dialog "$cap"
+}
+
 # _box_line_of <capture> — _pane_input_line's parsing half, against a capture
 # the caller already has. Split out so the send verify loop can answer both of
 # its questions ("is our text still in the box", "has the pane changed at
@@ -1106,6 +1150,63 @@ _pane_dialog_open() {
 	[[ -n $said ]] && ! _claude_input "$cap"
 }
 
+# _pane_runs_codex <pane> [<agent>] — by what apex has on record, or else by what
+# runs there: an npm-installed codex shows as `node`.
+_pane_runs_codex() {
+	[[ ${2:-} == codex ]] \
+		|| [[ $(tmux display-message -p -t "$1" '#{pane_current_command}' 2>/dev/null) == codex ]]
+}
+
+# _pane_may_be_codex <pane> — for a pane apex does not know the agent of: does it
+# show codex's input box, one of its dialogs, or what cannot be told apart from
+# one? An npm-installed codex is just `node` there.
+#
+# Claude Code's box rules it out, and so does a pane named after another agent.
+_pane_may_be_codex() {
+	setopt localoptions extendedglob
+	local cmd cap line REPLY
+	cmd=$(tmux display-message -p -t "$1" '#{pane_current_command}' 2>/dev/null)
+	[[ $cmd != (claude|pi|opencode|gemini) ]] || return 1
+	cap=$(tmux capture-pane -e -p -t "$1" 2>/dev/null) || return 1
+	_claude_input "$cap" && return 1
+	_codex_input "$cap" && return 0
+	_codex_dialog "$cap" && return 0
+	local -a lines=()
+	for line in "${(@f)cap}"; do
+		_strip_escapes "$line"
+		[[ $REPLY == *[^[:space:]]* ]] && lines+=("${REPLY##[[:space:]]##}")
+	done
+	(( ${#lines} > 12 )) && lines=("${(@)lines[-12,-1]}")
+	# The selected row of a numbered choice, or of any menu over its key hints.
+	(( ${lines[(I)›\ <->.\ *]} )) && return 0
+	local hints=${(L)lines[-3,-1]}
+	(( ${#lines} < 3 )) && hints=${(L)lines}
+	[[ $hints == *enter* && $hints == *esc* ]] && (( ${lines[(I)›*]} ))
+}
+
+# _pane_refuses <pane> [<agent>] — 0 when nothing may be typed into <pane> now,
+# with why in APEX_SEND_BLOCKED when there is more to say than "a dialog is open".
+#
+# For codex the rule is the positive one: only its own input box, with the cursor
+# in it, is typed into. Its dialogs and menus come in more shapes than can be
+# listed, so a screen that is not known counts as blocked. The draft, if any, is
+# left in `codex_draft`.
+_pane_refuses() {
+	APEX_SEND_BLOCKED=""
+	if ! _pane_runs_codex "$1" "${2:-}" \
+		&& { [[ -n ${2:-} ]] || ! _pane_may_be_codex "$1" }; then
+		_pane_dialog_open "$1"
+		return
+	fi
+	_codex_look "$1"
+	[[ -z $codex_box ]] || return 1
+	if _pane_codex_dialog "$1"; then
+		APEX_SEND_BLOCKED="codex is asking for an approval there"
+	else
+		APEX_SEND_BLOCKED="codex's input box is not recognised there"
+	fi
+}
+
 # _clear_pane_input <pane> — empty the agent's input box, best effort.
 # Echoes whatever is still in the box afterwards ("" on success).
 #
@@ -1197,7 +1298,7 @@ _pane_activity_sig() {
 	print -r -- "$cap"
 }
 
-# _send_to_pane <pane> <text> — one line, literal, then Enter.
+# _send_to_pane <pane> <text> [<agent>] — one line, literal, then Enter.
 #
 # Three hazards, all seen live:
 #
@@ -1225,10 +1326,13 @@ _pane_activity_sig() {
 # Nothing is typed into an open dialog, where it would choose an option and the
 # Enter would confirm it: a permission prompt would be approved unread.
 #
+# A codex pane is typed into only while its input box is recognised and empty,
+# so a draft there is left alone and refused too (see _pane_refuses).
+#
 # Returns 0 delivered, 1 refused/tmux failure, 2 typed but never submitted,
-# 3 a dialog is open and nothing was typed.
+# 3 a dialog is open, or for codex no empty input box, and nothing was typed.
 _send_to_pane() {
-	local pane="$1" text="$2"
+	local pane="$1" text="$2" agent="${3:-}"
 	text=${text//$'\n'/ }
 	text=${text//$'\r'/ }
 	[[ -z $text ]] && return 1
@@ -1242,8 +1346,18 @@ _send_to_pane() {
 	APEX_SEND_CLEARED=""
 	APEX_SEND_SPLICED=""
 	APEX_SEND_UNCONFIRMED=""
-	if _pane_dialog_open "$pane"; then
-		print -u2 "tmux-apex: pane $pane has a dialog open; not typing into it"
+	local codex_box="" codex_draft="" codex_turn=""
+	if _pane_refuses "$pane" "$agent"; then
+		print -u2 "tmux-apex: pane $pane: ${APEX_SEND_BLOCKED:-a dialog is open}; not typing into it"
+		return 3
+	fi
+	# From here on it is held to codex's rule, whatever it shows next.
+	[[ -z $codex_box ]] || agent=codex
+	# What apex itself left there nobody else will clear, and it blocks the pane.
+	if [[ -n $codex_draft ]] \
+		&& ! { [[ $codex_draft == '[apex from:'* ]] && [[ ${APEX_SEND_CLEAR:-1} == 1 ]] }; then
+		APEX_SEND_BLOCKED="codex's input box there holds unsent input"
+		print -u2 "tmux-apex: pane $pane: $APEX_SEND_BLOCKED; not typing into it"
 		return 3
 	fi
 	APEX_SEND_CLEARED=$(_pane_input_text "$pane" 2>/dev/null)
@@ -1266,11 +1380,19 @@ _send_to_pane() {
 		print -u2 "tmux-apex: pane $pane has unsent input and APEX_SEND_CLEAR=0;"
 		print -u2 "  delivering anyway — it will be appended to: ${APEX_SEND_CLEARED}"
 	fi
+	# Clearing takes a while, and codex is typed into only with an empty box.
+	if [[ $agent == codex && -n $APEX_SEND_CLEARED ]]; then
+		_pane_refuses "$pane" "$agent" && return 3
+		if [[ -n $codex_draft ]]; then
+			APEX_SEND_BLOCKED="codex's input box there did not clear"
+			return 3
+		fi
+	fi
 
 	tmux send-keys -t "$pane" -l -- "$text" || return 1
 	sleep 0.2
 	# A working agent can raise a dialog at any moment, this one included.
-	_pane_dialog_open "$pane" && return 2
+	_pane_refuses "$pane" "$agent" && return 2
 	tmux send-keys -t "$pane" Enter || return 1
 
 	# Submitted means our own line is no longer pending in the box.
@@ -1359,17 +1481,19 @@ _send_to_pane() {
 		# #22 straight back for exactly the long relay messages that provoked
 		# it. So keep the residue recorded before we ever typed, and let
 		# _box_pending's collapse loop see past the copies stacked on it.
-		_pane_dialog_open "$pane" && return 2
+		_pane_refuses "$pane" "$agent" && return 2
 		if [[ -z $(_clear_pane_input "$pane") ]]; then
 			residue=""
 		fi
+		# A dialog that replaced the box meanwhile reads as cleared.
+		_pane_refuses "$pane" "$agent" && return 2
 		tmux send-keys -t "$pane" -l -- "$text" || return 1
 		# Hazard 2 applies to the retype exactly as it does to the first
 		# send: without this gap every retry fires its Enter mid-paste, and
 		# the retry loop is systematically less likely to land than the
 		# attempt it is retrying.
 		sleep 0.2
-		_pane_dialog_open "$pane" && return 2
+		_pane_refuses "$pane" "$agent" && return 2
 		tmux send-keys -t "$pane" Enter || return 1
 	done
 	# The Enter above has had no time to land yet — wait before the verdict,
@@ -1673,6 +1797,21 @@ _member_facts() {
 		permission-prompt*) attention=1 ;;
 		answered*)          attention="" working=1 attn_pair="" ;;
 	esac
+	# codex's approval dialog is read off the screen: its hook for it need not
+	# reach this pane, and no hook says it has been answered.
+	local agent_name=""
+	agent_name=$(apex_member_get "$APEX_SESSION" "$session" agent 2>/dev/null)
+	if [[ $agent_name == codex && -n $apane ]]; then
+		local REPLY
+		if _pane_codex_dialog "$apane"; then
+			attention=1 working="" attn_pair="permission-prompt	$REPLY"
+		elif [[ -n $attention ]]; then
+			# A list in its output is not a dialog, which _attention_reason_of,
+			# made for other agents' screens, could take it for.
+			attn_pair=$(_pane_attention_reason "$apane" 2>/dev/null)
+			[[ $attn_pair != permission-prompt* ]] || attn_pair="unknown	"
+		fi
+	fi
 	if [[ -n $attention || -n $attn_pair ]] && $alive; then
 		[[ -z $attn_pair && $(apex_member_get "$APEX_SESSION" "$session" agent 2>/dev/null) == pi ]] \
 			&& attn_pair=$(apex_member_jq "$APEX_SESSION" "$session" -r '.dialog // empty
@@ -3195,7 +3334,9 @@ _send_native() {
 			;;
 		codex)
 			id=$(_codex_thread_for "$wt") || return 1
-			_codex_queue "$id" "$text"
+			# Any failure may be typed instead. codex's own exit code must not
+			# get out: one without `queue` exits 2, which here means "never type".
+			_codex_queue "$id" "$text" || return 1
 			;;
 		opencode)
 			rc=0
@@ -3333,7 +3474,8 @@ _cmd_check() {
 # Return codes: 0 delivered; 1 target dead or empty text; 2 no agent pane;
 # 3 pane is not running a coding agent; 4 the send itself failed; 5 the text
 # was typed into the pane but never confirmed submitted (see _send_to_pane);
-# 6 the pane has a dialog open, so nothing was typed.
+# 6 the pane has a dialog open, or a codex one shows no empty input box, so
+# nothing was typed; APEX_SEND_BLOCKED says which for codex.
 # 5 is deliberately distinct from 4: the message *is* sitting in the member's
 # input box, so an operator has something to act on, and `send` reports that
 # rather than a flat failure. Non-interactive callers (the pair loop) still
@@ -3356,6 +3498,7 @@ _deliver() {
 	APEX_SEND_SPLICED=""
 	APEX_SEND_UNCONFIRMED=""
 	APEX_SEND_TEXT=""
+	APEX_SEND_BLOCKED=""
 	[[ -z $target || -z $text ]] && return 1
 	local manager agent wt pane
 	manager=$(_resolve_manager "$target" 2>/dev/null)
@@ -3387,8 +3530,14 @@ _deliver() {
 	pane=$(_agent_pane "$target")
 	[[ -n $pane ]] || return 2
 	_pane_is_agent "$pane" || return 3
+	# The manager's agent is on its own record. Only for typing: native delivery
+	# above is a member's.
+	local pane_agent="${agent:-}"
+	if [[ -n $manager && $target == "$manager" ]]; then
+		pane_agent=$(jq -r '.agent // empty' "$(apex_file "$manager")" 2>/dev/null) || pane_agent=""
+	fi
 	local src=0
-	_send_to_pane "$pane" "$full" || src=$?
+	_send_to_pane "$pane" "$full" "$pane_agent" || src=$?
 	(( src == 1 )) && return 4
 	(( src == 2 )) && return 5
 	(( src == 3 )) && return 6
@@ -3419,7 +3568,10 @@ _cmd_send() {
 		0) ;;
 		2) _die "send: session '$target' has no @agent_pane (no coding agent split?)" ;;
 		3) _die "send: pane $(_agent_pane "$target") of '$target' is not running a coding agent — refusing to send" ;;
-		6) _die "send: pane $(_agent_pane "$target") of '$target' has a dialog open — nothing was typed; answer it, then send again" ;;
+		6)
+			[[ -z ${APEX_SEND_BLOCKED:-} ]] \
+				|| _die "send: nothing was typed into pane $(_agent_pane "$target") of '$target': ${APEX_SEND_BLOCKED}; see to it, then send again"
+			_die "send: pane $(_agent_pane "$target") of '$target' has a dialog open — nothing was typed; answer it, then send again" ;;
 		5)
 			print -u2 "tmux-apex: send: text was typed into $(_agent_pane "$target") but never submitted"
 			print -u2 "  (still in the input box after 3 tries, or a dialog opened before Enter)"
@@ -3685,7 +3837,8 @@ _pair_relay() {
 	if (( rc )); then
 		if [[ -z $_PAIR_RELAY_WHY ]]; then
 			case $rc in
-				6) _PAIR_RELAY_WHY="that pane has a dialog open, so nothing was typed" ;;
+				6) _PAIR_RELAY_WHY="that pane has a dialog open, so nothing was typed"
+					[[ -z ${APEX_SEND_BLOCKED:-} ]] || _PAIR_RELAY_WHY="nothing was typed into that pane: ${APEX_SEND_BLOCKED}" ;;
 				5) _PAIR_RELAY_WHY="the relay was typed into that pane but never submitted; it is sitting unsent in the input box" ;;
 				2|3) _PAIR_RELAY_WHY="no reachable coding agent in that pane" ;;
 				*) _PAIR_RELAY_WHY="delivery to that pane failed" ;;
@@ -5338,6 +5491,13 @@ _cmd_status() {
 		print "  next input into the empty box), not an instruction that failed to send"
 		print "  and not stray injected text. 'send' clears it before delivering, so you"
 		print "  do not need to; do not submit it by hand unless you actually want it."
+		local -a kept=()
+		for r in "${unsent[@]}"; do
+			[[ $(apex_member_get "$manager" "${r%%$'\t'*}" agent) == codex && ${r#*$'\t'} != '[apex from:'* ]] \
+				&& kept+=("${r%%$'\t'*}")
+		done
+		(( ${#kept} )) && print "  Not so for codex: 'send' leaves the box of ${(j:, :)kept} alone and types nothing" \
+			"\n  until someone has cleared it in the pane."
 	fi
 
 	# The reason alone says which of the three situations a member is in; the
@@ -7112,7 +7272,7 @@ _apex_watch_gone() {
 # When, by the tmux option @apex_wake_mode:
 #   quiet   never; the events wait for a turn that happens anyway
 #   polite  (default) not while there is a draft in the input box, and not while a
-#           turn is running. codex would only hold the message until that ends, and
+#           turn is running or codex asks for an approval. codex would only hold the message until that ends, and
 #           then take one turn for each.
 #   eager   at once
 #
@@ -7156,6 +7316,13 @@ _apex_watch_codex() {
 	if [[ $wake != eager ]]; then
 		local since
 		_codex_look "$pane"
+		# codex would take the message into its queue, where it stays if the
+		# approval is declined with Esc.
+		if [[ -z $codex_box ]] && _pane_codex_dialog "$pane"; then
+			print -r -- "$manager is asking for an approval; deferring"
+			_apex_watch_unblocked "$manager"
+			return 0
+		fi
 		if _codex_turn_live "$manager" "$now"; then
 			print -r -- "$manager has a running turn; deferring"
 			_apex_watch_unblocked "$manager"
@@ -7282,7 +7449,8 @@ _apex_watch_tick() {
 			|| _apex_watch_blocked "$manager" "$sig" "$now" "$codex_why, and codex's input box is not recognised on screen"
 		return 0
 	fi
-	if _pane_dialog_open "$pane"; then
+	# For codex the box check above has answered this already.
+	if (( codex != 2 )) && _pane_dialog_open "$pane"; then
 		# A draft that sat under the dialog was not abandoned: time it afresh.
 		_apex_watch_save "$manager" '{"box":"","box_since":0}' || true
 		print -r -- "manager has a dialog open; deferring"
@@ -7358,9 +7526,11 @@ _apex_watch_tick() {
 	(( codex == 2 )) && ! _codex_ready "$manager" "$pane" "$now" && return 0
 
 	local rc=0
+	local agent
+	agent=$(jq -r '.agent // empty' "$(apex_file "$manager")" 2>/dev/null) || agent=""
 	_send_to_pane "$pane" \
 		"[apex] a member just changed state — the pending events are attached to this message; review them and act." \
-		|| rc=$?
+		"$agent" || rc=$?
 
 	_apex_watch_save "$manager" "$(jq -nc --arg s "$sig" --argjson t "$now" \
 		'{sig:$s, nudged_at:$t, box:"", box_since:0}')"

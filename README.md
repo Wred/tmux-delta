@@ -1014,7 +1014,7 @@ Checked against codex 0.180.0. Things to know:
   already in the queue waits for that turn.
 - With no conversation on record, after an interrupt, or when `codex queue` fails, the
   watcher types, but only while codex's own input box is on screen, empty, and no turn
-  is running. With a draft, a dialog or a screen it does not know, it types nothing and
+  is running or waits for an approval. With a draft, a dialog or a screen it does not know, it types nothing and
   the events stay pending.
 - When neither way works, for another reason than a draft or a running turn, `doctor`
   says so and why, the event log gets one `watch-degraded`, and after three minutes
@@ -1023,8 +1023,9 @@ Checked against codex 0.180.0. Things to know:
   then anyway, and this way several events make one turn. Both are read off the
   pane. A draft holds for at most `APEX_POLITE_STALE`, as for Claude Code, here from
   the environment of the watcher; a turn for as long as its clock in "Working (9s •
-  esc to interrupt)" runs. While codex asks for an approval it does not show that
-  line, so events then go to its queue and become a turn each.
+  esc to interrupt)" runs.
+- `polite` also holds events while codex asks for an approval. In its queue they
+  would stay if the approval were declined with Esc. `eager` sends them anyway.
 - Known problem: codex 0.180 runs every codex's hooks and commands in one shared
   daemon, with the `TMUX_PANE` of the pane that started it. So `init` can mark the
   wrong session, and a prompt in another codex can end the manager role. A codex
@@ -1079,6 +1080,18 @@ a Claude, pi or opencode that does not advertise it) gets `send` typed into its
 pane with `send-keys`, so it has to cope with whatever is already in that pane's
 input box:
 
+- **A codex pane is typed into only while its input box is there and empty.** codex
+  draws its approval dialogs and menus with another caret and in many shapes, and
+  Enter in one could approve a command. So unless apex recognises codex's own box,
+  with the cursor in it and nothing typed, `send` and pair relays type nothing and
+  say why. A draft is not cleared there, except what apex itself left unsent
+  (`[apex from:…`). A pane of an unknown agent that shows codex's box or
+  something like its dialogs is treated the same. This goes for a codex member whose
+  `codex queue` fails, including a codex that has no such command.
+- **`status` reads codex's approval dialog off the pane** (command and file edit
+  approvals, as codex 0.180.0 draws them) and shows
+  `needs-attention(permission-prompt)` with what is asked. A ping needs the member
+  to report the change, which codex does through its `PermissionRequest` hook.
 - **It tries to clear the box first.** An idle Claude Code box is not reliably
   empty — it paints predictive autosuggestion text into it — and appending to
   that would hand the worker one spliced line. Whatever was cleared is
