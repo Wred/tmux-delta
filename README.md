@@ -1000,11 +1000,18 @@ codex for it: the watcher hands over the pending events with `codex queue`. An
 idle codex starts a turn for them, and the draft in its input box stays as it is.
 Checked against codex 0.180.0. Things to know:
 
-- The message goes to the conversation that ran `tmux-apex.sh init`. Without one on
-  record it goes to the newest in the pane's directory. When there is none, or
-  `codex queue` fails, the watcher types as before, and `doctor` says so.
+- The message goes to the conversation that ran `tmux-apex.sh init`. codex also takes
+  one for a conversation that is no longer open, and holds it until that is resumed.
+  So after `/new`, or a restart without resuming, run `init` again, or events wait in
+  the old conversation.
 - The events are in the message itself and count as delivered once codex has taken
-  it, so this does not depend on codex's hooks being trusted.
+  it, so this does not depend on codex's hooks being trusted. When codex does not
+  answer within 8 seconds it may or may not have it: the events stay pending and are
+  sent again after `APEX_WATCH_RENUDGE`, so that one can arrive twice.
+- With no conversation on record, or when `codex queue` fails, the watcher types, but
+  only while codex's own input box is on screen, empty, and no turn is running. With a
+  draft, a dialog or a screen it does not know, it types nothing and the events stay
+  pending. `doctor` says when a manager is in this state, and why.
 - `polite` also waits for a running turn to end. codex would hold the message until
   then anyway, and this way several events make one turn. Both are read off the
   pane, with the same `APEX_POLITE_STALE` limit as for Claude Code, here from the

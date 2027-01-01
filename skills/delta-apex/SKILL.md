@@ -290,10 +290,11 @@ with `[tmux-delta] Apex events for you`. That is a ping like any other, so act o
 it; do not report it to the human as a notice or a fault. When pings may start a
 turn is the tmux option `@apex_wake_mode` (manager session, else global): `quiet`
 never does, `polite` (the default) only while the human has no draft in the input
-box (in codex, nor a turn running), `eager` at once. If the human says pings interrupt them, offer
-`tmux set-option @apex_wake_mode quiet`. A claude, pi or opencode member's
-messages go to its inbox instead of its pane and are injected from there;
-`tmux-apex.sh check --peek <member>` shows what it has not read yet.
+box (in codex, nor a turn running), `eager` at once. If the human says pings
+interrupt them, offer `tmux set-option @apex_wake_mode quiet`. In codex, run `init`
+again after `/new`: pings go to the conversation that ran it. A claude, pi or
+opencode member's messages go to its inbox instead of its pane and are injected
+from there; `tmux-apex.sh check --peek <member>` shows what it has not read yet.
 
 `tmux-apex.sh watch` returns as soon as the poller is up, so it is safe to run
 in a tool call. Never run `watch --daemon` yourself — that is the blocking loop

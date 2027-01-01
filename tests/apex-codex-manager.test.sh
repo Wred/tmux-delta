@@ -50,10 +50,21 @@ esac
 exit 0
 STUB
 # Records each argument on a line of its own, and fails while $LOG/refuse exists.
+# With $LOG/hang it never takes the message, with $LOG/stubborn it also ignores
+# being asked to stop, and with $LOG/slow it takes it but answers too late.
 cat > "$T/bin/codex" <<'STUB'
 #!/usr/bin/env zsh
+[[ -e $LOG/stubborn ]] && trap '' TERM
+[[ -e $LOG/stubborn || -e $LOG/hang ]] && { sleep 15; exit 1 }
 print -rl -- "$@" "--end--" >> "$LOG/codex"
+[[ -e $LOG/slow ]] && sleep 15
 [[ ! -e $LOG/refuse ]]
+STUB
+# A stock macOS has none, so nothing here may need it.
+cat > "$T/bin/timeout" <<'STUB'
+#!/bin/sh
+echo "$*" >> "$LOG/timeout"
+exit 127
 STUB
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH"
@@ -68,7 +79,19 @@ record() { apex_write_atomic "$(apex_file $MGR)" "$1" }
 # settled <seq> — w:%7 went idle, and the manager has not been told.
 settled() { print -r -- "{\"status\":\"idle\",\"seq\":$1,\"pinged_seq\":$(( $1 - 1 )),\"pair_message\":\"\"}" > "$(apex_member_file $MGR w:%7)" }
 pinged() { jq -r .pinged_seq "$(apex_member_file $MGR w:%7)" }
-screen() { cp "$FIX/codex-0.180.0-$1.ansi" "$LOG/screen" }
+# screen <name> — a capture, or one of three made up from them: a turn running over
+# an empty box, codex's approval dialog (worded as in its source, not a capture),
+# and something unknown.
+screen() {
+	case $1 in
+		working-empty) { grep interrupt "$FIX/codex-0.180.0-working.ansi"; cat "$FIX/codex-0.180.0-idle.ansi" } > "$LOG/screen" ;;
+		dialog)  print -l -- '  Would you like to run the following command?' '' '  $ rm -rf build' '' \
+			'› 1. Yes, proceed (y)' '  2. No, and tell Codex what to do differently (esc)' '' \
+			'  Press enter to confirm or esc to cancel' > "$LOG/screen" ;;
+		unknown) print -r -- "no box at all" > "$LOG/screen" ;;
+		*)       cp "$FIX/codex-0.180.0-$1.ansi" "$LOG/screen" ;;
+	esac
+}
 reset() {
 	rm -rf "$LOG" "$(apex_dir $MGR)" "$CODEX_HOME"; mkdir -p "$LOG"; apex_init_dirs $MGR
 	touch "$LOG"/{wake,keys,codex}
@@ -141,18 +164,69 @@ eq "the queue is not retried every second" 1 "$(sent)"
 rm "$LOG/refuse"; later queue_failed_at 61; later nudged_at 61; tick >/dev/null
 eq "…only after a while" 2 "$(sent)"
 eq "…which delivers it" 3 "$(pinged)"
-reset; touch "$LOG/refuse"; screen draft; tick >/dev/null; later queue_failed_at 1; tick >/dev/null
-eq "typing holds off for a draft too" "" "$(<"$LOG/keys")"
+reset; touch "$LOG/refuse"; screen draft; later box_since 601
+_apex_watch_save $MGR '{"box":"draft line one draft line two draft line three"}'; tick >/dev/null
+eq "a draft held as long as it may be is tried" 1 "$(sent)"
+eq "…and not typed over when that fails" "" "$(<"$LOG/keys")"
+later box_since 9999; tick >/dev/null
+eq "…however long it has been there" "" "$(<"$LOG/keys")"
+eq "…with the event still pending" 2 "$(pinged)"
+screen idle; tick >/dev/null
+eq "…and typed once the box is empty" 1 "$(grep -c typed: "$LOG/keys")"
+
+print "\ntyping, when it comes to that"
+for why in "a failed call" "no conversation"; do
+	for s in draft tall working working-empty dialog unknown idle; do
+		reset; screen $s
+		# eager, so that the screen does not already hold back the call.
+		print eager > "$LOG/wake"
+		if [[ $why == "a failed call" ]]; then touch "$LOG/refuse"; else record '{"session":"mgr","agent":"codex"}'; fi
+		tick >/dev/null
+		# The typing path's own grace period for what is in the box, long over.
+		_apex_watch_save $MGR "$(jq -nc --arg b "$(_box_text_of "$(<"$LOG/screen")")" '{box:$b, box_since:1}')"
+		tick >/dev/null
+		if [[ $s == idle ]]; then
+			eq "$why, $s: types, once" 1 "$(grep -c typed: "$LOG/keys")"
+		else
+			eq "$why, $s: types nothing" "" "$(<"$LOG/keys")"
+		fi
+		eq "$why, $s: …and the event stays pending" 2 "$(pinged)"
+	done
+done
+
+print "\nwhen codex does not answer"
+_APEX_CODEX_QUEUE_SECS=1
+for s in hang stubborn; do
+	reset; touch "$LOG/$s"; t0=$SECONDS; tick >/dev/null
+	(( SECONDS - t0 < 6 )) && ok "$s: the call is cut off" || bad "$s: the call is cut off" "took $(( SECONDS - t0 ))s"
+	eq "$s: …with nothing typed" "" "$(<"$LOG/keys")"
+	contains "$s: …and the lock free for the prompt hook" "session=w:%7" "$(APEX_LOCK_WAIT=1 _cmd_pending --mark-delivered 2>/dev/null)"
+done
+reset; tick >/dev/null
+[[ ! -e $LOG/timeout ]] && ok "timeout(1) is not used" || bad "timeout(1) is not used" "$(<"$LOG/timeout")"
+reset; touch "$LOG/slow"; tick >/dev/null
+eq "a message it may have taken is not typed as well" "1 " "$(sent) $(<"$LOG/keys")"
+eq "…and the event stays pending" 2 "$(pinged)"
+settled 4; tick >/dev/null; eq "…without another try at once, even for a new one" "1 " "$(sent) $(<"$LOG/keys")"
+rm "$LOG/slow"; later nudged_at 61; tick >/dev/null
+eq "…only after a while" "2 4" "$(sent) $(pinged)"
+lock="$(apex_dir $MGR)/pending.lock"
+reset; ( apex_lock_acquire "$lock"; sleep 4 ) & sleep 0.5
+out=$(APEX_LOCK_WAIT=1 _apex_watch_tick $MGR 2>/dev/null); wait
+lacks "while another consumer is delivering, nothing is said to be sent" "queued for" "$out"
+eq "…or typed" "0 " "$(sent) $(<"$LOG/keys")"
+lacks "…or logged as sent" watch-nudge "$(cat "$(apex_events_file $MGR)" 2>/dev/null)"
+tick >/dev/null; eq "…and what it left is sent on the next tick" 1 "$(sent)"
 
 print "\nwhich conversation"
 rollout() { mkdir -p "$CODEX_HOME/sessions/2027/01/01"
 	print -r -- "{\"type\":\"session_meta\",\"payload\":{\"session_id\":\"$1\",\"cwd\":\"$2\"}}" > "$CODEX_HOME/sessions/2027/01/01/rollout-$1.jsonl" }
 reset; rollout newer /src/repo; tick >/dev/null
 contains "the recorded one beats a newer one in the directory" thread-1 "$(<"$LOG/codex")"
-reset; record '{"session":"mgr","agent":"codex","agent_session":""}'; rollout elsewhere /src/other; rollout found /src/repo; tick >/dev/null
-contains "with none recorded, the one in the pane's directory" found "$(<"$LOG/codex")"
-reset; record '{"session":"mgr","agent":"codex"}'; tick >/dev/null
-eq "with none at all it is typed" "0 1" "$(sent) $(grep -c typed: "$LOG/keys")"
+# That one may be another agent's, which would then get the manager's events.
+reset; record '{"session":"mgr","agent":"codex","agent_session":""}'; rollout found /src/repo; tick >/dev/null
+eq "with none recorded it is typed, not sent to the newest" "0 1" "$(sent) $(grep -c typed: "$LOG/keys")"
+eq "…and the event stays pending" 2 "$(pinged)"
 reset; record '{"session":"mgr","agent":"opencode","agent_session":"s"}'; screen idle; tick >/dev/null
 eq "another agent's manager is not sent to codex" 0 "$(sent)"
 
@@ -179,7 +253,14 @@ reset
 contains "says nothing is typed, the mode and the conversation" \
 	"Wakes: through 'codex queue', nothing is typed into %1 (mode polite, conversation thread-1)" "$(wakes)"
 print eager > "$LOG/wake"; contains "the mode is the one set" "mode eager" "$(wakes)"
-later queue_failed_at 5; contains "a refused message is reported as typing" "Wakes: TYPED into %1" "$(wakes)"
+reset; touch "$LOG/refuse"; tick >/dev/null
+contains "a failed call is reported as typing, and when" "Wakes: TYPED into %1 by the poller, only while its input box is empty" "$(wakes)"
+contains "…with how it failed" "call failed (exit 1), for conversation thread-1" "$(wakes)"
+_apex_watch_save $MGR '{"queue_rc":127}'
+contains "…and what that means when codex is not found" "no codex on the poller's PATH" "$(wakes)"
+reset; touch "$LOG/slow"; tick >/dev/null
+contains "a late answer is not called a failure" "nothing is typed into %1" "$(wakes)"
+contains "…but is mentioned" "not answered in time" "$(wakes)"
 reset; record '{"session":"mgr","agent":"codex"}'
 contains "so is having no conversation" "No codex conversation is on record" "$(wakes)"
 
