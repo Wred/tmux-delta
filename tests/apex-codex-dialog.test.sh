@@ -14,7 +14,10 @@
 # keyboard is back on the choices, but for shaded-all-notes, where it is in the
 # field. *-trust is codex asking whether to trust the folder. shaded-model is
 # another thing with the keyboard, and shaded-list is a reply that lists a
-# dialog's words.
+# dialog's words. The other questions of codex's start, and "unanswered", are
+# captures too: *-untrusted, *-cd-trust, *-resume-cwd and *-hooks. *-starting,
+# *-resuming and *-forking are the box codex shows before it has a conversation,
+# and *-nostatus-* a ready one with `status_line = []`.
 #
 # Run: tests/apex-codex-dialog.test.sh
 
@@ -55,9 +58,13 @@ case "$1" in
 			*'#S'*) print mgr ;;
 		esac ;;
 	show-option)  [[ "$*" == *@apex_role* ]] && print manager ;;
-	send-keys)
-		shift; print -r -- "$*" >> "$LOG/keys"
-		[[ "$*" == *' -l '* && -e $LOG/then-screen ]] && {
+	send-keys|load-buffer)
+		verb=$1; shift
+		# A paste loads the buffer and pastes it in one call. It is logged with
+		# paste-buffer's flags and what was pasted.
+		[[ $verb == send-keys ]] && print -r -- "$*" >> "$LOG/keys" \
+			|| print -r -- "paste ${*[(r)-p]:-unbracketed} -t ${*[-1]} -- $(cat)" >> "$LOG/keys"
+		[[ ( $verb == load-buffer || "$*" == *' -l '* ) && -e $LOG/then-screen ]] && {
 			mv "$LOG/then-screen" "$LOG/screen"; mv "$LOG/then-cursor" "$LOG/cursor" }
 		[[ "$*" == *' C-u' && -e $LOG/clear-screen ]] && {
 			mv "$LOG/clear-screen" "$LOG/screen"; mv "$LOG/clear-cursor" "$LOG/cursor" } ;;
@@ -108,7 +115,9 @@ APPROVALS=(shaded-dialog dialog shaded-patch-dialog narrow-dialog)
 MANY=({shaded,narrow}-{many,many-notes,all-notes}-dialog)
 FORMS=({shaded,narrow}-{mcp,elicit,question,notes}-dialog $MANY)
 TRUST=({shaded,narrow}-trust)
-DIALOGS=($APPROVALS $FORMS $TRUST)
+QUESTIONS=({shaded,narrow}-{untrusted,cd-trust,resume-cwd,hooks,unanswered,remapped-question})
+EARLY=({shaded,narrow}-{starting,resuming,forking})
+DIALOGS=($APPROVALS $FORMS $TRUST $QUESTIONS)
 
 for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 	export LC_ALL=$loc
@@ -123,7 +132,13 @@ for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 	for f in {shaded,narrow}-{question,notes}-dialog; do eq "$f is one" "yes: Which one?" "$(dialog_of $f)"; done
 	for f in {shaded,narrow}-{many,many-notes}-dialog; do eq "$f is one" "yes: Which one?" "$(dialog_of $f)"; done
 	for f in {shaded,narrow}-all-notes-dialog; do eq "$f is one" "yes: Which last?" "$(dialog_of $f)"; done
-	for f in $TRUST; do eq "$f is one" "yes: Trust this folder?" "$(dialog_of $f)"; done
+	for f in $TRUST {shaded,narrow}-cd-trust; do eq "$f is one" "yes: Trust this folder?" "$(dialog_of $f)"; done
+	for f in {shaded,narrow}-untrusted; do eq "$f is one" "yes: Open this untrusted folder?" "$(dialog_of $f)"; done
+	for f in {shaded,narrow}-resume-cwd; do eq "$f is one" "yes: Which directory to resume in?" "$(dialog_of $f)"; done
+	for f in {shaded,narrow}-hooks; do eq "$f is one" "yes: Hooks need review" "$(dialog_of $f)"; done
+	for f in {shaded,narrow}-unanswered; do eq "$f is one" "yes: Submit with unanswered questions?" "$(dialog_of $f)"; done
+	for f in {shaded,narrow}-remapped-question; do eq "$f is one" "yes: Which one 1?" "$(dialog_of $f)"; done
+	for f in $EARLY {shaded,narrow}-nostatus-{idle,draft}; do eq "$f is not" no "$(dialog_of $f)"; done
 	contains "…and says what is asked" '$ touch made.txt' "$(dialog_of dialog)"
 	for f in shaded-list shaded-idle shaded-working shaded-slash shaded-model; do
 		[[ -e $FIX/codex-0.180.0-$f.ansi ]] || continue
@@ -156,6 +171,27 @@ for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 		done
 	done
 	contains "…and the draft was put in" "a draft of one line" "$draft"
+
+	print "[$loc] nothing is typed before there is a conversation"
+	for f in $EARLY; do
+		reset; screen $f
+		eq "$f: refused" 3 "$(send_rc)"
+		eq "$f: no keys" "" "$(typed)"
+		# An npm-installed codex, not on record.
+		reset; screen $f; print node > "$LOG/command"
+		eq "$f, as node: refused" 3 "$(send_rc)"
+	done
+	reset; screen shaded-resuming
+	contains "…saying why" "codex is still starting there" "$(_send_to_pane %7 hello 2>&1)"
+	for f in {shaded,narrow}-nostatus-idle; do
+		reset; screen $f
+		eq "$f is ready" 0 "$(send_rc)"
+	done
+	for f in {shaded,narrow}-nostatus-draft; do
+		reset; screen $f
+		eq "$f: refused for its draft" 3 "$(send_rc)"
+		contains "…" "unsent input" "$(_send_to_pane %7 hello 2>&1)"
+	done
 
 	print "[$loc] nothing is typed into one"
 	for f in $DIALOGS shaded-model; do
@@ -196,6 +232,22 @@ reset; print 2 > "$LOG/exit"; screen dialog then-
 out=$(send_to) && rc=0 || rc=$?
 eq "a dialog that opens after typing: fails" 1 $rc
 eq "…and gets no Enter" 0 "$(grep -c Enter "$LOG/keys" || true)"
+
+print "what is typed into codex is pasted"
+reset; print 2 > "$LOG/exit"; send_rc >/dev/null
+contains "as a bracketed paste, which its questions ignore" "paste -p -t %7 -- hello" "$(typed)"
+for loc in C C.UTF-8; do
+	reset
+	long=${(l:1999::é:)}Z
+	( export LC_ALL=$loc; APEX_UTF8_LOCALE=C.UTF-8; _codex_paste %7 "$long" )
+	eq "[$loc] a long text goes in pieces codex shows as they are" 3 "$(grep -c '^paste -p' "$LOG/keys")"
+	eq "[$loc] …which add up to it" "$long" "$(sed 's/^paste -p -t %7 -- //' "$LOG/keys" | tr -d '\n')"
+done
+reset; _codex_paste %7 $'a\e[201~n\tb'
+eq "nothing in it can end the paste early" "paste -p -t %7 -- a [201~n b" "$(typed)"
+reset; print claude > "$LOG/command"; cp "$FIX/claude-2.1.358-idle.ansi" "$LOG/screen"; print "0 0" > "$LOG/cursor"
+APEX_SEND_SETTLE_TICKS=1 _send_to_pane %7 hello claude >/dev/null 2>&1 || true
+contains "another agent is typed into as before" "-t %7 -l -- hello" "$(typed)"
 
 print "codex queue does not answer: it may have the message, so it is not typed too"
 _APEX_CODEX_QUEUE_SECS=1
@@ -278,7 +330,34 @@ for f in $TRUST; do
 	contains "…and says what is waiting" "nothing was typed: codex is asking there whether to trust the folder" "$out"
 	eq "…and is not answered" "" "$(typed)"
 done
-# It can replace the box that codex shows first, after the text is typed.
+# The box codex shows first: nothing is typed, and a question is waited for there.
+for f in {shaded,narrow}-resuming; do
+	reset; print 2 > "$LOG/exit"; screen $f
+	out=$(nudge 1)
+	contains "$f is not typed into" "codex is still starting there" "$out"
+	eq "…" "" "$(typed)"
+done
+for f in $QUESTIONS; do
+	reset; print 2 > "$LOG/exit"; screen $f
+	start=$SECONDS
+	out=$(nudge 30)
+	eq "$f is not waited for" 1 $(( SECONDS - start < 15 ))
+	contains "…and says why" "nothing was typed: codex is asking" "$out"
+	eq "…and is not answered" "" "$(typed)"
+done
+reset; print 2 > "$LOG/exit"; screen shaded-resuming
+{ sleep 2; screen shaded-hooks } &
+start=$SECONDS
+out=$(nudge 30)
+wait
+eq "one that comes up over that box ends the wait" 1 $(( SECONDS - start < 15 ))
+contains "…and is not called starting" "codex is asking for an approval or an answer" "$out"
+eq "…and is not answered" "" "$(typed)"
+# The screen is read anew for the reason, as the question may be newer than it.
+reset; print 2 > "$LOG/exit"; screen shaded-trust
+out=$( _deliver() { APEX_SEND_BLOCKED="codex is still starting there"; return 6 }; nudge 1 )
+contains "a question newer than the last try is named" "whether to trust the folder" "$out"
+# It can replace the box after the text is typed.
 reset; print 2 > "$LOG/exit"; screen narrow-trust then-
 out=$(nudge 30)
 contains "one that comes up over the typed nudge is named" "whether to trust the folder, so what was typed was not submitted" "$out"
@@ -296,6 +375,16 @@ contains "…and says what is waiting" "codex is asking in pane %7 whether to tr
 contains "…and that the nudge is queued" "do not send it again" "$out"
 eq "…and is not answered" "" "$(typed)"
 contains "…and records it as queued, not started" '"delivered":true,"confirmed":false' "$(events)"
+for f q in hooks "Hooks need review" untrusted "Open this untrusted folder?" \
+	resume-cwd "Which directory to resume in?"; do
+	reset; screen shaded-$f; apex_member_merge $MGR w:%7 '{"status":"starting","seq":0}'
+	start=$SECONDS
+	out=$(trust_nudge)
+	eq "queued at $f, no turn is waited for" 1 $(( SECONDS - start < 15 ))
+	contains "…and says what is waiting" "codex is asking in pane %7 \"$q\"" "$out"
+	contains "…and that the nudge is queued" "once that is answered: do not send it again" "$out"
+	eq "…and is not answered" "" "$(typed)"
+done
 # It is drawn a moment after codex starts.
 reset; print 'starting' > "$LOG/screen"; apex_member_merge $MGR w:%7 '{"status":"starting","seq":0}'
 { sleep 2; screen shaded-trust } &
@@ -332,7 +421,7 @@ print "a dialog that opens while a retype clears the box"
 reset; screen shaded-draft1 then-; screen dialog clear-
 rc=0; APEX_SEND_SETTLE_TICKS=3 APEX_SEND_IDLE_TICKS=2 _send_to_pane %7 "a draft of one line" codex 2>/dev/null || rc=$?
 eq "is not submitted" 2 $rc
-eq "…and gets no text" 1 "$(grep -c -- ' -l ' "$LOG/keys")"
+eq "…and gets no text" 1 "$(grep -c '^paste ' "$LOG/keys")"
 
 print "a codex that runs as node, without a member's record"
 send_other() { ( unsetopt err_return; _cmd_send $1 "please look" ) 2>&1 }
@@ -381,10 +470,10 @@ leftover() {
 reset; leftover; screen shaded-idle clear-
 eq "is cleared and the message typed" 0 "$(send_rc codex)"
 contains "…after clearing" "C-u" "$(typed)"
-contains "…" " -l -- hello" "$(typed)"
+contains "…" " -- hello" "$(typed)"
 reset; leftover
 eq "one that will not clear is not typed after" 3 "$(send_rc codex)"
-eq "…" 0 "$(grep -c -- ' -l ' "$LOG/keys" || true)"
+eq "…" 0 "$(grep -c '^paste ' "$LOG/keys" || true)"
 reset; leftover
 err=$(_send_to_pane %7 hello codex 2>&1) || true
 contains "…and says so" "did not clear; not typing into it" "$err"
@@ -396,7 +485,7 @@ eq "…nor does the event claim it, or that anything was cleared" "null null" \
 	"$(print -r -- "$ev" | jq -r '"\(.spliced_onto) \(.cleared_input)"')"
 reset; leftover; screen dialog clear-
 eq "nor is a dialog that opens while clearing" 3 "$(send_rc codex)"
-eq "…" 0 "$(grep -c -- ' -l ' "$LOG/keys" || true)"
+eq "…" 0 "$(grep -c '^paste ' "$LOG/keys" || true)"
 
 print "pair relay"
 reset; screen shaded-dialog; print 2 > "$LOG/exit"
@@ -443,6 +532,23 @@ contains "…saying which it is" "Trust this folder?" "$(fact .attention_detail)
 reset; screen shaded-draft1
 sed 's/a draft of one line/esc to clear notes | enter to submit answer/' "$LOG/screen" > "$LOG/s"; mv "$LOG/s" "$LOG/screen"
 eq "a draft that quotes a footer does not" idle "$(fact .agent)"
+
+for f in $QUESTIONS; do
+	reset; screen $f
+	eq "$f needs attention" needs-attention "$(fact .agent)"
+done
+
+print "a question that comes up while the pane is being judged"
+# The screen is the trust question from the second look on.
+reset; screen shaded-model; screen shaded-trust next-
+why=$(
+	tmux() {
+		command tmux "$@"
+		[[ $1 == capture-pane && " $* " != *' -e '* && -e $LOG/next-screen ]] && mv "$LOG/next-screen" "$LOG/screen"
+		return 0
+	}
+	_pane_refuses %7 codex; print -r -- "$APEX_SEND_BLOCKED" )
+eq "is not taken for another" "codex's input box is not recognised there" "$why"
 
 print "what status says about a box"
 FLAG=""

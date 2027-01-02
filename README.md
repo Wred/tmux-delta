@@ -1068,7 +1068,11 @@ Checked against codex 0.180.0. Things to know:
 - With no conversation on record, after an interrupt, or when `codex queue` fails, the
   watcher types, but only while codex's own input box is on screen, empty, and no turn
   is running or waits for an approval. With a draft, a dialog or a screen it does not know, it types nothing and
-  the events stay pending.
+  the events stay pending. The same goes for the box codex shows while it starts,
+  resumes or forks, before it has a conversation: its questions at the start replace
+  that box and take single keys. What apex types into codex is pasted, which those
+  questions and approvals do not take for an answer. The Enter after it is a key:
+  one that comes up in the few milliseconds after apex last looked would take it.
 - When neither way works, for another reason than a draft or a running turn, `doctor`
   says so and why, the event log gets one `watch-degraded`, and after three minutes
   the tmux clients of the manager show a message, once.

@@ -16,9 +16,18 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - A broken inbox line is now reported to the member, by pi and opencode too. One
   that a full disk left without its newline no longer takes the next message
   with it.
-- **`recover` no longer waits at codex's question whether to trust the folder.**
+- **apex no longer types into the box codex shows while it starts, resumes or forks
+  a session.** A question can replace that box, and typed text could decline the
+  one whether to trust the folder. apex now waits for a box with a conversation
+  behind it, and pastes its text into codex, which its questions do not take for
+  an answer. A message of more than a few thousand characters typed into codex
+  now arrives; it could be reported as sent and be lost.
+- **`recover` no longer waits at codex's questions**: whether to trust the folder
+  or to open an untrusted one, which directory to resume in, and hooks to review.
   It goes on to the next member and says what is waiting, and `status` shows that
-  member as needing attention. The question is never answered for you.
+  member as needing attention, as at "Submit with unanswered questions?". `recover`
+  does not answer them.
+- A codex question is also recognised when the interrupt key is remapped.
 - A codex member whose draft or reply quotes the footer of a question's notes
   field is no longer shown as waiting for an answer.
 - **A message to a member whose session is renamed, or that is recovered, no longer

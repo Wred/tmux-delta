@@ -683,14 +683,16 @@ _codex_input() {
 }
 
 # _codex_look <pane> — what a codex pane shows, for the watcher:
-#   codex_box    1 when its input box is on screen and has the keyboard
+#   codex_box    1 when its input box is on screen, has the keyboard and belongs to
+#                a conversation
+#   codex_starting  1 when the box is there before that (_codex_session_shown)
 #   codex_draft  the text in it
 #   codex_turn   the line above it that says a turn is running, "• Working (9s • esc
 #                to interrupt)". Only output that is not indented can look like it;
 #                see _codex_turn_live for that.
 _codex_look() {
 	setopt localoptions extendedglob
-	typeset -g codex_box="" codex_draft="" codex_turn=""
+	typeset -g codex_box="" codex_starting="" codex_draft="" codex_turn=""
 	local cap cursor line REPLY
 	# In one call, so that the cursor belongs to the screen.
 	cap=$(tmux capture-pane -e -p -t "$1" \; \
@@ -701,9 +703,15 @@ _codex_look() {
 		(*)      cursor=0 ;;
 	esac
 	_codex_input "$cap" $cursor || return 0
-	codex_box=1
 	codex_draft=$(_box_join)
 	local -a lines=("${(@f)cap}")
+	# Only an empty box: one with a draft is refused anyway, and in a very narrow
+	# pane nothing may be left below it while apex's own text is there.
+	if [[ -z $codex_draft ]] && ! _codex_session_shown "${(F)lines[claude_box_last+1,-1]}"; then
+		codex_starting=1
+		return 0
+	fi
+	codex_box=1
 	integer i
 	for (( i = claude_box_first - 1; i > 0 && i >= claude_box_first - 12; i-- )); do
 		_strip_escapes "$lines[i]"
@@ -711,6 +719,25 @@ _codex_look() {
 		codex_turn=$REPLY
 		break
 	done
+}
+
+# _codex_session_shown <what is below the box> — does it belong to a conversation?
+#
+# codex 0.180 draws a live, empty box before it has one: while it starts, and while
+# it resumes or forks. Only then does it ask whether to trust the folder, to review
+# hooks or where to resume, which take single keys. Below that early box is nothing
+# but "? for shortcuts". A conversation's has its status line, "← for agents",
+# "100% context left" or "tab to queue" there.
+_codex_session_shown() {
+	setopt localoptions extendedglob
+	local line REPLY below=""
+	for line in "${(@f)1}"; do
+		_strip_escapes "$line"
+		[[ $REPLY == [[:space:]]#(───*|) ]] || below+=" $REPLY"
+	done
+	below=${below//\? for shortcuts/}
+	below=${below//⚠ <->( warning(s|)|)( · f2 to view|)/}
+	[[ $below == *[^[:space:]]* ]]
 }
 
 # _codex_turn_live <manager> <now> — is $codex_turn really a running turn's? That
@@ -752,13 +779,20 @@ _codex_ready() {
 #     when the keyboard is back on the choices, and "… to interrupt" when that
 #     key is not Esc. It need not have choices, so the footer is all there is to
 #     go by.
-#   - whether to trust the folder, before anything else runs: "enter continue ·
-#     esc back", and then "· ^c quit" ("⌃c" on macOS) unless the pane is narrow.
-#     What it asks is _APEX_CODEX_TRUST.
+#   - one of the questions that come before anything else runs, each known by its
+#     title as well: whether to trust the folder (_APEX_CODEX_TRUST), also when
+#     the directory is changed inside codex; whether to open a folder that is
+#     saved as untrusted; which directory to resume in; and hooks to review.
+#     Their footers are "enter continue · esc …", with "· ^c quit" ("⌃c" on
+#     macOS) unless the pane is narrow, and "enter confirm · esc skip". What they
+#     ask is in _APEX_CODEX_STARTUP.
+#   - "Submit with unanswered questions?" after a form.
 #
 # Only for knowing and saying what a pane shows. What may be typed into is decided
 # the other way round, by _pane_refuses.
 typeset -g _APEX_CODEX_TRUST="Trust this folder?"
+typeset -ga _APEX_CODEX_STARTUP=("$_APEX_CODEX_TRUST" "Open this untrusted folder?"
+	"Which directory to resume in?" "Hooks need review")
 _codex_dialog() {
 	setopt localoptions extendedglob
 	local line
@@ -784,6 +818,7 @@ _codex_dialog() {
 		done
 		(( i > 0 )) || i=$(( first > 4 ? first - 4 : 1 ))
 	elif [[ $foot == *"enter to submit"*"esc to "(cancel|interrupt)
+		|| $foot == *"enter to submit "(answer|all)*" to interrupt"
 		|| $foot == *"esc to clear notes"*"enter to submit "(answer|all)(|*"to navigate questions"|*"to interrupt") ]]; then
 		# What is asked is between the field count and the answer.
 		for (( i = ${#lines}; i > 0; i-- )); do
@@ -794,9 +829,23 @@ _codex_dialog() {
 			[[ $lines[first] == (›|─)* || $lines[first] == 1.\ * ]] && break
 		done
 		(( i = head ? head + 1 : (first > 4 ? first - 4 : 1) ))
-	elif [[ $foot == *"enter continue · esc back"(|" · "("^"|"⌃")"c quit") ]] \
-		&& [[ -n ${(M)lines:#"Trust this folder?"*} ]]; then
-		REPLY=$_APEX_CODEX_TRUST
+	elif [[ $foot == *"enter continue · esc "(back|cancel|use\ session)(|" · "("^"|"⌃")"c quit") ]]; then
+		if [[ -n ${(M)lines:#"Trust this folder?"*} ]]; then
+			REPLY=$_APEX_CODEX_TRUST
+		elif [[ -n ${(M)lines:#Folder access} ]]; then
+			REPLY=$_APEX_CODEX_STARTUP[2]
+		elif [[ -n ${(M)lines:#Working directory · *} ]]; then
+			REPLY=$_APEX_CODEX_STARTUP[3]
+		else
+			return 1
+		fi
+		return 0
+	elif [[ $foot == *"enter confirm · esc skip" && -n ${(M)lines:#Hooks need review} ]]; then
+		REPLY=$_APEX_CODEX_STARTUP[4]
+		return 0
+	elif [[ $foot == *"press enter to confirm or esc to go back" \
+		&& -n ${(M)lines:#Submit with unanswered questions\?} ]]; then
+		REPLY="Submit with unanswered questions?"
 		return 0
 	else
 		return 1
@@ -813,6 +862,12 @@ _pane_codex_dialog() {
 	local cap
 	cap=$(tmux capture-pane -p -t "$1" 2>/dev/null) || return 1
 	_codex_dialog "$cap"
+}
+
+# _pane_codex_startup <pane> — is codex at a question that comes before anything
+# else runs? What it asks is left in REPLY.
+_pane_codex_startup() {
+	_pane_codex_dialog "$1" && (( ${_APEX_CODEX_STARTUP[(Ie)$REPLY]} ))
 }
 
 # _pane_codex_trust <pane> — is codex asking whether to trust the folder?
@@ -1295,10 +1350,16 @@ _pane_refuses() {
 	fi
 	_codex_look "$1"
 	[[ -z $codex_box ]] || return 1
-	if _pane_codex_trust "$1"; then
-		APEX_SEND_BLOCKED="codex is asking there whether to trust the folder"
-	elif _pane_codex_dialog "$1"; then
-		APEX_SEND_BLOCKED="codex is asking for an approval or an answer there"
+	local REPLY
+	# One look, so that a question that comes up now is not taken for another.
+	if _pane_codex_dialog "$1"; then
+		if [[ $REPLY == "$_APEX_CODEX_TRUST" ]]; then
+			APEX_SEND_BLOCKED="codex is asking there whether to trust the folder"
+		else
+			APEX_SEND_BLOCKED="codex is asking for an approval or an answer there"
+		fi
+	elif [[ -n $codex_starting ]]; then
+		APEX_SEND_BLOCKED="codex is still starting there, or resuming or forking a conversation"
 	else
 		APEX_SEND_BLOCKED="codex's input box is not recognised there"
 	fi
@@ -1395,6 +1456,41 @@ _pane_activity_sig() {
 	print -r -- "$cap"
 }
 
+# _codex_paste <pane> <text> — into codex's box as a bracketed paste. Its questions
+# ignore a paste, while each typed character answers them: "n", "q" or "2" decline
+# the trust question. One can come up between the last look and the text.
+#
+# In pieces, since a paste of more than 1000 characters shows as "[Pasted Content
+# 1517 chars]", which is not known as apex's own text. Without control characters,
+# one of which could end the paste early.
+_codex_paste() {
+	setopt localoptions extendedglob
+	local text=$2 buf="apex-$$-$RANDOM"
+	# So that a piece ends between two characters. Where the locale counts bytes,
+	# no fewer than there are characters, a text this short is one piece anyway.
+	if (( ${#text} > 900 )); then
+		local -x LC_ALL
+		LC_ALL=$(_apex_utf8_locale)
+		[[ -z $LC_ALL ]] && unset LC_ALL
+	fi
+	text=${text//[[:cntrl:]]/ }
+	while [[ -n $text ]]; do
+		# One call to tmux: the idle send is not to get slower.
+		print -rn -- "${text[1,900]}" \
+			| tmux load-buffer -b $buf - \; paste-buffer -p -d -b $buf -t "$1" || return 1
+		text=${text[901,-1]}
+	done
+}
+
+# _pane_type <pane> <text> [<agent>] — the text, without the Enter.
+_pane_type() {
+	if [[ ${3:-} == codex ]]; then
+		_codex_paste "$1" "$2"
+	else
+		tmux send-keys -t "$1" -l -- "$2"
+	fi
+}
+
 # _send_to_pane <pane> <text> [<agent>] — one line, literal, then Enter.
 #
 # Three hazards, all seen live:
@@ -1407,7 +1503,7 @@ _pane_activity_sig() {
 #      vanishes silently and the operator isn't left guessing whether they
 #      lost real typing. Clearing is best effort and verified, not assumed;
 #      if the box will not drain, say so and splice rather than lie.
-#   2. tmux wraps a literal send in bracketed-paste; firing Enter in the same
+#   2. A TUI takes text that arrives at once as a paste; firing Enter in the same
 #      instant lands mid-paste and gets dropped by some agent TUIs (observed
 #      with codex — the message sits unsubmitted until a later, separate
 #      Enter arrives). Give the pane a tick to finish processing the paste.
@@ -1494,7 +1590,7 @@ _send_to_pane() {
 		fi
 	fi
 
-	tmux send-keys -t "$pane" -l -- "$text" || return 1
+	_pane_type "$pane" "$text" "$agent" || return 1
 	sleep 0.2
 	# A working agent can raise a dialog at any moment, this one included.
 	_pane_refuses "$pane" "$agent" && return 2
@@ -1592,7 +1688,7 @@ _send_to_pane() {
 		fi
 		# A dialog that replaced the box meanwhile reads as cleared.
 		_pane_refuses "$pane" "$agent" && return 2
-		tmux send-keys -t "$pane" -l -- "$text" || return 1
+		_pane_type "$pane" "$text" "$agent" || return 1
 		# Hazard 2 applies to the retype exactly as it does to the first
 		# send: without this gap every retry fires its Enter mid-paste, and
 		# the retry loop is systematically less likely to land than the
@@ -7384,10 +7480,10 @@ APEX_RECOVER_NUDGE_CONFIRM=${APEX_RECOVER_NUDGE_CONFIRM:-45}
 # Costs a few file reads and the wait, and turns a confident wrong line into a
 # hedged right one.
 #
-# With <codex pane>, 2 as soon as that shows codex asking whether to trust the
-# folder: no turn starts until a person answers.
+# With <codex pane>, 2 as soon as that shows a question that comes before codex
+# runs anything (_pane_codex_startup): no turn starts until a person answers.
 _apex_nudge_confirmed() {
-	local manager="$1" member="$2" secs="$3" trust_pane="${4:-}"
+	local manager="$1" member="$2" secs="$3" codex_pane="${4:-}"
 	[[ $secs == <-> ]] || secs=45
 	local -i i st_seq
 	local st
@@ -7398,7 +7494,7 @@ _apex_nudge_confirmed() {
 		# pass for "no longer starting". Fail towards the hedged line — the
 		# stale-start report picks the member up either way.
 		[[ ( -n $st && $st != starting ) || $st_seq -gt 0 ]] && return 0
-		[[ -z $trust_pane ]] || ! _pane_codex_trust "$trust_pane" || return 2
+		[[ -z $codex_pane ]] || ! _pane_codex_startup "$codex_pane" || return 2
 		(( i < secs )) && sleep 1
 	done
 	return 1
@@ -7515,6 +7611,10 @@ _apex_continue_resumed() {
 	# 7, codex may have it: whether it starts a turn tells.
 	if (( rc != 0 && rc != 7 )); then
 		local why="delivery failed (rc=${rc})"
+		# A question may have come up since the last try.
+		if (( rc == 6 )) && [[ -n $codex_pane ]] && _pane_codex_dialog "$codex_pane"; then
+			_pane_refuses "$codex_pane" codex || true
+		fi
 		(( rc != 6 )) || why="nothing was typed: ${APEX_SEND_BLOCKED:-a dialog is open} in pane ${pane}"
 		# It can come up over the box that codex shows first, with the text typed.
 		if (( rc == 5 )) && [[ -n $codex_pane ]] && _pane_codex_trust "$codex_pane"; then
@@ -7536,11 +7636,15 @@ _apex_continue_resumed() {
 	(( crc == 0 )) || confirmed=false
 
 	if (( crc == 2 )); then
-		print "  codex is asking in pane ${pane} whether to trust the folder, so it has not started a turn. Only a person answers that."
+		local REPLY asks="whether to trust the folder" until="the folder is trusted"
+		if ! _pane_codex_trust "$pane" && _pane_codex_startup "$pane"; then
+			asks="\"${REPLY}\"" until="that is answered"
+		fi
+		print "  codex is asking in pane ${pane} ${asks}, so it has not started a turn. Only a person answers that."
 		if (( rc == 7 )); then
 			print "  'codex queue' did not answer in time, so codex may or may not have the nudge. Once it is answered, look at the pane."
 		elif [[ ${_DELIVER_VIA:-} == native:* ]]; then
-			print "  It has the nudge queued and runs it once the folder is trusted: do not send it again."
+			print "  It has the nudge queued and runs it once ${until}: do not send it again."
 		else
 			print "  The nudge was typed before the question came up. Once it is answered, look at the pane."
 		fi
