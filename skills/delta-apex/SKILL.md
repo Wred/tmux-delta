@@ -825,11 +825,17 @@ tmux-apex.sh reap --yes        # remove their worktrees and sessions
 `reap` holds back any member with uncommitted changes, commits no remote has, or
 ignored files the main tree does not have (ignored directories and regenerated
 files do not count; the dry run names them), changes `git status` is told to
-hide, or a directory it cannot read, printing `HOLD:` and the reason — it removes
+hide, a directory it cannot read, a submodule checked out, or a process of a closed
+pane that still runs, printing `HOLD:` and the reason — it removes
 the worktree and deletes the branch, and that is not undoable. `Kept X — its
 worktree changed while…` or `Kept X — a process from its pane still runs…` from
-`--yes` means just that: X's worktree and record are still there. See "After a tmux crash" above before reaching
+`--yes` means just that: X's worktree and record are still there. Run `reap` again
+once the process has ended; do not kill it yourself. See "After a tmux crash" above before reaching
 for `--force`.
+
+`KEPT:` is what `--force` cannot do either: you are in that worktree, git could not
+delete a folder in it, or the folder is what an unfinished removal has left. Give the
+human the line as it is. Do not change permissions or delete the folder yourself.
 
 `reap` targets members whose session has died or whose PR is already merged or
 closed. It never merges or closes anything itself. `UNCLEAR:` means it could not

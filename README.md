@@ -1561,16 +1561,31 @@ An ignored file that the main tree has with the same content, such as a copied
 `.envrc`, does not hold and is not named.
 
 These hold as well: a changed file that `git status` is told to hide
-(`skip-worktree`, `assume-unchanged`) and that the main tree does not have, and a
-directory that cannot be read. Files that a sparse checkout leaves out do not.
+(`skip-worktree`, `assume-unchanged`) and that the main tree does not have, a
+directory that cannot be read, and a submodule that is checked out: git does not
+remove such a worktree unless forced, and `reap` does not look for work in the
+submodule. `--force` takes it along. Files that a sparse checkout leaves out do not
+hold, nor does a hidden change of a file's mode alone.
+
+`KEPT:` is for what `--force` cannot do either. Nothing is closed or removed then:
+
+- **A folder in the worktree that you cannot empty**, such as a read-only one or what
+  a container made as root, in an ignored directory too. git would delete a part, fail
+  there, and no longer have the folder as a worktree. The line names the folder: change
+  its permissions or owner, and run `reap` again.
+- **What such a removal has left.** Look through the folder, delete it yourself and run
+  `reap` again, which then removes the record. The branch is still there.
 
 `reap --yes` names what it deletes too. It judges each member again right before
 removing it, and keeps one that changed after the list was printed. Without
 `--force` it waits up to 5 seconds after closing the member's pane for what ran
 in it to end, looks once more, and removes the worktree without forcing git: what
 changed by then stays, with the branch and the record, and the line says why. A
-member with a process still running is kept too; one that has left both the
-pane's terminal and its process tree, as a daemon does, is not seen. Once a
+member with a process still running is kept too, and the next `reap` holds it, and
+any other member of that worktree, until the process has ended. On Linux, a process in
+a sandbox or container whose terminal only has the same number as the pane's does not
+count, unless it works in the worktree or `reap` may not see where it works. One that
+has left both the pane's terminal and its process tree, as a daemon does, is not seen. Once a
 member is kept, so is every other member of its worktree that has not been
 reaped yet. The branch is deleted only if it is still at the commit that was
 judged.
