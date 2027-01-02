@@ -27,9 +27,10 @@ _run_status_refresh() {
 
 # ─── Folders in rows ─────────────────────────────────────────────────
 
-# A row is one line and its key ends at a tab. A folder with either in its name
-# cannot be in one: cut short, it could name another folder. So no list has it.
-_NOT_IN_A_ROW=$'*[\t\n]*'
+# A row is one line, its key ends at a tab, and fzf takes escape sequences and
+# other control characters out of it. A folder with any of them in its name
+# cannot be in a row: what is left could name another folder. So no list has it.
+_NOT_IN_A_ROW='*[[:cntrl:]]*'
 _fits_row() { [[ $1 != ${~_NOT_IN_A_ROW} ]] }
 
 # `<name>:<path>` for each session, and an empty line for one whose path does not
@@ -130,7 +131,8 @@ _list_worktrees() {
 	delta_worktrees | while IFS= read -r line; do
 		local branch=${line%%$'\t'*}
 		local wt_path=${line#*$'\t'}
-		# delta_worktrees has already left out a path with a newline.
+		# delta_worktrees leaves out most paths with a newline. One that goes on
+		# with a line like git's own (`HEAD …`) still comes through, cut.
 		_fits_row "$wt_path" || continue
 		local folder=${wt_path:t}
 		# Neither a bare repo nor a submodule's main worktree has a .git in it.
@@ -793,8 +795,17 @@ _delete_session() {
 			# Resolve to the actual worktree root — session_path may be a
 			# subdirectory if the active pane navigated away from the root.
 			local wt_root main_tree
-			wt_root=$(git -C "$session_path" rev-parse --show-toplevel 2>/dev/null)
+			# The x keeps a newline at the end of the root, which $(…) would cut:
+			# the rest can be another folder. git answers with the real path, so a
+			# symlink that fits a row can lead to one.
+			wt_root=$(git -C "$session_path" rev-parse --show-toplevel 2>/dev/null && print -n x)
+			wt_root=${wt_root%$'\n'x}
 			local check_path=${wt_root:-$session_path}
+			if [[ $check_path == *$'\n'* ]]; then
+				print -r -- "Not deleting ${(qqqq)check_path}: a folder with a newline in its name could be taken for another. Delete it by hand."
+				_pause
+				return 1
+			fi
 			main_tree=$(delta_main_worktree "$check_path")
 			local sid=$(delta_session_id "$session_name")
 			if [[ -n $main_tree && $check_path != $main_tree ]]; then
@@ -978,12 +989,6 @@ _delete_here() {
 		pane_path=${${pane_path%x}%$'\n'}
 	fi
 	[[ -d $pane_path ]] || pane_path=$PWD
-	# git's answers about the folder are read without a newline at their end.
-	if [[ $pane_path == *$'\n'* ]]; then
-		print -r -- "Not deleting ${(qqqq)pane_path}: a folder with a newline in its name could be taken for another. Delete it by hand."
-		_pause
-		return 1
-	fi
 	_delete_session "session:${session_name}:${pane_path}"
 }
 

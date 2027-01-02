@@ -62,10 +62,11 @@ REPO=$T/work/p/repo
 git init -q -b main "$REPO" && git -C "$REPO" commit -q --allow-empty -m i || exit 1
 
 P=$T/work/p
-typeset -a short=($P/a $P/c $P/e $P/f)
-typeset -a odd=($P/$'a\tb' $P/$'c\nd' $P/$'e\t' $P/$'f\n')
+# The last two are what fzf would make of the odd name beside them.
+typeset -a short=($P/a $P/c $P/e $P/f $P/xy $P/pq)
+typeset -a odd=($P/$'a\tb' $P/$'c\nd' $P/$'e\t' $P/$'f\n' $P/$'x\e[31my' $P/$'p\x0eq')
 integer i
-for i in {1..4}; do
+for i in {1..6}; do
 	git -C "$REPO" worktree add -q -b short$i "$short[i]" || exit 1
 	git -C "$REPO" worktree add -q -b odd$i-issue-$i "$odd[i]" || exit 1
 	tmux new-session -d -s odd$i -c "$odd[i]" sleep 300 || exit 1
@@ -112,11 +113,11 @@ for list in sessions dirs worktrees; do
 		(cd "$REPO" && "$PICKER") >/dev/null 2>&1
 	done
 done
-for i in {1..4}; do
+for i in {1..6}; do
 	there "the shorter worktree ${short[i]:t} stays" "$short[i]"
 	there "and the odd one ${(q)odd[i]:t}" "$odd[i]"
 done
-eq "every session is left" "base odd1 odd2 odd3 odd4" \
+eq "every session is left" "base odd1 odd2 odd3 odd4 odd5 odd6" \
 	"${(j: :)${(of)$(tmux list-sessions -F '#{session_name}')}}"
 eq "nothing was switched to" "" "$(cat "$T/switched" 2>/dev/null)"
 
@@ -169,6 +170,89 @@ LC_ALL=C delete_here >/dev/null
 [[ ! -e $odd[1] ]] && ok "M-x removes the folder with the tab" || bad "M-x removes the folder with the tab" "still there"
 there "not the one tmux would call it" "$P/a_b"
 there "nor the shorter one" "$short[1]"
+
+# ─── a symlink to a folder with a newline ─────────────────────────────────────
+# The symlink fits a row. git answers with the real path, which does not.
+print -- "symlinks"
+W=$T/wt
+mkdir -p "$W" "$T/repos"
+git -C "$REPO" worktree add -q -b linked "$W/s" || exit 1
+git -C "$REPO" worktree add -q -b linked-nl "$W/"$'s\n' || exit 1
+: >"$W/s/untracked"
+ln -s "$W/"$'s\n' "$T/lnk"
+tmux new-session -d -s lnk -c "$T/lnk" sleep 300 || exit 1
+out=$(cd "$REPO" && TMUX_DELTA_ASSUME_YES=1 "$PICKER" --delete-session "session:lnk:$T/lnk" 2>&1); rc=$?
+eq "ctrl-x on a symlink to such a worktree is refused" 1 $rc
+[[ $out == *"newline in its name"* ]] && ok "and says why" || bad "and says why" "$out"
+there "the shorter worktree keeps its untracked file" "$W/s/untracked"
+there "and the one the link leads to stays" "$W/"$'s\n'
+
+for name in m $'m\n'; do
+	git init -q -b main "$T/repos/$name" && git -C "$T/repos/$name" commit -q --allow-empty -m i || exit 1
+done
+: >"$T/repos/m/untracked"
+ln -s "$T/repos/"$'m\n' "$T/mlnk"
+# A whole repository is only deleted for someone at a terminal: a pane.
+cat >"$T/bin/in-pane" <<EOF
+#!/bin/sh
+cd "$REPO" && "$PICKER" --delete-session "session:mlnk:$T/mlnk"
+echo \$? >'$T/status'
+sleep 300
+EOF
+chmod +x "$T/bin/in-pane"
+tmux new-session -d -s asker -x 200 -y 50 "$T/bin/in-pane" || exit 1
+for i in {1..100}; do
+	screen=$(tmux capture-pane -p -J -t asker:)
+	[[ $screen == *'Press any key'* || $screen == *'[y/N]'* ]] && break
+	sleep 0.1
+done
+# Yes, if it asks.
+"$REAL_TMUX" -S "$T/sock" send-keys -t asker: y
+for i in {1..100}; do [[ -s $T/status ]] && break; sleep 0.1; done
+eq "ctrl-x on a symlink to such a repository is refused" 1 "$(cat "$T/status" 2>/dev/null)"
+there "the shorter repository keeps its untracked file" "$T/repos/m/untracked"
+there "and the one the link leads to stays" "$T/repos/"$'m\n'
+
+# ─── whose a session is ───────────────────────────────────────────────────────
+print -- "sessions of such folders"
+for name in h j k n; do
+	git -C "$REPO" worktree add -q -b own-$name "$W/$name" || exit 1
+	git -C "$REPO" worktree add -q -b own-$name-nl "$W/$name"$'\n' || exit 1
+done
+alive() { tmux list-sessions -F '#{session_name}' | grep -qxF "$1" && ok "$2" || bad "$2" "session $1 is gone" }
+
+# Named as the shorter folder, but made in the one with the newline.
+tmux new-session -d -s h -c "$W/"$'h\n' sleep 300 || exit 1
+rm -f "$T/switched"
+print -r -- "select"$'\n'"wt:$W/h" >|"$T/fzf-out"
+out=$(cd "$REPO" && "$PICKER" 2>&1)
+eq "enter does not switch to its session" "" "$(cat "$T/switched" 2>/dev/null)"
+[[ $out == *"is for a folder with a newline in its name"* ]] && ok "and says whose it is" \
+	|| bad "and says whose it is" "$out"
+
+tmux new-session -d -s j -c "$W/"$'j\n' sleep 300 || exit 1
+out=$(cd "$REPO" && TMUX_DELTA_ASSUME_YES=1 "$PICKER" --delete-wt "wt:$W/j" 2>&1)
+[[ ! -e $W/j ]] && ok "ctrl-x removes the folder picked" || bad "ctrl-x removes the folder picked" "$out"
+alive j "and leaves that session"
+[[ $out == *"it is for a folder with a newline in its name"* ]] && ok "saying so" || bad "saying so" "$out"
+
+# A session of the other folder whose shell has gone to this one, then M-x.
+tmux new-session -d -s went -c "$W/"$'h\n' sleep 300 || exit 1
+delete_here went "$W/h" >/dev/null
+[[ ! -e $W/h ]] && ok "M-x removes the pane's folder" || bad "M-x removes the pane's folder" "still there"
+alive went "and leaves the session it was pressed in"
+
+# The same, with the session on a symlink.
+ln -s "$W/"$'k\n' "$T/klnk"
+tmux new-session -d -s klnk-session -c "$T/klnk" sleep 300 || exit 1
+delete_here klnk-session "$W/k" >/dev/null
+alive klnk-session "also when that session is on a symlink"
+
+# A mark that cannot be read back is not the same as no mark.
+tmux new-session -d -s n -c "$W/n" sleep 300 || exit 1
+tmux set-option -t n: @delta_session_dir "$W/"$'n\n'
+(cd "$REPO" && TMUX_DELTA_ASSUME_YES=1 "$PICKER" --delete-wt "wt:$W/n") >/dev/null 2>&1
+alive n "a session made for the other folder stays"
 
 # ─── ctrl-e ───────────────────────────────────────────────────────────────────
 print -- "open explorer"

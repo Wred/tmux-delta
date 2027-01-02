@@ -5,13 +5,16 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
-- **The picker leaves out folders with a tab or a newline in their name.** Such a
-  name cut a row short, so delete and open could act on the folder beside it that
-  has the shorter name. Neither these folders nor their sessions are listed now,
-  in Sessions, Directories and Worktrees.
-- **`M-x` no longer removes another folder.** In a folder whose name ends in a
-  newline it removed the worktree with the shorter name; it now refuses a
-  newline and says why. In a locale that is not UTF-8, `M-x` and `M-d` also no
+- **The picker leaves out folders with a control character in their name**, such
+  as a tab, a newline or an escape sequence. Such a name was cut or changed in its
+  row, so delete and open could act on the folder beside it that the rest names.
+  Neither these folders nor their sessions are listed now, in Sessions,
+  Directories and Worktrees.
+- **Delete no longer removes another folder for one with a newline.** `M-x` in a
+  folder whose name ends in a newline, and `ctrl-x` on a session whose folder is a
+  symlink to one, removed the worktree or whole repository with the shorter name.
+  Both now refuse a newline and say why. A session of such a folder also no longer
+  counts as the other folder's. In a locale that is not UTF-8, `M-x` and `M-d` no
   longer read a tab or a newline in the pane's folder as `_`.
 - **No agent is started in a folder with a newline in its name.** The layout
   script started it in the folder with the shorter name; it now says why and
