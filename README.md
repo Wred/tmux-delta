@@ -696,8 +696,8 @@ the preset binds a key you already bound, the preset wins.
 |-----|-----|-----|
 | `session_prev` / `session_next` | `M-y` / `M-o` | Previous / next session |
 | `session_home` | `M-g` | Create or attach a `home` session in `~` |
-| `session_kill` | `M-d` | Kill the session (asks first, unless the pane's folder is a clean worktree or no repository) |
-| `session_delete` | `M-x` | Delete the session you are in, exactly as `ctrl-x` does in the picker. A linked worktree is removed with its branch and session; a root repo is deleted with its folder; any other session is killed. Each shows uncommitted changes (and, for a root repo, commits that are on no remote) and asks `y/N` first. A root repo that still has linked worktrees is refused, since their git data lives in its `.git`. Deleting a root repo never runs unattended (no tty or `TMUX_DELTA_ASSUME_YES`). |
+| `session_kill` | `M-d` | Kill the session (asks first, unless the pane's folder is a clean worktree or no repository; says when it could not check) |
+| `session_delete` | `M-x` | Delete the session you are in, exactly as `ctrl-x` does in the picker. A linked worktree is removed with its branch and session; a root repo is deleted with its folder; any other session is killed. Each shows uncommitted changes (and, for a root repo, commits that are on no remote) and asks `y/N` first. When the changes could not be checked (a broken index, a `.git` that cannot be read, no git), it says so and why (also for a root repo's commits that are on no remote), and `reap` does not remove such a worktree, `--force` or not. A root repo that still has linked worktrees is refused, since their git data lives in its `.git`. Deleting a root repo never runs unattended (no tty or `TMUX_DELTA_ASSUME_YES`). |
 | `window_new` | `C-y` | New window in the pane's directory |
 | `window_prev` / `window_next` | `M-u` / `M-i` | Previous / next window, no wrap |
 | `split_left` / `split_down` / `split_up` / `split_right` | `C-h` / `C-j` / `C-k` / `C-l` | Split in that direction, in the pane's directory |
@@ -1088,6 +1088,8 @@ opening view mode over one, where it takes the keys meant for the agent. So ever
 log. The status-bar refreshers' is `~/.cache/tmux-delta/run-shell.log`. Each
 manager has its own `run-shell.log` beside `watch.log`, for apex's timers: look
 there when a finished turn or a paired review's relay seems to be missing.
+A log over 1 MB is moved to `<name>.old` at the next write to it, replacing the
+one before.
 
 `watch` returns as soon as the poller is up; the blocking loop is `watch
 --daemon`, which is what `run-shell` invokes. That split matters because `watch`
@@ -1620,16 +1622,39 @@ An ignored file that the main tree has with the same content, such as a copied
 `.envrc`, does not hold and is not named.
 
 These hold as well: a changed file that `git status` is told to hide
-(`skip-worktree`, `assume-unchanged`) and that the main tree does not have, and a
-directory that cannot be read. Files that a sparse checkout leaves out do not.
+(`skip-worktree`, `assume-unchanged`) and that the main tree does not have, a
+directory that cannot be read, and a submodule that is checked out: git does not
+remove such a worktree unless forced, and `reap` does not look for work in the
+submodule. `--force` takes it along. Files that a sparse checkout leaves out do not
+hold, nor does a hidden change of a file's mode alone.
+
+`KEPT:` is for what `--force` cannot do either. Nothing is closed or removed then:
+
+- **A folder in the worktree that you cannot empty**, such as a read-only one or what
+  a container made as root, in an ignored directory too. git would delete a part, fail
+  there, and no longer have the folder as a worktree. The line names the folder: change
+  its permissions or owner, and run `reap` again.
+- **A folder that git no longer has as a worktree.** It can be what such a removal has
+  left. It can also still be the whole worktree, with work that was never committed, for
+  example after a `git worktree prune` while its disk was not mounted. `reap` cannot tell.
+  Look through it, and delete it only once nothing in it is needed. The next `reap` then
+  removes the record. The branch is still there.
+- **A folder that git still has as a worktree, but whose `.git` is gone or leads
+  elsewhere**, as when its disk is not mounted. Put that right first.
+
+None of these, nor a submodule, matters while another member is still at work in the
+worktree: then it stays, and only the finished member's pane and record go.
 
 `reap --yes` names what it deletes too. It judges each member again right before
 removing it, and keeps one that changed after the list was printed. Without
 `--force` it waits up to 5 seconds after closing the member's pane for what ran
 in it to end, looks once more, and removes the worktree without forcing git: what
 changed by then stays, with the branch and the record, and the line says why. A
-member with a process still running is kept too; one that has left both the
-pane's terminal and its process tree, as a daemon does, is not seen. Once a
+member with a process still running is kept too, and the next `reap` holds it, and
+any other member of that worktree, until the process has ended. On Linux, a process in
+a sandbox or container whose terminal only has the same number as the pane's does not
+count, unless it works in the worktree or `reap` may not see where it works. One that
+has left both the pane's terminal and its process tree, as a daemon does, is not seen. Once a
 member is kept, so is every other member of its worktree that has not been
 reaped yet. The branch is deleted only if it is still at the commit that was
 judged.

@@ -945,13 +945,20 @@ contains "a fresh-session codex reviewer is told to load the skill codex's way" 
 # default). Recorded wrongly, every per-agent decision apex makes about this
 # member — permission classification, native delivery, resume — is about a
 # harness that is not running.
-if (( $+commands[direnv] )); then
+envrc_spawn() {
+	(( $+commands[direnv] )) || { print "  skip .envrc agent registration (no direnv)"; return 0 }
+	local out kv
 	ENVRC_SPAWNED=dl-envrc-session
 	# :A — direnv keys its approval on the path, and TMPROOT can carry a "//".
 	ENVRC_WT="${TMPROOT:A}/dl-envrc-worktree"; mkdir -p "$ENVRC_WT"
 	print -r -- 'export CODING_AGENT=codex' > "$ENVRC_WT/.envrc"
 	export XDG_DATA_HOME="$HOME/.local/share" XDG_CONFIG_HOME="$HOME/.config"
-	direnv allow "$ENVRC_WT" 2>/dev/null
+	# Said here, and the rest goes on: under err_return a command that fails ends the
+	# suite, and with its error dropped nothing said so (issue #156).
+	if ! out=$(direnv allow "$ENVRC_WT" 2>&1); then
+		bad "direnv allows the worktree's .envrc" "$out"
+		return 0
+	fi
 	for kv in CODING_AGENT_ISSUE=42 "CODING_AGENT_APEX_SESSION=$MANAGER" \
 		CODING_AGENT_ROLE=worker CODING_AGENT=claude; do
 		print -r -- "${kv#*=}" > "$STUB/env.$(print -r -- "${ENVRC_SPAWNED//[^a-zA-Z0-9]/_}").${kv%%=*}"
@@ -968,9 +975,18 @@ if (( $+commands[direnv] )); then
 	mv "$STUB/panes.keep" "$STUB/panes"
 	eq "a member is recorded as the agent its worktree's .envrc picks" "codex" \
 		"$(cat "$APEX_ROOT/$MANAGER/members/$ENVRC_SPAWNED":*.json 2>/dev/null | jq -r '.agent')"
-else
-	print "  skip .envrc agent registration (no direnv)"
-fi
+}
+envrc_spawn
+# With a direnv that fails, as it does where it cannot get the memory it asks for.
+mkdir -p "$TMPROOT/no-direnv"
+print -r -- '#!/bin/sh
+echo "direnv: cannot allocate memory" >&2
+exit 1' > "$TMPROOT/no-direnv/direnv"
+chmod +x "$TMPROOT/no-direnv/direnv"
+out=$(PATH="$TMPROOT/no-direnv:$PATH"; envrc_spawn 2>&1; print "went on") || true
+contains "a direnv that fails is a FAIL of its own" "FAIL direnv allows" "$out"
+contains "…with what it said" "cannot allocate memory" "$out"
+contains "…and the suite goes on" "went on" "$out"
 
 # ─── summary ─────────────────────────────────────────────────────────
 
