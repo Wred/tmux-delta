@@ -80,6 +80,8 @@ case "$1" in
 		# in the fixture.
 		args="$*"
 		printf '%s\n' "$args" >> "$KEYS_LOG"
+		# tmux ends the command at an argument that ends in `;`, but for this.
+		case "$args" in *'\;') args="${args%??};" ;; esac
 		case "$args" in
 			*"-l -- "*)
 				# A literal send lands in the input box, unsubmitted. With
@@ -251,6 +253,11 @@ contains "empty box: types the text" "do the thing" "$(keys)"
 contains "empty box: submits" "Enter" "$(keys)"
 lacks "empty box: does not clear what isn't there" "C-u" "$(keys)"
 eq "empty box: reports nothing cleared" "" "$APEX_SEND_CLEARED"
+
+pane "$EMPTY_BOX"
+DROP_FIRST_ENTER=1 _send_to_pane %1 "do a; then b;" >/dev/null 2>&1 || true
+eq "a message that ends in a semicolon is typed whole, and so when typed again" \
+	$'-t %1 -l -- do a; then b\\;\n-t %1 -l -- do a; then b\\;' "$(keys | grep -F -- '-l --')"
 
 # The issue's actual failure: ghost autosuggestion text in an idle box. Left
 # alone, the delivered instruction is appended to it and the worker gets one

@@ -152,13 +152,13 @@ _list_issues() {
 		fi
 	done < <(delta_worktrees)
 
-	echo "$issues_json" | jq -r '
+	print -r -- "$issues_json" | jq -r "$DELTA_JQ_CLEAN"'
 		.[] |
-		(.labels | map(.name) | join(",")) as $labels |
-		(.assignees | map("@" + .login) | join(",")) as $assignees |
+		(.labels | map(.name | clean) | join(",")) as $labels |
+		(.assignees | map("@" + .login | clean) | join(",")) as $assignees |
 		(if $labels == "" then "" else "  [2m[\($labels)][0m" end) as $labels_col |
 		(if $assignees == "" then "" else "  [2m\($assignees)[0m" end) as $assignees_col |
-		"issue:\(.number)\t#\(.number)  \(.title)\($labels_col)\($assignees_col)"
+		"issue:\(.number)\t#\(.number)  \(.title | clean)\($labels_col)\($assignees_col)"
 	' | while IFS= read -r line; do
 		local num=${line#issue:}
 		num=${num%%$'\t'*}
@@ -182,12 +182,12 @@ _list_prs_closed() {
 		return
 	fi
 
-	echo "$prs_json" | jq -r '
+	print -r -- "$prs_json" | jq -r "$DELTA_JQ_CLEAN"'
 		.[] |
-		(.author.login) as $author |
+		(.author.login | clean) as $author |
 		(if .mergedAt != null then "  [32m⎇ merged[0m"
 		 else "  [31m✗ closed[0m" end) as $status |
-		"pr:\(.headRefName)\t#\(.number)  \(.title)  [2m@\($author)[0m\($status)"
+		"pr:\(.headRefName)\t#\(.number)  \(.title | clean)  [2m@\($author)[0m\($status)"
 	'
 }
 
@@ -202,7 +202,7 @@ _list_prs_ready() {
 	fi
 
 	local filtered
-	filtered=$(echo "$prs_json" | jq -r '
+	filtered=$(print -r -- "$prs_json" | jq -r "$DELTA_JQ_CLEAN"'
 		.[] |
 		select(
 			.isDraft == false and
@@ -216,10 +216,10 @@ _list_prs_ready() {
 				else true end
 			))
 		) |
-		(.author.login) as $author |
+		(.author.login | clean) as $author |
 		(if .reviewDecision == "CHANGES_REQUESTED" then "  [31m✗[0m"
 		 else "" end) as $review |
-		"pr:\(.headRefName)\t#\(.number)  \(.title)  [2m@\($author)[0m\($review)"
+		"pr:\(.headRefName)\t#\(.number)  \(.title | clean)  [2m@\($author)[0m\($review)"
 	')
 
 	if [[ -z $filtered ]]; then
@@ -236,7 +236,7 @@ _list_prs_ready() {
 		print -r -- "$active_paths" | grep -qxF "$wt_path" 2>/dev/null && active_branches[$branch]=1
 	done < <(delta_worktrees)
 
-	echo "$filtered" | while IFS= read -r line; do
+	print -r -- "$filtered" | while IFS= read -r line; do
 		local branch=${line#pr:}
 		branch=${branch%%$'\t'*}
 		if (( ${+active_branches[$branch]} )); then
@@ -268,14 +268,14 @@ _list_prs() {
 		print -r -- "$active_paths" | grep -qxF "$wt_path" 2>/dev/null && active_branches[$branch]=1
 	done < <(delta_worktrees)
 
-	echo "$prs_json" | jq -r '
+	print -r -- "$prs_json" | jq -r "$DELTA_JQ_CLEAN"'
 		.[] |
-		(.author.login) as $author |
+		(.author.login | clean) as $author |
 		(if .isDraft then "[2m[draft][0m " else "" end) as $draft |
 		(if .reviewDecision == "APPROVED" then "  [32m✓[0m"
 		 elif .reviewDecision == "CHANGES_REQUESTED" then "  [31m✗[0m"
 		 else "" end) as $review |
-		"pr:\(.headRefName)\t#\(.number)  \($draft)\(.title)  [2m@\($author)[0m\($review)"
+		"pr:\(.headRefName)\t#\(.number)  \($draft)\(.title | clean)  [2m@\($author)[0m\($review)"
 	' | while IFS= read -r line; do
 		local branch=${line#pr:}
 		branch=${branch%%$'\t'*}
@@ -546,7 +546,7 @@ _is_headless() {
 _copy_to_clipboard() {
 	local b64
 	b64=$(printf '%s' "$1" | base64 | tr -d '\n') || return 1
-	[[ -n $TMUX ]] && tmux set-buffer -w -- "$1" 2>/dev/null
+	[[ -n $TMUX ]] && tmux set-buffer -w -- "$(delta_tmux_arg "$1")" 2>/dev/null
 	printf '\033]52;c;%s\a' "$b64" >/dev/tty 2>/dev/null || return 1
 }
 
@@ -623,11 +623,30 @@ _browse_repo() {
 	_open_url "$url" "$branch"
 }
 
+# _pr_of_branch <branch> <number | url> — of this branch's PR: the open one, or
+# else the one there is. Fails and says why when there is none, or more than one.
+# Not with `gh pr view <branch>`, which takes a branch of digits for a PR's number.
+# A PR from a fork is left out, as there: its branch is not one of this repo.
+_pr_of_branch() {
+	local out
+	out=$(gh pr list --head="$1" --state=all --limit=1000 --json number,url,state,isCrossRepository --jq '
+		map(select(.isCrossRepository | not))
+		| (map(select(.state == "OPEN")) | select(. != [])) // .
+		| .[] | .'"$2") || return 1
+	local -a found=(${(f)out})
+	case ${#found} in
+		1) print -r -- "$found[1]"; return ;;
+		0) print -ru2 -- "no pull request found for branch '$1'" ;;
+		*) print -ru2 -- "branch '$1' has more than one pull request: ${(j:, :)found}" ;;
+	esac
+	return 1
+}
+
 _open_browser() {
 	local selected="$1"
 	case "$selected" in
 		issue:*) _open_gh_url "issue #${selected#issue:}" . gh issue view "${selected#issue:}" --json url --jq '.url' ;;
-		pr:*)    _open_gh_url "PR #${selected#pr:}" . gh pr view "${selected#pr:}" --json url --jq '.url' ;;
+		pr:*)    _open_gh_url "PR #${selected#pr:}" . _pr_of_branch "${selected#pr:}" url ;;
 		session:*)
 			local rest="${selected#session:}"
 			local session_name="${rest%%:*}"
@@ -657,7 +676,7 @@ _apply_spawn_env() {
 	local session_name="$1" kv
 	for kv in "${_spawn_env[@]}"; do
 		[[ $kv == *=* ]] || continue
-		tmux set-environment -t "$session_name" "${kv%%=*}" "${kv#*=}"
+		tmux set-environment -t "$session_name" "${kv%%=*}" "$(delta_tmux_arg "${kv#*=}")"
 	done
 }
 
@@ -714,7 +733,7 @@ _add_agent_pane() {
 	local pane
 	pane=$(tmux split-window -t "$session" -h -p $DELTA_AGENT_PANE_PCT_EXTRA \
 		-c "$(delta_tmux_literal "$worktree")" -P -F '#{pane_id}' \
-		"direnv exec ${(q)worktree} zsh -ic ${(q)inner}")
+		direnv exec "$(delta_tmux_arg "$worktree")" zsh -ic "$inner")
 	if [[ -z $pane ]]; then
 		echo "Error: failed to create agent pane in session '$name'"
 		return 1
@@ -1124,11 +1143,10 @@ _open_pr_review() {
 	local do_switch="${2:-yes}"
 	[[ -z $branch ]] && exit 0
 
-	# Look up the PR number for the skill invocation
-	local pr_number
-	pr_number=$(gh pr view "$branch" --json number --jq '.number' 2>/dev/null)
-	if [[ -z $pr_number ]]; then
-		echo "Error: Could not find PR for branch '$branch'"
+	# The PR's number for the skill invocation, from who knows it (apex), or looked up
+	local pr_number=${${(M)_spawn_env:#CODING_AGENT_PR=*}#*=}
+	if [[ -z $pr_number ]] && ! pr_number=$(_pr_of_branch "$branch" number); then
+		print -r -- "Error: Could not find PR for branch '$branch'"
 		sleep 1
 		exit 1
 	fi
@@ -1251,7 +1269,7 @@ _open_issue() {
 		echo "Error: Failed to fetch issue #$issue_number"
 		exit 1
 	fi
-	local issue_title=$(echo "$issue_json" | jq -r '.title')
+	local issue_title=$(print -r -- "$issue_json" | jq -r '.title')
 
 	# Derive branch slug
 	local lower_title=${issue_title:l}
@@ -1274,19 +1292,19 @@ _open_issue() {
 	if [[ -n $existing ]]; then
 		selected="$existing"
 		is_new_worktree=0
-		echo "Reusing existing worktree: $selected"
+		print -r -- "Reusing existing worktree: $selected"
 	else
 		# Before creating a new branch, check if this issue already has an open PR
 		local linked_pr_data
 		linked_pr_data=$(gh issue view "$issue_number" --json linkedPullRequests 2>/dev/null | \
-			jq -r '.linkedPullRequests[] | select(.state == "OPEN") | "\(.number)\t\(.title)\t\(.headRefName)"' | \
+			jq -r "$DELTA_JQ_CLEAN"'.linkedPullRequests[] | select(.state == "OPEN") | "\(.number)\t\(.headRefName)\t\(.title | clean)"' | \
 			head -1)
 		if [[ -n $linked_pr_data ]]; then
 			local pr_num=${linked_pr_data%%$'\t'*}
 			local pr_rest=${linked_pr_data#*$'\t'}
-			local pr_title=${pr_rest%%$'\t'*}
-			local pr_branch=${pr_rest#*$'\t'}
-			echo "⚠  Issue #$issue_number already has an open PR: #$pr_num  $pr_title"
+			local pr_branch=${pr_rest%%$'\t'*}
+			local pr_title=${pr_rest#*$'\t'}
+			print -r -- "⚠  Issue #$issue_number already has an open PR: #$pr_num  $pr_title"
 			if _confirm "Open the existing PR branch ($pr_branch) instead?"; then
 				_open_pr "$pr_branch"
 				return
