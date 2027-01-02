@@ -382,6 +382,11 @@ contains "an id that is another process's by now is no loaded plugin" "NOT LOADE
 out=$(oc_doctor OC_PANES="%3 npm $oc_pid,%4 opencode2 $oc_pid,%5 opencode2,%6 npm $$,%7 npm")
 contains "a loaded plugin in a pane that tmux does not call opencode" "loaded in %3, %4." "$out"
 contains "…and an opencode2 without it is NOT LOADED" "NOT LOADED in %5." "$out"
+# A wrapper, as nixpkgs has one, renames the binary and keeps the name it is started as.
+ln -s "$(whence -p zsh)" "$oc_root/.opencode-wrapped"
+(exec -a opencode "$oc_root/.opencode-wrapped" -fc 'zmodload zsh/zselect; zselect -t 12000; true') &
+oc_wrapped=$!
+contains "a wrapped opencode with the plugin is loaded" "loaded in %3." "$(oc_doctor OC_PANES="%3 opencode $oc_wrapped")"
 # Under npx there need be no opencode on the PATH.
 mkdir -p "$oc_root/npx"
 ln -s "$oc_root/bin/tmux" "$oc_root/npx/tmux"
@@ -417,18 +422,23 @@ STUB
 ln -s "$(command -v zsh)" "$oc_root/opencode"
 # Its caller is called opencode, so that is the managing agent.
 oc_manager() { local rc=0; PATH="$oc_root/bin:$PATH" HOME="$oc_root/home" XDG_CONFIG_HOME= TMUX=fake TMUX_PANE=%3 "$oc_root/opencode" -c '"$0" doctor; exit $?' "$SCRIPTS/tmux-apex.sh" 2>&1 || rc=$?; print "rc=$rc" }
-out=$(OC_PID=$$ oc_manager)
+out=$(OC_PID=$oc_pid oc_manager)
 contains "an opencode manager with the plugin loaded is wired" "all hooks wired (opencode integration)" "$out"
 contains "…and doctor passes" "rc=0" "$out"
-out=$(OC_PID=$$ OC_CHAT= oc_manager)
+out=$(OC_PID=$oc_pid OC_CHAT= oc_manager)
 contains "one without a conversation is not" "In %3, the opencode there has no conversation of its own" "$out"
 contains "…and doctor fails" "rc=1" "$out"
+out=$(OC_PID=$$ oc_manager)
+contains "one whose recorded id is another process's by now has not loaded it" "has not loaded it" "$out"
+contains "…and doctor fails" "rc=1" "$out"
+out=$(OC_PID=$oc_wrapped oc_manager)
+contains "a wrapped opencode manager is wired" "all hooks wired (opencode integration)" "$out"
 out=$(OC_PID= oc_manager)
 contains "one where it is only linked is not" "is linked, but the opencode in %3 has not loaded it" "$out"
 contains "…and doctor fails" "rc=1" "$out"
 contains "one on 1.x is told that it is not supported" "supports opencode 2.x only, and this is 1.18.3" "$(OC_VERSION=1.18.3 OC_PID= oc_manager)"
 contains "opencode 1.x is not supported" "opencode 1.18.3 is NOT SUPPORTED, tmux-delta needs 2.x" "$(oc_doctor OC_VERSION=1.18.3 OC_PANES="%3 opencode")"
-kill $oc_pid
+kill $oc_pid $oc_wrapped
 
 # The fix hint must not hand out a worktree path: both hooks and the plugin
 # marketplace are global config and would break silently once the worktree is

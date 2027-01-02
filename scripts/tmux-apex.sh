@@ -416,10 +416,6 @@ _agent_pane() {
 # reports that instead. opencode is its own binary.
 typeset -g _APEX_AGENT_CMDS="node claude codex gemini pi opencode"
 
-# What an opencode process, and so its pane, can be called: npm installs `opencode2`
-# too, and the binary in its package is `opencode.exe`.
-typeset -g _APEX_OPENCODE_NAMES='opencode(|2|.exe)'
-
 _agent_cmds() {
 	local allow
 	allow=$(tmux show-option -gqv @tmux_delta_apex_agent_cmds 2>/dev/null)
@@ -1335,7 +1331,18 @@ _pane_runs_codex() {
 # runs there.
 _pane_runs_opencode() {
 	[[ ${2:-} == opencode ]] && return 0
-	[[ $(tmux display-message -p -t "$1" '#{pane_current_command}' 2>/dev/null) == $~_APEX_OPENCODE_NAMES ]]
+	_delta_is_opencode_name "$(tmux display-message -p -t "$1" '#{pane_current_command}' 2>/dev/null)"
+}
+
+# _pid_is_opencode <pid> — is there an opencode under that id? One that was left on a
+# pane can be another process's by now. By the name of its file or the one it was
+# started as: a wrapper, as nixpkgs has one, renames the file and keeps the latter.
+_pid_is_opencode() {
+	local comm args
+	comm=$(ps -o comm= -p "$1" 2>/dev/null) || return 1
+	_delta_is_opencode_name "$comm" && return 0
+	args=$(ps -o args= -p "$1" 2>/dev/null)
+	_delta_is_opencode_name "${args%% *}"
 }
 
 # _pane_may_be_codex <pane> — for a pane apex does not know the agent of: does it
@@ -3754,14 +3761,20 @@ _send_inbox() {
 	_inbox_put "$1" "$2" "$3" "$4" || return 2
 }
 
-# _pane_native_delivery <pane> — 0 when a live extension in <pane> takes apex
+# _pane_native_delivery <pane> [<agent>] — 0 when a live extension in <pane> takes apex
 # delivery in-process (it sets @apex_native_delivery to its pid; see header).
-# The pid check keeps a crashed agent's leftover option from muting the pane.
+# The pid check keeps a crashed agent's leftover option from muting the pane. Claude
+# Code and pi set it too, so only for opencode is the process's name asked as well.
 _pane_native_delivery() {
 	local pid
 	[[ -n ${1:-} ]] || return 1
 	pid=$(tmux show-option -p -t "$1" -qv @apex_native_delivery 2>/dev/null)
-	[[ $pid == <-> ]] && kill -0 "$pid" 2>/dev/null
+	[[ $pid == <-> ]] || return 1
+	if _pane_runs_opencode "$1" "${2:-}"; then
+		_pid_is_opencode "$pid"
+	else
+		kill -0 "$pid" 2>/dev/null
+	fi
 }
 
 # _claude_waiter <pane> — pid of the live apex-claude-wait.sh serving <pane>,
@@ -8601,12 +8614,13 @@ _apex_watch_tick() {
 		return 0
 	fi
 
-	local pane opencode=0
+	local pane agent opencode=0
 	pane=$(_agent_pane "$manager")
-	_pane_runs_opencode "$pane" "$(jq -r '.agent // empty' "$(apex_file "$manager")" 2>/dev/null)" && opencode=1
+	agent=$(jq -r '.agent // empty' "$(apex_file "$manager")" 2>/dev/null) || agent=""
+	_pane_runs_opencode "$pane" "$agent" && opencode=1
 	# The manager's extension pulls `pending` itself; typing would only
 	# interrupt the human (issue #78).
-	if _pane_native_delivery "$pane"; then
+	if _pane_native_delivery "$pane" "$agent"; then
 		if (( opencode )) && ! _pane_has_chat "$pane"; then
 			_apex_watch_blocked "$manager" "$sig" "$now" "$_OPENCODE_NO_CHAT"
 			print -r -- "the opencode of $manager has no conversation of its own; not delivered"
@@ -9220,18 +9234,15 @@ _opencode_too_old() {
 # process. That one has to be an opencode, as the id may be another's by now. What tmux
 # calls the pane is not enough either way: under npx it says `npm`.
 _opencode_plugin_report() {
-	local v pane cmd pid role chat agent comm
+	local v pane cmd pid role chat agent
 	local -a with=() without=() idle=()
 	if v=$(_opencode_too_old); then
 		print -r -- "opencode plugin: opencode $v is NOT SUPPORTED, tmux-delta needs 2.x. fix: opencode upgrade"
 		return
 	fi
 	while IFS='|' read -r pane cmd pid role chat agent; do
-		comm=""
-		[[ $pid != <-> ]] || comm=$(ps -o comm= -p "$pid" 2>/dev/null)
-		# macOS prints a path.
-		if [[ ${comm:t} != $~_APEX_OPENCODE_NAMES ]]; then
-			[[ $cmd != $~_APEX_OPENCODE_NAMES ]] || without+=($pane)
+		if [[ $pid != <-> ]] || ! _pid_is_opencode "$pid"; then
+			! _delta_is_opencode_name "$cmd" || without+=($pane)
 			continue
 		fi
 		with+=($pane)
@@ -9288,7 +9299,7 @@ _cmd_doctor() {
 		# opencode's plugin says itself whether it runs, which beats where it is linked.
 		if [[ $mgr_agent == opencode ]]; then
 			[[ -z $mgr_rec ]] || oc_pane=$(_agent_pane "$mgr_rec") || oc_pane=""
-			if [[ -n $oc_pane ]] && _pane_native_delivery "$oc_pane"; then
+			if [[ -n $oc_pane ]] && _pane_native_delivery "$oc_pane" opencode; then
 				why=""
 				if ! _pane_has_chat "$oc_pane"; then
 					why="In $oc_pane, $_OPENCODE_NO_CHAT."

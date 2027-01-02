@@ -953,6 +953,15 @@ async function movedOn({ hook = true } = {}) {
 	x.stop();
 }
 {
+	const x = await movedOn();
+	await settled();
+	setPane("%4", { session_name: "v", "@apex_role": "worker", "@apex_session": "mgr" });
+	record("members/v:%4.json", { agent_session_id: "ses_a" });
+	await until(() => last().startsWith("clear"), 12_000);
+	ok("a left conversation that another pane has taken counts there, not here", () => assert.match(last(), /^clear/));
+	x.stop();
+}
+{
 	// Without the input hook the pane cannot tell which is its own then.
 	const x = await movedOn({ hook: false });
 	await settled();

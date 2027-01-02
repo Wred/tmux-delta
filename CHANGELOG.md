@@ -8,9 +8,10 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - With opencode, a pane stays "working" while a turn runs that you left with `/new`
   or by writing in another conversation, and no longer stays so for good when it
   cannot tell which conversation is its own (opencode without the input hook).
-  `doctor` no longer counts the plugin as loaded when the process id it left behind
-  belongs to something else by now, and apex also recognises a pane called
-  `opencode2` or `opencode.exe`, so it does not type into one without the plugin.
+  `doctor`, `watch` and `send` no longer take the plugin for loaded when the process
+  id it left behind belongs to something else by now, and apex also recognises an
+  opencode called `opencode2` or `opencode.exe`, so it does not type into one without
+  the plugin.
 - **The picker leaves out folders with a control character in their name**, such
   as a tab, a newline or an escape sequence. Such a name was cut or changed in its
   row, so delete and open could act on the folder beside it that the rest names.

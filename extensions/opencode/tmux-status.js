@@ -189,6 +189,8 @@ function setup(ctx) {
 		panes = [me, ...all.filter((p) => p.pane !== pane)];
 		lookedAt = Date.now();
 		if (state.chat && !mine(state.chat)) lose();
+		// One that another pane has taken is that pane's to report.
+		for (const id of left) if (!mine(id)) left.delete(id);
 		if ((me.chat || undefined) !== state.chat) await publish();
 		return true;
 	}
