@@ -1,7 +1,8 @@
 #!/usr/bin/env zsh
 # A picker row is one line and its key ends at a tab (issue #182): a folder with
 # a tab or a newline in its name is in no list, and is never taken for the folder
-# beside it that has the shorter name.
+# beside it that has the shorter name. The same for what starts from a pane's
+# folder and not from a row.
 #
 # Runs the real picker against real folders, worktrees and a tmux server of its
 # own, whose socket is in this suite's temp folder. fzf and gh are stubbed.
@@ -71,6 +72,8 @@ for i in {1..4}; do
 done
 # A folder above the listed one has the tab.
 mkdir -p "$T/work/g/x" "$T/work/"$'g\th'/x
+# What tmux calls `a<tab>b` to a client whose locale is not UTF-8.
+git -C "$REPO" worktree add -q -b under "$P/a_b" || exit 1
 
 # keys <list> — the key of each row as fzf cuts it, sorted and quoted.
 keys() {
@@ -85,8 +88,8 @@ want() { local k; local -a all=(); for k in "$@"; do all+=("${(qqq)k}"); done; p
 print -- "lists"
 eq "Sessions has no row for them" "$(want session:base:$T)" "$(keys sessions)"
 eq "Directories has each other folder once" \
-	"$(want dir:$^short dir:$REPO dir:$T/work/g/x dir:$T/extra)" "$(keys dirs)"
-eq "Worktrees has each other worktree once" "$(want wt:$^short wt:$REPO)" "$(keys worktrees)"
+	"$(want dir:$^short dir:$P/a_b dir:$REPO dir:$T/work/g/x dir:$T/extra)" "$(keys dirs)"
+eq "Worktrees has each other worktree once" "$(want wt:$^short wt:$P/a_b wt:$REPO)" "$(keys worktrees)"
 eq "their sessions do not mark the shorter folder as open" "" \
 	"$("$PICKER" --list-dirs | grep -F $'\e[33m' || true)"
 
@@ -125,6 +128,59 @@ print -r -- "interactive"$'\n'"issue:9" >|"$T/fzf-out"
 (cd "$REPO" && TMUX_DELTA_ASSUME_YES=1 "$PICKER") >/dev/null 2>&1
 eq "the branch of such a worktree still opens it" "1" "$(wc -l <"$T/switched" 2>/dev/null | tr -d ' ')"
 eq "and leaves no line in the history" "" "$(cat "$HIST" 2>/dev/null)"
+
+# ─── from a pane's folder ─────────────────────────────────────────────────────
+print -- "pane folder"
+here() { tmux set-option -g @tmux_delta_here_session "$1"; tmux set-option -g @tmux_delta_here_path "$2" }
+delete_here() { (cd "$REPO" && TMUX_DELTA_ASSUME_YES=1 "$PICKER" --delete-here "$@" 2>&1) }
+
+out=$(delete_here odd4 "$odd[4]"); rc=$?
+eq "M-x refuses a folder with a newline" 1 $rc
+[[ $out == *"newline in its name"* ]] && ok "and says why" || bad "and says why" "$out"
+here odd4 "$odd[4]"
+for locale in C.UTF-8 C; do
+	LC_ALL=$locale delete_here >/dev/null; rc=$?
+	eq "also from the key's options, in $locale" 1 $rc
+done
+there "the shorter worktree f stays" "$short[4]"
+there "and the odd one" "$odd[4]"
+
+# M-d asks first unless the pane's folder is known to be clean.
+: >"$odd[1]/uncommitted"
+LC_ALL=C sh "$ROOT_DIR/scripts/tmux-safe-to-kill.sh" odd1:
+eq "M-d asks for a folder with changes, whatever is beside it" 1 $?
+
+# No agent is added: it would start in the folder with the shorter name.
+cat >"$T/bin/direnv" <<EOF
+#!/bin/sh
+printf '%s' "\$2" >'$T/agent-dir'
+sleep 30
+EOF
+chmod +x "$T/bin/direnv"
+integer panes=$(tmux list-panes -a | wc -l)
+out=$(cd "$odd[4]" && TMUX="$T/sock,0,0" DEV_EDITOR=true zsh "$ROOT_DIR/scripts/tmux-dev-layout.sh" 2>&1); rc=$?
+eq "no agent is added in a folder with a newline" 1 $rc
+[[ $out == *"newline in its name"* ]] && ok "and it says why" || bad "and it says why" "$out"
+eq "and no pane is made" $panes "$(tmux list-panes -a | wc -l | tr -d ' ')"
+
+# A tab is kept whole, so that folder itself is the one removed.
+here odd1 "$odd[1]"
+LC_ALL=C delete_here >/dev/null
+[[ ! -e $odd[1] ]] && ok "M-x removes the folder with the tab" || bad "M-x removes the folder with the tab" "still there"
+there "not the one tmux would call it" "$P/a_b"
+there "nor the shorter one" "$short[1]"
+
+# ─── ctrl-e ───────────────────────────────────────────────────────────────────
+print -- "open explorer"
+cat >"$T/bin/xdg-open" <<EOF
+#!/bin/sh
+printf '%s' "\$1" >'$T/explored'
+EOF
+chmod +x "$T/bin/xdg-open"
+# The function alone, with no /usr/bin/open, which a stub cannot stand in for.
+fn=$(sed -n '/^_open_finder() {/,/^}/p' "$PICKER")
+zsh -fc "${fn//\/usr\/bin\/open/$T/no-open}"$'\n''_open_finder "$1"' zsh "dir:$T/work/g/x" >/dev/null 2>&1
+eq "ctrl-e finds the opener" "$T/work/g/x" "$(cat "$T/explored" 2>/dev/null)"
 
 print -r -- ""
 print -r -- "$PASS passed, $FAIL failed"

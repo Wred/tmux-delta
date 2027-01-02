@@ -9,6 +9,15 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   name cut a row short, so delete and open could act on the folder beside it that
   has the shorter name. Neither these folders nor their sessions are listed now,
   in Sessions, Directories and Worktrees.
+- **`M-x` no longer removes another folder.** In a folder whose name ends in a
+  newline it removed the worktree with the shorter name; it now refuses a
+  newline and says why. In a locale that is not UTF-8, `M-x` and `M-d` also no
+  longer read a tab or a newline in the pane's folder as `_`.
+- **No agent is started in a folder with a newline in its name.** The layout
+  script started it in the folder with the shorter name; it now says why and
+  stops.
+- **`ctrl-e` in the picker works again on Linux.** It lost its `PATH` before it
+  could open the file manager.
 - **Removing or opening a worktree no longer touches another folder's session.**
   Sessions went by the folder's name alone, so two folders with one name (or
   `app:0` and `app`, `a.b` and `a_b`) shared a session. The session's path is now

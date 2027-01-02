@@ -44,13 +44,14 @@ _HIST_FILE="${XDG_CACHE_HOME:-$HOME/.cache}/tmux/sessionizer-history"
 mkdir -p "${_HIST_FILE:h}"
 
 _record_dir_history() {
-	local path="$1"
+	# Not `path`: in zsh that name is PATH, here and in _open_finder.
+	local dir="$1"
 	# A newline would leave a line that names another folder.
-	_fits_row "$path" || return 0
-	local -a lines=("$path")
+	_fits_row "$dir" || return 0
+	local -a lines=("$dir")
 	if [[ -f $_HIST_FILE ]]; then
 		while IFS= read -r line; do
-			[[ $line == $path ]] && continue
+			[[ $line == $dir ]] && continue
 			[[ -d $line ]] || continue
 			lines+=("$line")
 			(( ${#lines} >= 50 )) && break
@@ -460,26 +461,26 @@ _on_ctrl_e() {
 
 _open_finder() {
 	local selected="$1"
-	local path
+	local dir
 	case "$selected" in
 		session:*)
 			local rest="${selected#session:}"
-			path="${rest#*:}"
+			dir="${rest#*:}"
 			;;
 		dir:*)
-			path="${selected#dir:}"
+			dir="${selected#dir:}"
 			;;
 		wt:*)
-			path="${selected#wt:}"
+			dir="${selected#wt:}"
 			;;
 		*)
 			return 0
 			;;
 	esac
-	if [[ -d $path ]]; then
+	if [[ -d $dir ]]; then
 		local opener
 		[[ -x /usr/bin/open ]] && opener=/usr/bin/open || opener=xdg-open
-		"$opener" "$path"
+		"$opener" "$dir"
 	fi
 }
 
@@ -968,9 +969,21 @@ _delete_root() {
 # tmux options (display-popup does not expand formats in its command, and this
 # keeps them off any shell line).
 _delete_here() {
-	local session_name="${1:-$(tmux show-option -gqv @tmux_delta_here_session)}"
-	local pane_path="${2:-$(tmux show-option -gqv @tmux_delta_here_path)}"
+	local session_name="${1:-$(LC_ALL=C.UTF-8 tmux show-option -gqv @tmux_delta_here_session)}"
+	local pane_path="${2:-}"
+	if [[ -z $pane_path ]]; then
+		# In another locale tmux gives a tab or a newline back as `_`, which can
+		# name another folder. The x keeps a newline at the end, which $(…) cuts.
+		pane_path=$(LC_ALL=C.UTF-8 tmux show-option -gqv @tmux_delta_here_path; print -n x)
+		pane_path=${${pane_path%x}%$'\n'}
+	fi
 	[[ -d $pane_path ]] || pane_path=$PWD
+	# git's answers about the folder are read without a newline at their end.
+	if [[ $pane_path == *$'\n'* ]]; then
+		print -r -- "Not deleting ${(qqqq)pane_path}: a folder with a newline in its name could be taken for another. Delete it by hand."
+		_pause
+		return 1
+	fi
 	_delete_session "session:${session_name}:${pane_path}"
 }
 
