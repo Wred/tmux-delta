@@ -50,6 +50,7 @@ fi
 # rebuild this exact launch — see lib/agent-prompts.sh.
 source "${SELF:h}/lib/agent-prompts.sh"
 source "${SELF:h}/lib/agent-default.sh"
+source "${SELF:h}/lib/tmux-literal.sh"
 
 # Managed-worker instructions, when this session was spawned by an apex manager.
 local managed_prompt
@@ -102,7 +103,7 @@ inner=$(delta_agent_launch_cmd '${CODING_AGENT:-'${DELTA_DEFAULT_AGENT}'}' "$age
 # address this agent with send-keys.
 local agent_pane
 agent_pane=$(tmux split-window -h -p $DELTA_AGENT_PANE_PCT_NEW \
-	-c "$project_dir" -P -F '#{pane_id}' \
+	-c "$(delta_tmux_literal "$project_dir")" -P -F '#{pane_id}' \
 	direnv exec "$(delta_tmux_arg "$project_dir")" zsh -ic "$inner")
 [[ -n $agent_pane ]] && tmux set-option -t "$session" @agent_pane "$agent_pane"
 
