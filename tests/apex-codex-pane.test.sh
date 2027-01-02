@@ -56,9 +56,8 @@ tmux new-session -d -s B -x 200 -y 50 -c "$REPO"
 export TMUX="$SOCK,0,0"
 PA=$(tmux display-message -p -t A '#{pane_id}') PB=$(tmux display-message -p -t B '#{pane_id}')
 
-# Stands in for A's watcher. Real ones would type into the panes. The path in its
-# command line is how hermetic.zsh finds it after a killed run.
-perl -e 'sleep 900' "$TMPROOT/tmux-apex-stand-in" &
+# Stands in for A's watcher. Real ones would type into the panes.
+perl -e 'sleep 900' tmux-apex-stand-in &
 WATCHER=$!
 trap 'close_locks; kill $WATCHER 2>/dev/null; tmux kill-server 2>/dev/null; rm -rf "$TMPROOT"' EXIT
 

@@ -95,49 +95,24 @@ for i in {1..50}; do [[ -e $made ]] || break; sleep 0.1; done
 [[ $made == */dh.*/* && ! -e $made ]] && ok "and so is what it made, its own trap cut short" \
 	|| bad "and so is what it made, its own trap cut short" "left: $made"
 
-print "\nnothing is left running after a suite is killed"
-# One process for each way of being found, and none of them by its name. The
-# sleeps outlast the checks and end by themselves should one of those fail.
-cat > "$T/running.zsh" <<EOF
+print "\na killed suite"
+cat > "$T/server.zsh" <<EOF
 source "$ROOT/tests/lib/hermetic.zsh"
-cp "\$(whence -p perl)" "\$TMPDIR/prog"
-# its command line, on a process that ignores TERM
-perl -e '\$SIG{TERM} = "IGNORE"; sleep 60' "\$TMPDIR/arg" & print "arguments \$!" >> "$T/pids"
-# its working directory, and what is below it
-( cd "\$TMPDIR" && exec perl -e 'if (\$p = fork) { print "below \$p\n"; close STDOUT; sleep 60 } chdir "/"; sleep 60' >> "$T/pids" ) &
-print "directory \$!" >> "$T/pids"
-# its program
-( cd / && exec -a prog "\$TMPDIR/prog" -e 'sleep 60' ) & print "program \$!" >> "$T/pids"
-# a socket, bound by a path that no command line has
-( cd / && SOCK="\$TMPDIR/s" exec perl -MIO::Socket::UNIX -e '\$s = IO::Socket::UNIX->new(Local => \$ENV{SOCK}, Listen => 1) or die; sleep 60' ) &
-print "socket \$!" >> "$T/pids"
-# One that only a name would tie to it, which must be left alone.
-( cd / && exec perl -e 'sleep 60' hermetic-bystander ) & print "bystander \$!" >> "$T/pids"
-for i in {1..50}; do [[ -S \$TMPDIR/s ]] && grep -q '^below' "$T/pids" && break; sleep 0.1; done
-sleep 0.5
+tmux -S "\$TMPDIR/s" -f /dev/null new-session -d 'sleep 60'
+tmux -S "\$TMPDIR/s" display-message -p '#{pid}' > "$T/server"
 print -r -- \$_hermetic > "$T/dir"
+# A stub the suite puts on PATH is not what stops the server.
+print '#!/bin/sh' > "\$TMPDIR/tmux"; chmod +x "\$TMPDIR/tmux"; PATH="\$TMPDIR:\$PATH"
 kill -TERM \$\$
 EOF
-: > "$T/pids"
-# Not through $(…), which would wait for the sleeps to end.
-zsh -f "$T/running.zsh" >/dev/null 2>&1 || true
-dir=$(<"$T/dir")
+: > "$T/server"
+zsh -f "$T/server.zsh" >/dev/null 2>&1 || true
+dir=$(<"$T/dir") server=$(<"$T/server")
 for i in {1..100}; do [[ -e $dir ]] || break; sleep 0.1; done
-[[ $dir == */dh.* && ! -e $dir ]] && ok "the directory is removed" || bad "the directory is removed" "left: $dir"
-typeset -A pid=($(<"$T/pids"))
-# running <pid> — and not only waiting to be reaped.
-running() { [[ $(ps -o stat= -p $1 2>/dev/null) == [^Z]* ]] }
-# Only Linux tells what a process runs from and holds.
-ways=(arguments)
-[[ -r /proc/net/unix ]] && ways+=(directory below program socket)
-for way in $ways; do
-	if [[ -z ${pid[$way]-} ]]; then bad "found by its $way" "never started"
-	elif running $pid[$way]; then bad "found by its $way" "still running: $pid[$way]"
-	else ok "found by its $way"; fi
-done
-[[ -n ${pid[bystander]-} ]] && running $pid[bystander] && ok "another process is left alone" \
-	|| bad "another process is left alone" "it was stopped"
-for p in $pid; do kill -KILL $p 2>/dev/null || true; done
+for i in {1..20}; do kill -0 $server 2>/dev/null || break; sleep 0.1; done
+[[ $dir == */dh.* && ! -e $dir && $server == <-> ]] && ! kill -0 $server 2>/dev/null \
+	&& ok "leaves no tmux server, and no directory" \
+	|| bad "leaves no tmux server, and no directory" "server: $server, directory: $dir"
 
 print "\nevery suite"
 line='source "${0:A:h}/lib/hermetic.zsh"'

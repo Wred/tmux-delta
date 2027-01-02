@@ -1542,10 +1542,8 @@ must do the same; `tests/hermetic.test.sh` fails otherwise.
 
 Make a suite's files under `TMPDIR`, with a template, as
 `mktemp -d "$TMPDIR/name.XXXXXX"`: without one, macOS ignores `TMPDIR`. The
-folder is removed when the suite ends, after the processes still running from it
-are stopped. A process is found by a path in the folder in its command line, by
-its working directory, program or socket there (Linux only), or as a child of
-one found. So start anything long-lived from inside the folder.
+folder is removed when the suite ends, after any tmux server with a socket in it
+is stopped.
 
 Some of the suites:
 

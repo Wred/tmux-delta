@@ -160,9 +160,7 @@ contains "poll has no hook to answer for, so stays text" "pending events since y
 print "
 session id handed over"
 mkfifo "$TMPROOT/open-pipe"
-# From the suite's folder, as other long sleeps here and elsewhere: that is how
-# hermetic.zsh finds it after a killed run.
-( cd "$TMPROOT" && sleep 30 > "$TMPROOT/open-pipe" ) &
+( sleep 30 > "$TMPROOT/open-pipe" ) &
 holder=$!
 start=$SECONDS
 : > "$STUB_RELINK_LOG"; : > "$STUB_PENDING_LOG"

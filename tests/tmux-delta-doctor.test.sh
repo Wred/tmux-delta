@@ -14,7 +14,7 @@ typeset -i PASS=0 FAIL=0
 ok()  { print -- "  ok   $1"; PASS=$(( PASS + 1 )) }
 bad() { print -u2 -- "  FAIL $1"; print -u2 -- "       $2"; FAIL=$(( FAIL + 1 )) }
 
-D=$(mktemp -d "$TMPDIR/doctor-test.XXXXXX");trap 'rm -rf "$D"' EXIT
+D=$(mktemp -d "$TMPDIR/doctor-test.XXXXXX"); trap 'rm -rf "$D"' EXIT
 LOG="$D/tmux.log"
 
 stub() { print -r -- "#!/bin/sh"$'\n'"$2" > "$D/bin/$1"; chmod +x "$D/bin/$1" }
