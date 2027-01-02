@@ -9,8 +9,12 @@
 # shaded-dialog and dialog for a command, shaded-patch-dialog for a file edit,
 # narrow-dialog in a pane of 38 columns. *-mcp-dialog asks to run an MCP tool,
 # *-elicit-dialog is an MCP server's question and *-question-dialog codex's own,
-# all from a codex talking to a stub model. shaded-trust and shaded-model are other
-# things with the keyboard, and shaded-list is a reply that lists a dialog's words.
+# all from a codex talking to a stub model. *-many* is the first of several
+# questions and *-all* the last; with -notes the notes field is shown and the
+# keyboard is back on the choices, but for shaded-all-notes, where it is in the
+# field. *-trust is codex asking whether to trust the folder. shaded-model is
+# another thing with the keyboard, and shaded-list is a reply that lists a
+# dialog's words.
 #
 # Run: tests/apex-codex-dialog.test.sh
 
@@ -95,12 +99,16 @@ reset() {
 		'{"agent":"codex","worktree":"/nowhere","status":"idle","seq":3,"pinged_seq":2,"pair_message":"","agent_session_id":"thread-9"}'
 }
 typed() { cat "$LOG/keys" }
+# plain <fixture> — its screen without the colours, for a test to edit.
+plain() { setopt localoptions extendedglob; print -r -- "${"$(sed '$d' "$FIX/codex-0.180.0-$1.ansi")"//$'\e'\[[0-9;]#m/}" }
 dialog_of() { local REPLY; _codex_dialog "$(sed '$d' "$FIX/codex-0.180.0-$1.ansi")" && print -r -- "yes: $REPLY" || print no }
 send_rc() { local rc=0; _send_to_pane %7 hello ${1:-} 2>/dev/null || rc=$?; print $rc }
 
 APPROVALS=(shaded-dialog dialog shaded-patch-dialog narrow-dialog)
-FORMS=({shaded,narrow}-{mcp,elicit,question,notes}-dialog)
-DIALOGS=($APPROVALS $FORMS)
+MANY=({shaded,narrow}-{many,many-notes,all-notes}-dialog)
+FORMS=({shaded,narrow}-{mcp,elicit,question,notes}-dialog $MANY)
+TRUST=({shaded,narrow}-trust)
+DIALOGS=($APPROVALS $FORMS $TRUST)
 
 for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 	export LC_ALL=$loc
@@ -113,14 +121,44 @@ for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 		eq "$f is one" "yes: Server: demo Which name should the note have? name" "$(dialog_of $f)"
 	done
 	for f in {shaded,narrow}-{question,notes}-dialog; do eq "$f is one" "yes: Which one?" "$(dialog_of $f)"; done
+	for f in {shaded,narrow}-{many,many-notes}-dialog; do eq "$f is one" "yes: Which one?" "$(dialog_of $f)"; done
+	for f in {shaded,narrow}-all-notes-dialog; do eq "$f is one" "yes: Which last?" "$(dialog_of $f)"; done
+	for f in $TRUST; do eq "$f is one" "yes: Trust this folder?" "$(dialog_of $f)"; done
 	contains "…and says what is asked" '$ touch made.txt' "$(dialog_of dialog)"
-	for f in shaded-list shaded-idle shaded-working shaded-slash shaded-trust shaded-model; do
+	for f in shaded-list shaded-idle shaded-working shaded-slash shaded-model; do
 		[[ -e $FIX/codex-0.180.0-$f.ansi ]] || continue
 		eq "$f is not" no "$(dialog_of $f)"
 	done
 
+	# Footers that codex draws elsewhere, made from the captures.
+	mac=$(plain shaded-trust)
+	contains "…and the capture has the key" '^c quit' "$mac"
+	REPLY=""; _codex_dialog "${mac/'^c quit'/⌃c quit}" && got=yes || got=no
+	eq "the trust question as on macOS is one" yes $got
+	for f in shaded-notes shaded-many-notes; do
+		remapped=$(plain $f-dialog | sed 's/enter to submit answer.*/& | f6 to interrupt/')
+		contains "…and the footer was changed" "| f6 to interrupt" "$remapped"
+		REPLY=""; _codex_dialog "$remapped" && got=yes || got=no
+		eq "$f with another interrupt key is one" yes $got
+	done
+
+	# The words of a footer in a draft, or in the reply above it, with codex's
+	# status line below them as always.
+	print "[$loc] a footer's words are not a dialog"
+	for words in "esc to clear notes | enter to submit answer" "esc to clear notes | enter to submit all"; do
+		draft=$(sed '$d' "$FIX/codex-0.180.0-shaded-draft1.ansi")
+		for screen_text in "${draft/a draft of one line/$words}" \
+			"${draft/a draft of one line/why does it say $words ?}" \
+			"$(print -l -- "• It says $words" '' '› a draft' '' '  stub default · /src/repo')"; do
+			REPLY=""
+			_codex_dialog "$screen_text" && got=yes || got=no
+			eq "${words##* }: not one" no $got
+		done
+	done
+	contains "…and the draft was put in" "a draft of one line" "$draft"
+
 	print "[$loc] nothing is typed into one"
-	for f in $DIALOGS shaded-trust shaded-model; do
+	for f in $DIALOGS shaded-model; do
 		reset; screen $f
 		eq "$f: refused" 3 "$(send_rc)"
 		eq "$f: no keys" "" "$(typed)"
@@ -231,6 +269,45 @@ eq "one at a dialog is not waited for" 1 $(( SECONDS - start < 15 ))
 contains "…and says why" "nothing was typed: codex is asking for an approval" "$out"
 eq "…not that it waits at an empty prompt" 0 "$(print -r -- "$out" | grep -c 'empty prompt' || true)"
 eq "…and types nothing" "" "$(typed)"
+# The question whether to trust the folder. Without `queue` it is not typed into.
+for f in $TRUST; do
+	reset; print 2 > "$LOG/exit"; screen $f
+	start=$SECONDS
+	out=$(nudge 30)
+	eq "$f is not waited for" 1 $(( SECONDS - start < 15 ))
+	contains "…and says what is waiting" "nothing was typed: codex is asking there whether to trust the folder" "$out"
+	eq "…and is not answered" "" "$(typed)"
+done
+# It can replace the box that codex shows first, after the text is typed.
+reset; print 2 > "$LOG/exit"; screen narrow-trust then-
+out=$(nudge 30)
+contains "one that comes up over the typed nudge is named" "whether to trust the folder, so what was typed was not submitted" "$out"
+eq "…and gets no Enter" 0 "$(grep -c Enter "$LOG/keys" || true)"
+# codex takes what is queued there, and starts no turn until a person answers.
+trust_nudge() {
+	( unsetopt err_return
+	  APEX_RECOVER_NUDGE_CONFIRM=30 _apex_continue_resumed $MGR w:%7 %7 ) 2>&1
+}
+reset; screen shaded-trust; apex_member_merge $MGR w:%7 '{"status":"starting","seq":0}'
+start=$SECONDS
+out=$(trust_nudge)
+eq "with the nudge queued, no turn is waited for there" 1 $(( SECONDS - start < 15 ))
+contains "…and says what is waiting" "codex is asking in pane %7 whether to trust the folder" "$out"
+contains "…and that the nudge is queued" "do not send it again" "$out"
+eq "…and is not answered" "" "$(typed)"
+contains "…and records it as queued, not started" '"delivered":true,"confirmed":false' "$(events)"
+# It is drawn a moment after codex starts.
+reset; print 'starting' > "$LOG/screen"; apex_member_merge $MGR w:%7 '{"status":"starting","seq":0}'
+{ sleep 2; screen shaded-trust } &
+start=$SECONDS
+out=$(trust_nudge)
+wait
+eq "one drawn after the nudge is not waited for either" 1 $(( SECONDS - start < 15 ))
+contains "…" "whether to trust the folder" "$out"
+reset; touch "$LOG/hang"; screen shaded-trust; apex_member_merge $MGR w:%7 '{"status":"starting","seq":0}'
+out=$(trust_nudge)
+contains "one codex did not answer for does not claim it is queued" "may or may not have the nudge" "$out"
+contains "…nor record it as delivered" '"delivered":false' "$(events)"
 reset; print 2 > "$LOG/exit"; print 'starting' > "$LOG/screen"
 { sleep 2; screen shaded-idle } &
 out=$(nudge 1m)
@@ -259,7 +336,7 @@ eq "…and gets no text" 1 "$(grep -c -- ' -l ' "$LOG/keys")"
 
 print "a codex that runs as node, without a member's record"
 send_other() { ( unsetopt err_return; _cmd_send $1 "please look" ) 2>&1 }
-for f in $DIALOGS shaded-trust shaded-model; do
+for f in $DIALOGS shaded-model; do
 	reset; screen $f; print node > "$LOG/command"
 	eq "untracked, $f: refused" 3 "$(send_rc)"
 	eq "…with no keys" "" "$(typed)"
@@ -360,6 +437,12 @@ reset; screen shaded-list
 eq "a list in its output is not one" unknown "$(fact .attention_reason)"
 FLAG=""
 eq "…nor attention without the flag" idle "$(fact .agent)"
+reset; screen narrow-trust
+eq "the trust question needs attention" needs-attention "$(fact .agent)"
+contains "…saying which it is" "Trust this folder?" "$(fact .attention_detail)"
+reset; screen shaded-draft1
+sed 's/a draft of one line/esc to clear notes | enter to submit answer/' "$LOG/screen" > "$LOG/s"; mv "$LOG/s" "$LOG/screen"
+eq "a draft that quotes a footer does not" idle "$(fact .agent)"
 
 print "what status says about a box"
 FLAG=""

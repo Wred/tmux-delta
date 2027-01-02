@@ -741,17 +741,24 @@ _codex_ready() {
 # _codex_dialog <capture> — is codex waiting for an answer, as for an approval? 0
 # when it is, with what it asks in REPLY. Goes by the footer at the very bottom,
 # which a narrow pane wraps. In codex's output that cannot be at the bottom, where
-# its input box and status lines are. There are two kinds:
+# its input box and status lines are. There are three kinds:
 #
 #   - an approval of a command, an edit or more permissions: "press enter to
 #     confirm or esc to cancel", and the caret on a numbered choice
 #   - a form, as for an MCP tool's approval, an MCP server's question or codex's
 #     own: "enter to submit … esc to cancel", or "… to interrupt", or with its
-#     notes field open "… esc to clear notes | enter to submit …". It need not
-#     have choices, so the footer is all there is to go by.
+#     notes field open "… esc to clear notes | enter to submit answer", or
+#     "… all" at the last of several questions, then "… to navigate questions"
+#     when the keyboard is back on the choices, and "… to interrupt" when that
+#     key is not Esc. It need not have choices, so the footer is all there is to
+#     go by.
+#   - whether to trust the folder, before anything else runs: "enter continue ·
+#     esc back", and then "· ^c quit" ("⌃c" on macOS) unless the pane is narrow.
+#     What it asks is _APEX_CODEX_TRUST.
 #
 # Only for knowing and saying what a pane shows. What may be typed into is decided
 # the other way round, by _pane_refuses.
+typeset -g _APEX_CODEX_TRUST="Trust this folder?"
 _codex_dialog() {
 	setopt localoptions extendedglob
 	local line
@@ -777,7 +784,7 @@ _codex_dialog() {
 		done
 		(( i > 0 )) || i=$(( first > 4 ? first - 4 : 1 ))
 	elif [[ $foot == *"enter to submit"*"esc to "(cancel|interrupt)
-		|| $foot == *"esc to clear notes"*"enter to submit"* ]]; then
+		|| $foot == *"esc to clear notes"*"enter to submit "(answer|all)(|*"to navigate questions"|*"to interrupt") ]]; then
 		# What is asked is between the field count and the answer.
 		for (( i = ${#lines}; i > 0; i-- )); do
 			[[ $lines[i] == (Field|Question)\ <->/<->* ]] && break
@@ -787,6 +794,10 @@ _codex_dialog() {
 			[[ $lines[first] == (›|─)* || $lines[first] == 1.\ * ]] && break
 		done
 		(( i = head ? head + 1 : (first > 4 ? first - 4 : 1) ))
+	elif [[ $foot == *"enter continue · esc back"(|" · "("^"|"⌃")"c quit") ]] \
+		&& [[ -n ${(M)lines:#"Trust this folder?"*} ]]; then
+		REPLY=$_APEX_CODEX_TRUST
+		return 0
 	else
 		return 1
 	fi
@@ -802,6 +813,12 @@ _pane_codex_dialog() {
 	local cap
 	cap=$(tmux capture-pane -p -t "$1" 2>/dev/null) || return 1
 	_codex_dialog "$cap"
+}
+
+# _pane_codex_trust <pane> — is codex asking whether to trust the folder?
+_pane_codex_trust() {
+	local REPLY
+	_pane_codex_dialog "$1" && [[ $REPLY == "$_APEX_CODEX_TRUST" ]]
 }
 
 # _box_line_of <capture> — _pane_input_line's parsing half, against a capture
@@ -1278,7 +1295,9 @@ _pane_refuses() {
 	fi
 	_codex_look "$1"
 	[[ -z $codex_box ]] || return 1
-	if _pane_codex_dialog "$1"; then
+	if _pane_codex_trust "$1"; then
+		APEX_SEND_BLOCKED="codex is asking there whether to trust the folder"
+	elif _pane_codex_dialog "$1"; then
 		APEX_SEND_BLOCKED="codex is asking for an approval or an answer there"
 	else
 		APEX_SEND_BLOCKED="codex's input box is not recognised there"
@@ -4927,9 +4946,10 @@ _pair_advance() {
 			#
 			# The turn stays with the worker and the loop stays active, so a
 			# later push and idle relays normally with no operator action. Only
-			# pair_message is written, which `pending` delivers once and then
-			# clears: a worker parked on a human decision must not re-interrupt
-			# the manager on every subsequent transition.
+			# pair_message and pinged_seq are written; `pending` delivers the
+			# message once and then clears it: a worker parked on a human
+			# decision must not re-interrupt the manager on every subsequent
+			# transition.
 			local stall
 			stall=$(print -r -- "PAIRED REVIEW WAITING: the worker on PR #${pr} went idle in round ${round} without pushing anything — the branch tip on the remote is unchanged since the findings were relayed. No re-review was requested and no round was spent. Read the worker's pane and its PR body: it has most likely stopped on a decision only you or the human can make. Once it is unblocked and has pushed, its next idle continues the loop on its own.")
 			apex_member_merge "$manager" "$member" \
@@ -7323,8 +7343,11 @@ APEX_RECOVER_NUDGE_CONFIRM=${APEX_RECOVER_NUDGE_CONFIRM:-45}
 # which its hooks write and nothing here can fake, and report what it says.
 # Costs a few file reads and the wait, and turns a confident wrong line into a
 # hedged right one.
+#
+# With <codex pane>, 2 as soon as that shows codex asking whether to trust the
+# folder: no turn starts until a person answers.
 _apex_nudge_confirmed() {
-	local manager="$1" member="$2" secs="$3"
+	local manager="$1" member="$2" secs="$3" trust_pane="${4:-}"
 	[[ $secs == <-> ]] || secs=45
 	local -i i st_seq
 	local st
@@ -7335,6 +7358,7 @@ _apex_nudge_confirmed() {
 		# pass for "no longer starting". Fail towards the hedged line — the
 		# stale-start report picks the member up either way.
 		[[ ( -n $st && $st != starting ) || $st_seq -gt 0 ]] && return 0
+		[[ -z $trust_pane ]] || ! _pane_codex_trust "$trust_pane" || return 2
 		(( i < secs )) && sleep 1
 	done
 	return 1
@@ -7431,7 +7455,9 @@ _apex_continue_resumed() {
 	# so try again for a while, unless it is at a dialog, which only a person
 	# answers. Only the last refusal is worth printing.
 	local -i wait=0 deadline
+	local codex_pane=""
 	if [[ $(apex_member_get "$manager" "$member" agent) == codex ]]; then
+		codex_pane=$pane
 		wait=60
 		[[ $APEX_RECOVER_NUDGE_WAIT != <-> ]] || wait=$APEX_RECOVER_NUDGE_WAIT
 	fi
@@ -7450,6 +7476,10 @@ _apex_continue_resumed() {
 	if (( rc != 0 && rc != 7 )); then
 		local why="delivery failed (rc=${rc})"
 		(( rc != 6 )) || why="nothing was typed: ${APEX_SEND_BLOCKED:-a dialog is open} in pane ${pane}"
+		# It can come up over the box that codex shows first, with the text typed.
+		if (( rc == 5 )) && [[ -n $codex_pane ]] && _pane_codex_trust "$codex_pane"; then
+			why="codex is asking in pane ${pane} whether to trust the folder, so what was typed was not submitted"
+		fi
 		print "  NOT nudged: ${why}. It has not been told to continue."
 		print "  Look at the pane, then: ${SELF} send ${member} <continue where you left off>"
 		apex_event "$manager" "$(jq -nc "${ev[@]}" --argjson rc "$rc" \
@@ -7457,10 +7487,24 @@ _apex_continue_resumed() {
 		return 0
 	fi
 
+	# At the trust question codex still takes what is queued, and runs it once the
+	# folder is trusted. It is queued there when the conversation does not count as
+	# closed (_codex_closed), as while codex is still resuming it.
 	local confirmed=true
-	_apex_nudge_confirmed "$manager" "$member" "$APEX_RECOVER_NUDGE_CONFIRM" || confirmed=false
+	local -i crc=0
+	_apex_nudge_confirmed "$manager" "$member" "$APEX_RECOVER_NUDGE_CONFIRM" "$codex_pane" || crc=$?
+	(( crc == 0 )) || confirmed=false
 
-	if $confirmed; then
+	if (( crc == 2 )); then
+		print "  codex is asking in pane ${pane} whether to trust the folder, so it has not started a turn. Only a person answers that."
+		if (( rc == 7 )); then
+			print "  'codex queue' did not answer in time, so codex may or may not have the nudge. Once it is answered, look at the pane."
+		elif [[ ${_DELIVER_VIA:-} == native:* ]]; then
+			print "  It has the nudge queued and runs it once the folder is trusted: do not send it again."
+		else
+			print "  The nudge was typed before the question came up. Once it is answered, look at the pane."
+		fi
+	elif $confirmed; then
 		print "  Nudged it to continue (${_DELIVER_VIA:-codex queue}) — it has started a turn."
 	elif (( rc == 7 )); then
 		print "  'codex queue' did not answer in time, and it has not started a turn after ${APEX_RECOVER_NUDGE_CONFIRM}s."

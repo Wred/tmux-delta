@@ -5,6 +5,11 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **`recover` no longer waits at codex's question whether to trust the folder.**
+  It goes on to the next member and says what is waiting, and `status` shows that
+  member as needing attention. The question is never answered for you.
+- A codex member whose draft or reply quotes the footer of a question's notes
+  field is no longer shown as waiting for an answer.
 - **A message to a member whose session is renamed, or that is recovered, no longer
   gets lost when that hangs for a few seconds.** A second attempt now leaves the member
   as it is, instead of going on beside the first one.

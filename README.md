@@ -1151,8 +1151,8 @@ input box:
   something like its dialogs is treated the same. This goes for a codex member whose
   `codex queue` fails, including a codex that has no such command.
 - **`status` reads codex's dialogs off the pane** (approvals for commands, file edits,
-  permissions and MCP tools, and questions from codex or an MCP server, as codex
-  0.180.0 draws them) and shows
+  permissions and MCP tools, questions from codex or an MCP server, and whether to
+  trust the folder, as codex 0.180.0 draws them) and shows
   `needs-attention(permission-prompt)` with what is asked. A ping needs the member
   to report the change, which codex does through its `PermissionRequest` hook.
 - **It tries to clear the box first.** An idle Claude Code box is not reliably
