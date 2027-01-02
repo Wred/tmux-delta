@@ -2726,7 +2726,7 @@ typeset -gA _APEX_SET_ASIDE
 _apex_member_move() {
 	setopt localoptions no_err_return
 	local manager="$1" old="$2" new="$3" patch="${4:-}" filter="${5:-.}"
-	local rekey="$(apex_dir "$manager")/.rekey.lock" locked aside p rc=1
+	local rekey="$(apex_dir "$manager")/.rekey.lock" locked aside p rc=1 taken=false
 	# A rename is the one move that keeps the pane.
 	[[ ${old%%:*} != "${new%%:*}" ]] || filter="($filter) | .pane_since = $(date +%s)"
 	apex_lock_acquire "$rekey" && locked=1 || locked=0
@@ -2740,10 +2740,15 @@ _apex_member_move() {
 	# Asked under the lock: the record under <new> may be this very member, moved
 	# by another hook while this one waited.
 	if _apex_member_at "$manager" "$old" && ! _apex_member_put_back "$manager" "$new"; then
-		if [[ $old != "$new" ]] && _apex_registered "$manager" "$new"; then
+		# One of the same registration is this very member, twice after a move that was
+		# killed, and is replaced.
+		[[ $old == "$new" ]] || ! _apex_registered "$manager" "$new" \
+			|| _apex_same_registration "$manager" "$old" "$new" || taken=true
+		if $taken; then
 			aside="${new}-dead"
 			while [[ -f $(apex_member_file "$manager" "$aside") ]]; do aside+=+; done
 			if apex_member_rekey "$manager" "$new" "$aside"; then
+				taken=false
 				_apex_pair_rekey "$manager" "$new" "$aside"
 				_APEX_SET_ASIDE[$new]=$aside
 				for p in ${(f)"$(_member_panes "$manager" "$new")"}; do
@@ -2754,7 +2759,7 @@ _apex_member_move() {
 			fi
 		fi
 		# Not over a record that could not be set aside.
-		if [[ $old == "$new" ]] || ! _apex_registered "$manager" "$new"; then
+		if ! $taken; then
 			apex_member_rekey "$manager" "$old" "$new" "$patch" "$filter"
 			rc=$?
 		fi

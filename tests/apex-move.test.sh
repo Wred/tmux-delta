@@ -1549,8 +1549,42 @@ killed before "now-Kc:$WP" "Kc:$WP"
 cp "$H/read" "$MEMBERS/Kc:$WP.json"
 hook "$WP" clear
 eq "the member keeps its own record" 4 "$(of "Kc:$WP" .pair_round)"
+eq "the only one" "Kc:$WP" "$(records Kc now-Kc)"
 eq "and its message" unread "$(read_inbox "Kc:$WP")"
 drop Kc now-Kc rev-Kc
+
+print "\nthe same, and the move was killed after the record had its name again"
+unread Kd
+hook "$WP" set
+cp "$MEMBERS/now-Kd:$WP.json" "$H/read"
+tmux rename-session -t "=now-Kd" Kd
+killed after "now-Kd:$WP" "Kd:$WP"
+cp "$H/read" "$MEMBERS/now-Kd:$WP.json"
+hook "$WP" clear
+eq "the member has one record" "Kd:$WP" "$(records Kd now-Kd)"
+eq "recover has nobody to offer" "" "$(apex recover 2>&1 | grep -F "$WP" || true)"
+eq "and the message arrives" unread "$(read_inbox "Kd:$WP")"
+drop Kd now-Kd rev-Kd
+
+print "\na turn end without the lock, its record moved right after it was written"
+pair Ke rev-Ke
+findings "rev-Ke:$RP" 2
+command rm -rf "$H"; mkdir -p "$H"
+( cd "$WT" && TMUX_PANE=$RP lib 'old=$1 H=$2; _apex_member_lock() { return 1 }
+	mv() {
+		command mv "$@" || return
+		[[ $2 == */members/$old.json && $(<"$2") == *\"idle\"* && ! -e $H/moved ]] || return 0
+		touch "$H/moved"
+		tmux rename-session -t "=rev-Ke" now-rev-ke
+		( unset TMUX_PANE; "$SELF" check --peek "now-rev-ke:${old#*:}" )
+	}
+	_cmd_event clear' "rev-Ke:$RP" "$H" >/dev/null 2>&1 ) || true
+eq "moved then" "yes now-rev-ke:$RP" "$(made_of "$H/moved") $(records rev-Ke now-rev-ke)"
+eq "it is counted once" "idle 2" "$(of "now-rev-ke:$RP" '"\(.status) \(.seq)"')"
+eq "and its timer is armed" 1 "$(timers "_settle rev-Ke:$RP")"
+fire "_settle rev-Ke:$RP" || true
+contains "so that the findings reach the worker" "PAIRED REVIEW round 2" "$(read_inbox "Ke:$WP")"
+drop Ke rev-Ke now-rev-ke
 
 print "\na move while another one of the same manager hangs"
 unread Id

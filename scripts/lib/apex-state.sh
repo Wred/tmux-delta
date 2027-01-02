@@ -277,8 +277,7 @@ _apex_member_find() {
 # under the key it left. To take it for the member would set the real one aside, and
 # its inbox with it. It is told by the note, which leads to a record of the same
 # registration: what has that key by right has no note, or the note of a move that was
-# killed, which leads to no record, or to another member's. Nor does one that was set
-# aside make another one old: of those two, the other may be the member's own.
+# killed, which leads to no record, or to another member's.
 #
 # For nearly every key there is no note, and then this costs nothing.
 _apex_member_put_back() {
@@ -292,10 +291,15 @@ _apex_member_put_back() {
 		[[ ! -f $dir/members/$key.json ]] || break
 		[[ -f $dir/moved/$key ]] || return 1
 	done
-	[[ $key != *:%<->-dead* ]] || return 1
 	[[ ! -f $dir/moved/$key || $(cat "$dir/moved/$key" 2>/dev/null) != "$2" ]] || return 1
+	_apex_same_registration "$1" "$2" "$key"
+}
+
+# _apex_same_registration <manager> <key> <key> — are both records there, and of one
+# member?
+_apex_same_registration() {
 	jq -es 'map([.spawned_at, .role, .issue, .review_pr, .worktree]) | length == 2 and .[0] == .[1]' \
-		"$dir/members/$2.json" "$dir/members/$key.json" >/dev/null 2>&1
+		"$(apex_member_file "$1" "$2")" "$(apex_member_file "$1" "$3")" >/dev/null 2>&1
 }
 
 # _apex_member_at <manager> <key> — is the member's record under <key>? Looked at once
@@ -360,13 +364,15 @@ _apex_member_done() {
 
 # _apex_member_write <file> <patch> [<extra-jq-filter>] [<record>]
 # Read-merge-write of an already-locked member file. 1 when there is none, unless
-# <record> is given, to start from: without the lock it can have just moved.
+# <record> is given, to start from: without the lock it can have just moved. Sets
+# APEX_WROTE to the new record, for a caller that has it as a local.
 _apex_member_write() {
 	setopt localoptions no_err_return
 	local file="$1" patch="$2" filter="${3:-.}" base merged
 	base=$(cat "$file" 2>/dev/null) || base="${4:-}"
 	[[ -n $base ]] || return 1
 	merged=$(printf '%s\n%s\n' "$base" "$patch" | jq -s ".[0] * .[1] | ${filter}") || return 1
+	(( ! ${+APEX_WROTE} )) || APEX_WROTE=$merged
 	apex_write_atomic "$file" "$merged"
 }
 
@@ -577,10 +583,11 @@ apex_member_rekey() {
 #
 # A write without the lock is done again (_apex_member_done) only while seq is what it
 # was before: else this one went along with the move, or there is news since, and an
-# old status would go over a newer one.
+# old status would go over a newer one. The seq it claimed is printed all the same. If
+# there is news, a timer for it finds another seq.
 apex_member_merge_bump() {
 	setopt localoptions no_err_return
-	local file rc=1 seq was="" APEX_KEY APEX_HELD
+	local file rc=1 seq was="" APEX_KEY APEX_HELD APEX_WROTE=""
 	apex_member_exists "$1" "$2" || return 1
 	_apex_member_take "$1" "$2"
 	[[ -n $APEX_HELD ]] || was=$(apex_member_get "$1" "$APEX_KEY" seq)
@@ -588,9 +595,9 @@ apex_member_merge_bump() {
 	if [[ -f $file ]] \
 		&& _apex_member_write "$file" "$3" "${4:-.} | .seq = ((.seq // 0) + 1)"; then
 		rc=0
-		# Read back inside the critical section: outside it, a concurrent bump
-		# could land first and we would report a seq we do not own.
-		seq=$(jq -r '.seq' "$file" 2>/dev/null)
+		# From what was written, not from the file: a concurrent bump could land first,
+		# and we would report a seq we do not own, or a move, and there would be none.
+		seq=$(printf '%s\n' "$APEX_WROTE" | jq -r '.seq' 2>/dev/null)
 	fi
 	if ! _apex_member_done "$1" && [[ $(apex_member_get "$1" "$2" seq) == "$was" ]]; then
 		apex_member_merge_bump "$@"
