@@ -836,6 +836,65 @@ const reports = () => read("pill").trim().split("\n").filter(Boolean);
 	x.stop();
 }
 
+// A message that another pane sent to `sessionID`, reported `ms` from now.
+const elsewhere = (service, sessionID, ms) => {
+	const realNow = Date.now;
+	Date.now = () => realNow() + ms;
+	service.emit("session.inbox.enqueued", { sessionID, inboxID: `msg_h${++line}`, item: { type: "user" } });
+	Date.now = realNow;
+};
+for (const [name, keys] of [
+	// What is in the box when a key gets there, and the key.
+	["deleted text and then a draft", [["", "a"], ["a", "\x7f"], ["", "x"], ["x"]]],
+	["a slash command and then a draft", [["/models", "\r"], ["", "\x1b"], ["", "d"], ["d"]]],
+	["deleted text and an empty box", [["", "a"], ["a", "\x7f"], [""]]],
+]) {
+	// The pane has a conversation of its own, and shows one that nobody has.
+	const x = await start(MEMBER);
+	x.show("ses_own");
+	await until(() => chatOf("%5") === "ses_own");
+	x.show("ses_shared");
+	await settled();
+	for (const [box, key] of keys) { x.input = box; if (key) x.key(key); }
+	elsewhere(x.service, "ses_shared", 3_000);
+	await settled();
+	ok(`${name}: a message from another pane takes nothing`, () => assert.equal(chatOf("%5"), "ses_own"));
+	x.stop();
+}
+{
+	// The event about a message from here can be late on a busy machine.
+	const x = await start(MEMBER);
+	x.show("ses_own");
+	await until(() => chatOf("%5") === "ses_own");
+	x.show("ses_shared");
+	await settled();
+	x.input = "hi";
+	x.key("\r");
+	x.input = "";
+	elsewhere(x.service, "ses_shared", 1_500);
+	await until(() => chatOf("%5") === "ses_shared");
+	ok("one from here that is reported 1.5 s after Return still counts", () => assert.equal(chatOf("%5"), "ses_shared"));
+	x.stop();
+}
+// Noticed without an event about the deletion, during a turn.
+for (const [name, delete_] of [
+	["before messages are fetched", (x) => x.service.gone.add("ses_user")],
+	["when a message is refused", (x) => x.service.failing.push({ name: "SessionNotFoundError" })],
+]) {
+	const x = await start(MEMBER);
+	x.show("ses_user");
+	await until(() => chatOf("%5") === "ses_user");
+	x.run("ses_user");
+	await until(() => reports().length);
+	delete_(x);
+	x.route = { type: "home" };
+	put("[apex from:mgr] to the deleted one");
+	await until(() => reports().at(-1)?.startsWith("clear"));
+	ok(`a deletion noticed ${name} clears the pill too`, () => assert.match(reports().at(-1), /^clear/));
+	await settled();
+	x.stop();
+}
+
 console.log("manager");
 const ping = (t) => t.service.messages.find((m) => m.kind === "synthetic");
 async function managing(wake, { input = "", running = false } = {}) {

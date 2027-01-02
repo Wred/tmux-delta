@@ -39,7 +39,8 @@ in its source at tag `v2.7.0`. The notes for 1.x (issue #80) are in the git hist
 - `session.deleted` can end a turn without any event for that. With no other conversation
   open, nothing would report that it is over.
 - Right after Return in a new conversation the input box is empty, and what is typed then
-  stays in it. `session.inbox.enqueued` comes later, up to about 0.3 s after Return.
+  stays in it. `session.inbox.enqueued` comes later: 0.23 to 0.47 s after Return at a load
+  of 15 on 4 cores, and 0.73 to 1.37 s with the load rising to 24.
 - A TUI's process is not always named `opencode` to tmux. The npm package (`@opencode/cli`)
   puts the native binary in place, never a `node` script, but installs it as `opencode2`
   too, and under `npx` the pane runs `npm`.

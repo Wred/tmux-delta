@@ -251,8 +251,10 @@ function setup(ctx) {
 	// Did the human send that message from here? Every TUI hears of it, and opencode does
 	// not say. It was if the last input here found text in the box, in that conversation
 	// or on the home screen of a new one, and that text has left the box: it is empty now,
-	// or a later key found it empty and the human has typed on. The hook is not
-	// documented: undefined when it is missing, or no box is found.
+	// or a later key found it empty and the human has typed on. Text that was deleted has
+	// left the box too, so it counts only briefly: the event came within 1.4 s of Return on
+	// a busy machine, and a late message is better than one in the wrong conversation.
+	// The hook is not documented: undefined when it is missing, or no box is found.
 	const input = () => {
 		if (draft()) typed = { id: shown(), at: Date.now() };
 		else left = typed;
@@ -262,7 +264,7 @@ function setup(ctx) {
 		const text = draft();
 		if (!ctx.renderer.prependInputHandler || !hasBox) return undefined;
 		const from = text ? left : typed;
-		if (!from || Date.now() - from.at > 10_000) return false;
+		if (!from || Date.now() - from.at > 2_000) return false;
 		if (from.id ? from.id !== id : !(session.get(id)?.time.created >= from.at)) return false;
 		if (typed === from) typed = undefined;
 		left = undefined;

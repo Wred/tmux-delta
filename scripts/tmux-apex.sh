@@ -9142,6 +9142,8 @@ _opencode_plugin_report() {
 		[[ $role == manager && -n $agent && $agent != $pane ]] && continue
 		[[ -z $role || -n $chat ]] || idle+=($pane)
 	done < <(tmux list-panes -a -F '#{pane_id}|#{pane_current_command}|#{@apex_native_delivery}|#{@apex_role}|#{@opencode_session}|#{@agent_pane}' 2>/dev/null)
+	# Nothing to say where there is neither the command, as under npx, nor a pane.
+	(( $+commands[opencode] || ${#with} || ${#without} )) || return 0
 	(( ! ${#with} )) || print -r -- "opencode plugin: loaded in ${(j:, :)with}."
 	(( ! ${#idle} )) || print -r -- "opencode plugin: NO CONVERSATION in ${(j:, :)idle}, so apex messages stay unread there.
   None was opened yet, or another pane has the one it shows. fix: start or open one there."
@@ -9178,7 +9180,7 @@ _cmd_doctor() {
 	local -a missing=() present=()
 	local e
 	local oc_line=""
-	(( ! $+commands[opencode] )) || oc_line=$(_opencode_plugin_report)
+	oc_line=$(_opencode_plugin_report)
 	if [[ -n $mgr_agent && $mgr_agent != claude ]]; then
 		local root="$(_apex_repo_root_hint)" why="" fix="" oc_pane="" oc_v
 		if ! _apex_ext_wired "$mgr_agent"; then
