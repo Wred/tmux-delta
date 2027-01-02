@@ -1479,6 +1479,45 @@ eq "gives up, and says so" "not stored, 5 tries" "$(lib 'H=$1
 	_inbox_put mgr "Ih:%1" mgr text && print -n stored || print -n "not stored"
 	print ", $(( $(wc -l < "$H/inbox") )) tries"' "$H")"
 
+# A writer that gave up on the lock, held right before its `mv` until the move is
+# complete: what it read is under the old key, and the member no longer. <then> is
+# what comes next, before the writer can look at what it did, or after.
+for then in "a hook before it goes on" "a hook after it" "a send before it goes on" "its end, right there"; do
+	print "\na record writer without the lock that hangs until the move is complete, then $then"
+	unread Ka
+	lib "$UNTIL"'old=$1 H=$3
+		mv() {
+			[[ $2 != */members/$old.json ]] || { touch "$H/hangs"; until_any "$H/looked" }
+			command mv "$@"
+		}
+		_apex_member_move mgr "$1" "$2"; touch "$H/moved"' "Ka:$WP" "now-Ka:$WP" "$H" >/dev/null 2>&1 &
+	until_any "$H/hangs"
+	lib "$UNTIL"'old=$1 H=$2 then=$3 APEX_LOCK_WAIT=1
+		mv() {
+			[[ $2 == */members/$old.json && ! -e $H/looked ]] || { command mv "$@"; return }
+			touch "$H/looked"; until_any "$H/moved"
+			command mv "$@"
+			[[ $then != *"right there" ]] || kill -9 $$
+			[[ $then != *before* ]] || { touch "$H/back"; until_any "$H/next" }
+		}
+		apex_member_merge mgr "$1" "{\"pair_turn\":\"worker\"}"' "Ka:$WP" "$H" "$then" >/dev/null 2>&1 &
+	if [[ $then == *before* ]]; then until_any "$H/back"; else wait; fi
+	case $then in
+		*hook*) hook "$WP" set ;;
+		*send*) apex send "Ka:$WP" "sent then" >/dev/null ;;
+	esac
+	touch "$H/next"
+	wait
+	hook "$WP" clear
+	# A writer that is killed there takes its change along, and nothing else.
+	[[ $then == *"right there" ]] \
+		|| eq "what it wrote is on the record" worker "$(of "now-Ka:$WP" .pair_turn)"
+	eq "the partner names the member" "now-Ka:$WP" "$(of "rev-Ka:$RP" .pair)"
+	eq "recover has nobody to offer" "" "$(apex recover 2>&1 | grep -F "$WP" || true)"
+	arrives Ka "unread${${(M)then:#*send*}:+
+sent then}"
+done
+
 print "\na move while another one of the same manager hangs"
 unread Id
 lib "$UNTIL"'H=$1; apex_lock_acquire "$(apex_dir mgr)/.rekey.lock"; touch "$H/hangs"; until_any "$H/second"' "$H" &

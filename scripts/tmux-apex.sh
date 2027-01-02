@@ -2542,9 +2542,12 @@ _apex_member_move() {
 	[[ ${old%%:*} != "${new%%:*}" ]] || filter="($filter) | .pane_since = $(date +%s)"
 	apex_lock_acquire "$rekey" && locked=1 || locked=0
 	(( locked )) || [[ $old == "$new" ]] || return 1
+	# One that was put back is no member to move or to set aside. When it cannot be
+	# removed, the locks this needs cannot be had either.
+	_apex_member_sweep "$manager" "$APEX_LOCK_WAIT"
 	# Asked under the lock: the record under <new> may be this very member, moved
 	# by another hook while this one waited.
-	if [[ -f $(apex_member_file "$manager" "$old") ]]; then
+	if _apex_member_at "$manager" "$old" && ! _apex_member_put_back "$manager" "$new"; then
 		if [[ $old != "$new" ]] && _apex_registered "$manager" "$new"; then
 			aside="${new}-dead"
 			while [[ -f $(apex_member_file "$manager" "$aside") ]]; do aside+=+; done
@@ -8076,6 +8079,7 @@ _apex_client_activity() {
 _apex_watch_gone() {
 	local manager="$1" dir f rows
 	dir=$(apex_members_dir "$manager")
+	_apex_member_sweep "$manager"
 	local -a files=("$dir"/*.json(N))
 	(( ${#files} )) || return 0
 	# "m <file>" for a marked member, "u <file>" for one to check.
