@@ -39,6 +39,25 @@ delta_git_why() {
 	DELTA_GIT_WHY=${why:-git failed}
 }
 
+# delta_git_locked <worktree> — succeeds when it is a linked worktree that is
+# locked (`git worktree lock`), and sets DELTA_GIT_LOCK to the reason git has for
+# that, on one line and without control characters, or to nothing. git removes no
+# such worktree, also not with one --force, so nothing offers to.
+delta_git_locked() {
+	[ -z "${ZSH_VERSION-}" ] || emulate -L sh
+	local admin why
+	DELTA_GIT_LOCK=''
+	admin=$(command git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 1
+	case $admin in */worktrees/*) ;; *) return 1 ;; esac
+	[ -e "$admin/locked" ] || return 1
+	why=$(command cat "$admin/locked" 2>/dev/null) || why=''
+	case $why in
+		*[[:cntrl:]]*) why=$(command printf '%s' "$why" | LC_ALL=C command tr '[:cntrl:]' ' ') ;;
+	esac
+	DELTA_GIT_LOCK=$why
+	return 0
+}
+
 # delta_git_changes <dir> [as-configured] — 0: clean. 1: uncommitted changes. 2: no repository,
 # or a bare one, which has no files to change. 3: could not check, and
 # DELTA_GIT_WHY says why. Untracked files are changes whatever

@@ -5,6 +5,14 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **A locked worktree is no longer offered for removal.** `reap` keeps it, also with
+  `--force`, and no longer closes its pane first. `M-x`, `ctrl-x` and `gwtrm` say that it
+  is locked instead of asking. Each gives git's reason and the command that unlocks it.
+- **`reap` keeps a worktree that has something mounted in it** (Linux). git deleted what
+  was on the mounted file system and then could not finish.
+- **`M-x` and `ctrl-x` on a folder that is no work tree say what it is** and offer only to
+  kill the session: the project folder around a `.bare` repository, a git directory, or a
+  folder in a checkout with `core.bare=true`. They offered to remove it as a worktree.
 - **A question before a delete says when it could not check for uncommitted
   changes, and why.** With a broken index, a `.git` that cannot be read or no git,
   `M-x`, `ctrl-x`, `M-d` and `gwtrm` asked as for a clean worktree, or, `M-d`, as

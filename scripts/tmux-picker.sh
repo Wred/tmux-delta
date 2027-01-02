@@ -811,7 +811,13 @@ _delete_session() {
 			main_tree=""
 			$passed_over || main_tree=$(delta_main_worktree "$check_path")
 			local sid=$(delta_session_id "$session_name")
-			if [[ -n $main_tree && $check_path != $main_tree ]]; then
+			# git names a main tree, and has no work tree for this folder: the
+			# project folder around a bare repository, a git directory, or a checkout
+			# with core.bare=true. None of these is a worktree to remove.
+			local no_tree=""
+			[[ -n $wt_root || -z $main_tree ]] || no_tree=$(_no_tree_kind "$session_path")
+			[[ -z $no_tree ]] || print -r -- "'${(V)session_path}' is $no_tree, not a worktree. Only its session can be closed from here."
+			if [[ -z $no_tree && -n $main_tree && $check_path != $main_tree ]]; then
 				# The session named goes with the worktree, if it is in it. M-x gives
 				# the folder of a pane, which can be another than the session's.
 				local goes=false
@@ -1004,6 +1010,24 @@ _delete_root() {
 	return 0
 }
 
+# _no_tree_kind <folder> — what kind it is, when git has a repository for it and
+# no work tree.
+_no_tree_kind() {
+	if [[ $(git -C "$1" rev-parse --is-inside-git-dir 2>/dev/null) == true ]]; then
+		print -r -- "a git directory or in one"
+	elif ! delta_git_dot "$1"; then
+		print -r -- "a folder git has no work tree for"
+	elif [[ -f $DELTA_GIT_DOT/.git && $(git -C "$1" rev-parse --is-bare-repository 2>/dev/null) == true ]]; then
+		[[ $DELTA_GIT_DOT -ef $1 ]] \
+			&& print -r -- "the project folder of a bare repository" \
+			|| print -r -- "in the project folder of a bare repository"
+	elif [[ $(git -C "$1" rev-parse --is-bare-repository 2>/dev/null) == true ]]; then
+		print -r -- "in a checkout that git takes for bare (core.bare=true)"
+	else
+		print -r -- "a folder git has no work tree for"
+	fi
+}
+
 # _delete_here [<session> <path>]: M-x. The key binding hands both over as
 # tmux options (display-popup does not expand formats in its command, and this
 # keeps them off any shell line).
@@ -1032,6 +1056,11 @@ _delete_wt() {
 	if [[ -n $main_tree && $wt_path == $main_tree ]]; then
 		_delete_root "$wt_path"
 		return
+	fi
+	# Before any question: a yes could not be acted on.
+	if _gwt_says_locked "$wt_path"; then
+		_pause
+		return 1
 	fi
 	local branch=$(_gwt_head_branch "$wt_path")
 	# gwtrm -f no longer prompts a second time for a dirty worktree, so the

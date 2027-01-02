@@ -109,6 +109,14 @@ gwtl() {
   git worktree list
 }
 
+# _gwt_says_locked <worktree> — succeeds when it is locked, having said so, with
+# git's reason and how to unlock it. Before any question about removing it.
+_gwt_says_locked() {
+  delta_git_locked "$1" || return 1
+  print -r -- "Not removing $1: the worktree is locked (${DELTA_GIT_LOCK:-no reason given})."
+  print -r -- "If it need not be, unlock it with: git -C ${(q)1} worktree unlock ${(q)1}"
+}
+
 # Remove a worktree by branch name
 gwtrm() {
   if ! git rev-parse --git-dir &>/dev/null; then
@@ -209,6 +217,11 @@ gwtrm() {
   # Named, with no worktree to remove: the branch is all there is to do.
   if [[ -n $kept && ! -d $dir ]]; then
     print -r -- "Nothing removed: '$branch' is $kept. To delete the branch by hand: $by_hand"
+    return 1
+  fi
+
+  # git refuses it, also with --force: no question whose yes cannot be acted on.
+  if [[ -d $dir ]] && _gwt_says_locked "$dir"; then
     return 1
   fi
 
