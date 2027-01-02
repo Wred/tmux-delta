@@ -2057,7 +2057,8 @@ _member_facts() {
 	# null. Everything that reads .commits_ahead must handle null (issue #57).
 	branch=""; ahead=""; dirty=false
 	if [[ -n $wt ]]; then
-		branch=$(git -C "$wt" symbolic-ref --short HEAD 2>/dev/null)
+		branch=$(git -C "$wt" symbolic-ref -q HEAD 2>/dev/null)
+		branch=${branch#refs/heads/}
 		[[ -n $(git -C "$wt" status --porcelain 2>/dev/null) ]] && dirty=true
 		if $want_remote; then
 			ahead=$(_commits_ahead "$wt" "$branch" --ask-remote)
@@ -5042,7 +5043,8 @@ _git_bounded() {
 _pair_pushed_head() {
 	local wt="$1" branch out rc=0 sha
 	[[ -n $wt && -d $wt ]] || return 1
-	branch=$(git -C "$wt" symbolic-ref --short HEAD 2>/dev/null) || return 1
+	branch=$(git -C "$wt" symbolic-ref -q HEAD 2>/dev/null) || return 1
+	branch=${branch#refs/heads/}
 	[[ -n $branch ]] || return 1
 	out=$(_git_bounded "$APEX_PAIR_HEAD_TIMEOUT" \
 		-C "$wt" ls-remote origin "refs/heads/${branch}") || rc=$?
@@ -6841,7 +6843,8 @@ _reap_risk() {
 	# exact input it exists to refuse. Found that way, not reasoned about.
 	local unpushed="" branch="" remote_sha=""
 	local -a pushed=()
-	branch=$(git -C "$wt" symbolic-ref --short HEAD 2>/dev/null) || branch=""
+	branch=$(git -C "$wt" symbolic-ref -q HEAD 2>/dev/null) || branch=""
+	branch=${branch#refs/heads/}
 	if [[ -n $branch ]]; then
 		# GIT_TERMINAL_PROMPT=0 for the same reason `_commits_ahead` sets it,
 		# and more urgently: a remote that wants credentials would otherwise
@@ -7542,7 +7545,7 @@ _cmd_reap() {
 				name=$(tmux display-message -p -t "$id" '#S')
 				print "  Left session $name open: $why."
 				[[ $why == "it is the manager's" ]] \
-					|| print -r -- "  Once you are done with it: tmux kill-session -t ${(qq):-=$name}"
+					|| print -r -- "  Once you are done with it: tmux kill-session -t ${(qq):-=${name/%;/\\;}}"
 			else
 				tmux kill-session -t "$id" 2>/dev/null || true
 			fi

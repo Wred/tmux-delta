@@ -88,7 +88,12 @@ display-message)
 	# display-message -p [-t TARGET] FORMAT
 	local target="" fmt="${@[-1]}"
 	[[ $3 == -t ]] && target="$4"
-	if [[ $target == %* ]]; then
+	# What the picker asks of a session, as `<id>:`, before it adds to it.
+	if [[ $target == *: && $fmt == '#{session_path}' ]]; then
+		cat "$STUB/path.$(_key "${target%:}")" 2>/dev/null
+	elif [[ $target == *: && $fmt == '#{session_name}' ]]; then
+		print -r -- "${target%:}"
+	elif [[ $target == %* ]]; then
 		# pane target: resolve the pane's session (or echo the pane id back)
 		case "$fmt" in
 			'#S') awk -F'\t' -v p="$target" '$1==p{print $2}' "$STUB/panes" 2>/dev/null ;;
@@ -819,6 +824,7 @@ chmod +x "$BIN/gh" "$BIN/git"
 
 SESSION_NAME=$(basename "$WT" | tr . _)
 print -r -- "$SESSION_NAME" >> "$STUB/sessions"
+print -r -- "$WT" > "$STUB/path.$(print -r -- "${SESSION_NAME//[^a-zA-Z0-9]/_}")"
 printf '%%50\t%s\t\n' "$SESSION_NAME" >> "$STUB/panes"
 print -r -- 42 > "$STUB/env.$(print -r -- "${SESSION_NAME//[^a-zA-Z0-9]/_}").CODING_AGENT_ISSUE"
 
