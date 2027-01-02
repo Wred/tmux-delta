@@ -749,11 +749,12 @@ _codex_ready() {
 #     own: "enter to submit … esc to cancel", or "… to interrupt", or with its
 #     notes field open "… esc to clear notes | enter to submit answer", or
 #     "… all" at the last of several questions, then "… to navigate questions"
-#     when the keyboard is back on the choices. It need not have choices, so the
-#     footer is all there is to go by.
+#     when the keyboard is back on the choices, and "… to interrupt" when that
+#     key is not Esc. It need not have choices, so the footer is all there is to
+#     go by.
 #   - whether to trust the folder, before anything else runs: "enter continue ·
-#     esc back", and then "· ^c quit" unless the pane is narrow. What it asks is
-#     _APEX_CODEX_TRUST.
+#     esc back", and then "· ^c quit" ("⌃c" on macOS) unless the pane is narrow.
+#     What it asks is _APEX_CODEX_TRUST.
 #
 # Only for knowing and saying what a pane shows. What may be typed into is decided
 # the other way round, by _pane_refuses.
@@ -783,7 +784,7 @@ _codex_dialog() {
 		done
 		(( i > 0 )) || i=$(( first > 4 ? first - 4 : 1 ))
 	elif [[ $foot == *"enter to submit"*"esc to "(cancel|interrupt)
-		|| $foot == *"esc to clear notes"*"enter to submit "(answer|all)(|*"to navigate questions") ]]; then
+		|| $foot == *"esc to clear notes"*"enter to submit "(answer|all)(|*"to navigate questions"|*"to interrupt") ]]; then
 		# What is asked is between the field count and the answer.
 		for (( i = ${#lines}; i > 0; i-- )); do
 			[[ $lines[i] == (Field|Question)\ <->/<->* ]] && break
@@ -793,7 +794,7 @@ _codex_dialog() {
 			[[ $lines[first] == (›|─)* || $lines[first] == 1.\ * ]] && break
 		done
 		(( i = head ? head + 1 : (first > 4 ? first - 4 : 1) ))
-	elif [[ $foot == *"enter continue · esc back"(|" · ^c quit") ]] \
+	elif [[ $foot == *"enter continue · esc back"(|" · "("^"|"⌃")"c quit") ]] \
 		&& [[ -n ${(M)lines:#"Trust this folder?"*} ]]; then
 		REPLY=$_APEX_CODEX_TRUST
 		return 0

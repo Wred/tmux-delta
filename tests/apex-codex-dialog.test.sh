@@ -99,6 +99,8 @@ reset() {
 		'{"agent":"codex","worktree":"/nowhere","status":"idle","seq":3,"pinged_seq":2,"pair_message":"","agent_session_id":"thread-9"}'
 }
 typed() { cat "$LOG/keys" }
+# plain <fixture> — its screen without the colours, for a test to edit.
+plain() { setopt localoptions extendedglob; print -r -- "${"$(sed '$d' "$FIX/codex-0.180.0-$1.ansi")"//$'\e'\[[0-9;]#m/}" }
 dialog_of() { local REPLY; _codex_dialog "$(sed '$d' "$FIX/codex-0.180.0-$1.ansi")" && print -r -- "yes: $REPLY" || print no }
 send_rc() { local rc=0; _send_to_pane %7 hello ${1:-} 2>/dev/null || rc=$?; print $rc }
 
@@ -126,6 +128,18 @@ for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 	for f in shaded-list shaded-idle shaded-working shaded-slash shaded-model; do
 		[[ -e $FIX/codex-0.180.0-$f.ansi ]] || continue
 		eq "$f is not" no "$(dialog_of $f)"
+	done
+
+	# Footers that codex draws elsewhere, made from the captures.
+	mac=$(plain shaded-trust)
+	contains "…and the capture has the key" '^c quit' "$mac"
+	REPLY=""; _codex_dialog "${mac/'^c quit'/⌃c quit}" && got=yes || got=no
+	eq "the trust question as on macOS is one" yes $got
+	for f in shaded-notes shaded-many-notes; do
+		remapped=$(plain $f-dialog | sed 's/enter to submit answer.*/& | f6 to interrupt/')
+		contains "…and the footer was changed" "| f6 to interrupt" "$remapped"
+		REPLY=""; _codex_dialog "$remapped" && got=yes || got=no
+		eq "$f with another interrupt key is one" yes $got
 	done
 
 	# The words of a footer in a draft, or in the reply above it, with codex's
