@@ -353,10 +353,11 @@ oc_root="$TMPROOT/oc"; mkdir -p "$oc_root/bin" "$oc_root/home/.config/opencode/p
 ln -s "${SCRIPTS:h}/extensions/opencode" "$oc_root/home/.config/opencode/plugins/tmux-delta"
 print -r -- '#!/bin/sh
 echo "${OC_VERSION:-opencode v2.7.0}"' > "$oc_root/bin/opencode"
-# $OC_PANES: what list-panes prints, one "<pane> <command> <pid> <role> <conversation>" per pane.
+# $OC_PANES: what list-panes prints, one "<pane> <command> <pid> <role> <conversation>
+# <agent pane>" per pane; "-" for one that is empty.
 cat > "$oc_root/bin/tmux" <<'STUB'
 #!/usr/bin/env zsh
-[[ "$1 $*" == list-panes*apex_native_delivery* ]] && for p in "${(@s:,:)OC_PANES}"; do f=(${=p}); print -r -- "$f[1]|$f[2]|${f[3]:-}|${f[4]:-}|${f[5]:-}"; done
+[[ "$1 $*" == list-panes*apex_native_delivery* ]] && for p in "${(@s:,:)OC_PANES}"; do f=(${=p}); row="$f[1]|$f[2]|${f[3]#-}|${f[4]#-}|${f[5]#-}"; [[ "$*" != *@agent_pane* ]] || row+="|${f[6]#-}"; print -r -- "$row"; done
 exit 0
 STUB
 chmod +x "$oc_root/bin/"*
@@ -369,6 +370,32 @@ contains "…next to one that is" "loaded in %3." "$out"
 out=$(oc_doctor OC_PANES="%3 opencode $$ worker ses_a,%4 opencode $$ worker,%6 opencode $$")
 contains "one of apex that has no conversation" "NO CONVERSATION in %4, so apex messages stay unread there" "$out"
 contains "…is loaded all the same" "loaded in %3, %4, %6." "$out"
+# tmux has another name for the pane: npm installs `opencode2` too, and under npx it
+# says `npm`. The process the plugin names there is then called opencode.
+ln -s "$(whence -p zsh)" "$oc_root/opencode2"
+"$oc_root/opencode2" -fc 'zmodload zsh/zselect; zselect -t 12000; true' &
+oc_pid=$!
+out=$(oc_doctor OC_PANES="%3 npm $oc_pid,%4 opencode2 $oc_pid,%5 opencode2,%6 npm $$,%7 npm")
+contains "a loaded plugin in a pane that tmux does not call opencode" "loaded in %3, %4." "$out"
+contains "…and an opencode2 without it is NOT LOADED" "NOT LOADED in %5." "$out"
+# Under npx there need be no opencode on the PATH.
+mkdir -p "$oc_root/npx"
+ln -s "$oc_root/bin/tmux" "$oc_root/npx/tmux"
+npx_path=("$oc_root/npx")
+for d in $path; do [[ -x $d/opencode ]] || npx_path+=($d); done
+out=$(oc_doctor PATH="${(j.:.)npx_path}" OC_PANES="%3 npm $oc_pid,%4 opencode2")
+contains "without opencode on the PATH a loaded plugin is reported too" "loaded in %3." "$out"
+contains "…and a pane without it" "NOT LOADED in %4." "$out"
+out=$(oc_doctor PATH="${(j.:.)npx_path}" OC_PANES="%1 zsh")
+[[ -z $out ]] && ok "…and with neither there is nothing to say" \
+	|| bad "…and with neither there is nothing to say" "$out"
+kill $oc_pid
+out=$(oc_doctor OC_PANES="%3 opencode $$ manager ses_a %3,%4 opencode $$ manager - %3")
+contains "a second opencode in the manager's session is loaded" "loaded in %3, %4." "$out"
+[[ $out != *"NO CONVERSATION"* ]] && ok "…and is not one that apex has messages for" \
+	|| bad "…and is not one that apex has messages for" "$out"
+contains "the manager's own pane without a conversation is" "NO CONVERSATION in %3," \
+	"$(oc_doctor OC_PANES="%3 opencode $$ manager - %3,%4 opencode $$ manager - %3")"
 contains "with no opencode running it says that it cannot tell" "Whether it loads can only be told" "$(oc_doctor OC_PANES="%1 zsh")"
 contains "one that is not linked" "opencode plugin: NOT linked" "$(oc_doctor HOME="$TMPROOT/nohome" OC_PANES="%1 zsh")"
 # An opencode manager: whether pings reach it is what the exit status says.
