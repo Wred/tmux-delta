@@ -5,6 +5,15 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **A repo with a space in its path now works, in the picker, `gwt`, the pills and
+  apex.** The path was cut at the space, so another folder of that shorter name
+  was taken for it: removing a worktree row offered to delete that repo, `gwtrm`
+  could delete its branch, and apex managed it instead.
+- **A name that is part of another no longer picks the other worktree.** Typing
+  `fix` or `fix-1` with `fix-12` there could open `fix-12`. When `git worktree add`
+  fails, `gwta` now stops, and `gwtrm a/b` leaves the worktree of `a-b` alone.
+- A repo path that contains `#[` gets the apex settings popup like any other.
+
 - **Turning apex mode on in a repo for the first time now shows its settings and
   asks you to accept them**, in a tmux popup when an agent turns it on.
   Auto-merge and auto-reap are preselected, and count only once you type `accept`;

@@ -9,12 +9,14 @@
 # is trying to avoid. This used to be a hand-kept copy in tmux-apex.sh whose own
 # comment said "kept in step with" — the standing invitation to drift.
 
+source "${${(%):-%x}:h}/worktree.sh"
+
 # delta_session_label <session-name> <session-path> [pr-number] — set
 # @session_label on <session-name>. No-op outside a git worktree.
 delta_session_label() {
 	local session_name="$1" session_path="$2" pr_number="${3:-}"
 	local main_tree
-	main_tree=$(git -C "$session_path" worktree list 2>/dev/null | awk 'NR==1{print $1}')
+	main_tree=$(delta_main_worktree "$session_path")
 	[[ -z $main_tree ]] && return 0
 
 	local repo_prefix short_label

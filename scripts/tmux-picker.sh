@@ -101,12 +101,12 @@ _list_dirs() {
 
 _list_worktrees() {
 	local active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
-	git worktree list | while read -r line; do
-		[[ $line == *prunable\] ]] && continue
-		local wt_path=${line%% *}
+	delta_worktrees | while IFS= read -r line; do
+		local branch=${line%%$'\t'*}
+		local wt_path=${line#*$'\t'}
+		# A tab ends the path in the row, which would then name another folder.
+		[[ $wt_path == *$'\t'* ]] && continue
 		local folder=${wt_path:t}
-		local branch_field=${line##* }
-		local branch=${branch_field//[\[\]]/}
 		if echo "$active_paths" | grep -qxF "$wt_path" 2>/dev/null; then
 			printf 'wt:%s\t\033[33m%s  \033[2m%s\033[0m\n' "$wt_path" "$branch" "$folder"
 		else
@@ -134,14 +134,13 @@ _list_issues() {
 	local active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
 	local -a active_issue_nums=()
 	while IFS= read -r wt_line; do
-		local wt_path=${wt_line%% *}
-		local branch_raw=${wt_line##* }
-		local branch=${branch_raw//[\[\]]/}
+		local branch=${wt_line%%$'\t'*}
+		local wt_path=${wt_line#*$'\t'}
 		if [[ $branch =~ -issue-([0-9]+)$ ]]; then
 			local num=$match[1]
 			echo "$active_paths" | grep -qxF "$wt_path" 2>/dev/null && active_issue_nums+=($num)
 		fi
-	done < <(git worktree list)
+	done < <(delta_worktrees)
 
 	echo "$issues_json" | jq -r '
 		.[] |
@@ -222,11 +221,10 @@ _list_prs_ready() {
 	local active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
 	local -A active_branches=()
 	while IFS= read -r wt_line; do
-		local wt_path=${wt_line%% *}
-		local branch_raw=${wt_line##* }
-		local branch=${branch_raw//[\[\]]/}
+		local branch=${wt_line%%$'\t'*}
+		local wt_path=${wt_line#*$'\t'}
 		echo "$active_paths" | grep -qxF "$wt_path" 2>/dev/null && active_branches[$branch]=1
-	done < <(git worktree list)
+	done < <(delta_worktrees)
 
 	echo "$filtered" | while IFS= read -r line; do
 		local branch=${line#pr:}
@@ -255,11 +253,10 @@ _list_prs() {
 	local active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
 	local -A active_branches=()
 	while IFS= read -r wt_line; do
-		local wt_path=${wt_line%% *}
-		local branch_raw=${wt_line##* }
-		local branch=${branch_raw//[\[\]]/}
+		local branch=${wt_line%%$'\t'*}
+		local wt_path=${wt_line#*$'\t'}
 		echo "$active_paths" | grep -qxF "$wt_path" 2>/dev/null && active_branches[$branch]=1
-	done < <(git worktree list)
+	done < <(delta_worktrees)
 
 	echo "$prs_json" | jq -r '
 		.[] |
@@ -300,7 +297,8 @@ _tab_header() {
 	local tabs repo_name=""
 	if git rev-parse --git-dir &>/dev/null; then
 		tabs="${s} s:Sessions ${reset}  ${d} f:Dirs ${reset}  ${i} i:Issues ${reset}  ${w} w:Worktrees ${reset}  ${p} p:PRs ${reset}  ${c} Closed PRs ${reset}  ${r} r:Ready ${reset}"
-		repo_name=$(git worktree list 2>/dev/null | head -1 | awk '{print $1}' | xargs basename)
+		local main_tree=$(delta_main_worktree)
+		repo_name=${main_tree:t}
 	else
 		tabs="${s} s:Sessions ${reset}  ${d} f:Dirs ${reset}"
 	fi
@@ -749,7 +747,7 @@ _delete_session() {
 			local wt_root main_tree
 			wt_root=$(git -C "$session_path" rev-parse --show-toplevel 2>/dev/null)
 			local check_path=${wt_root:-$session_path}
-			main_tree=$(git -C "$check_path" worktree list 2>/dev/null | head -1 | awk '{print $1}')
+			main_tree=$(delta_main_worktree "$check_path")
 			if [[ -n $main_tree && $check_path != $main_tree ]]; then
 				_delete_wt "wt:$check_path"
 			elif [[ -n $wt_root && $wt_root == $main_tree ]]; then
@@ -907,8 +905,7 @@ _delete_wt() {
 	local raw="$1"
 	local wt_path="${raw#wt:}"
 	# The Worktrees tab lists the root checkout too.
-	local main_tree=$(git -C "$wt_path" worktree list --porcelain 2>/dev/null | head -1)
-	main_tree=${main_tree#worktree }
+	local main_tree=$(delta_main_worktree "$wt_path")
 	if [[ -n $main_tree && $wt_path == $main_tree ]]; then
 		_delete_root "$wt_path"
 		return
@@ -1030,8 +1027,7 @@ _create_branch() {
 	done
 	echo
 	gwta "$query"
-	local sanitized=${${${query// /-}//\//-}:l}
-	local selected=$(git worktree list | grep -F "$sanitized" | awk '{print $1}')
+	local selected=$(delta_worktree_of_branch "$(_gwt_branch "$query")")
 	if [[ -z $selected ]]; then
 		echo "Error: Failed to find newly created worktree"
 		exit 1
@@ -1044,19 +1040,13 @@ _open_pr() {
 	[[ -z $branch ]] && exit 0
 
 	# Check if a worktree already exists for this branch
-	local existing=$(git worktree list | while read -r line; do
-		local wt_path=${line%% *}
-		local branch_field=${line##* }
-		local b=${branch_field//[\[\]]/}
-		[[ $b == "$branch" ]] && echo "$wt_path" && break
-	done)
+	local existing=$(delta_worktree_of_branch "$branch")
 
 	if [[ -n $existing ]]; then
 		_open_session "$existing"
 	else
 		gwta "$branch"
-		local sanitized=${${${branch// /-}//\//-}:l}
-		local selected=$(git worktree list | grep -F "$sanitized" | awk '{print $1}')
+		local selected=$(delta_worktree_of_branch "$(_gwt_branch "$branch")")
 		if [[ -z $selected ]]; then
 			echo "Error: Failed to find newly created worktree"
 			exit 1
@@ -1080,20 +1070,14 @@ _open_pr_review() {
 	fi
 
 	# Find or create worktree
-	local existing=$(git worktree list | while read -r line; do
-		local wt_path=${line%% *}
-		local branch_field=${line##* }
-		local b=${branch_field//[\[\]]/}
-		[[ $b == "$branch" ]] && echo "$wt_path" && break
-	done)
+	local existing=$(delta_worktree_of_branch "$branch")
 
 	local selected
 	if [[ -n $existing ]]; then
 		selected="$existing"
 	else
 		gwta "$branch"
-		local sanitized=${${${branch// /-}//\//-}:l}
-		selected=$(git worktree list | grep -F "$sanitized" | awk '{print $1}')
+		selected=$(delta_worktree_of_branch "$(_gwt_branch "$branch")")
 		if [[ -z $selected ]]; then
 			echo "Error: Failed to find newly created worktree"
 			exit 1
@@ -1217,13 +1201,12 @@ _open_issue() {
 	local branch="${slug}-issue-${issue_number}"
 
 	# Idempotency: find existing worktree for this issue
-	local existing=$(git worktree list --porcelain | awk -v n="$issue_number" '
-		/^worktree / { p=$2 }
-		/^branch refs\/heads\// {
-			b=$2; sub("refs/heads/", "", b)
-			if (b ~ "-issue-"n"$") { print p; exit }
-		}
-	')
+	local existing="" wt_line
+	while IFS= read -r wt_line; do
+		[[ ${wt_line%%$'\t'*} == *-issue-${issue_number} ]] || continue
+		existing=${wt_line#*$'\t'}
+		break
+	done < <(delta_worktrees)
 
 	local selected is_new_worktree
 	if [[ -n $existing ]]; then
@@ -1248,8 +1231,7 @@ _open_issue() {
 			fi
 		fi
 		gwta "$branch"
-		local sanitized=${${${branch// /-}//\//-}:l}
-		selected=$(git worktree list | grep -F "$sanitized" | awk '{print $1}')
+		selected=$(delta_worktree_of_branch "$(_gwt_branch "$branch")")
 		if [[ -z $selected ]]; then
 			echo "Error: Failed to find newly created worktree"
 			exit 1

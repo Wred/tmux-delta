@@ -1,5 +1,15 @@
 # Git worktree helper functions
 
+source "${${(%):-%x}:A:h}/lib/worktree.sh"
+
+# The branch `gwta <name>` uses. Refs are case-sensitive: an existing branch
+# (e.g. a PR's scratch/STRY…) keeps its case; only new ones are lowercased.
+_gwt_branch() {
+  local branch=${${1// /-}#origin/}
+  git show-ref --verify --quiet "refs/heads/$branch" || git show-ref --verify --quiet "refs/remotes/origin/$branch" || branch=${branch:l}
+  print -r -- "$branch"
+}
+
 # Create a worktree for a branch
 gwta() {
   if ! git rev-parse --git-dir &>/dev/null; then
@@ -7,17 +17,19 @@ gwta() {
     return 1
   fi
 
-  local branch=${${1// /-}#origin/}
+  local branch=$(_gwt_branch "$1")
   if [[ -z $branch ]]; then
     echo "Usage: gwta <branch-name>"
     return 1
   fi
-  # Refs are case-sensitive: an existing branch (e.g. a PR's scratch/STRY…) keeps its case; only new ones are lowercased.
-  git show-ref --verify --quiet "refs/heads/$branch" || git show-ref --verify --quiet "refs/remotes/origin/$branch" || branch=${branch:l}
 
   # Use the main worktree path so this works from any worktree
-  local main_tree=$(git worktree list | head -1 | awk '{print $1}')
-  local dir="$(dirname $main_tree)/$(basename $main_tree)-${${branch//\//-}:l}"
+  local main_tree=$(delta_main_worktree)
+  if [[ -z $main_tree ]]; then
+    echo "Error: cannot read the main worktree's path"
+    return 1
+  fi
+  local dir="$(dirname "$main_tree")/$(basename "$main_tree")-${${branch//\//-}:l}"
 
   if git show-ref --verify --quiet "refs/heads/$branch"; then
     git worktree add "$dir" "$branch"
@@ -42,6 +54,8 @@ gwta() {
       git worktree add "$dir" -b "$branch"
     fi
   fi
+  # A folder of that name may be another branch's: leave it alone.
+  (( $? == 0 )) || return 1
 
   if [[ -f "$main_tree/.envrc" && ! -f "$dir/.envrc" ]]; then
     cp "$main_tree/.envrc" "$dir/.envrc"
@@ -82,7 +96,12 @@ gwtrm() {
 
   # Capture main tree path now, before any removal — needed for git commands
   # that run after the worktree directory is deleted (CWD may become invalid).
-  local main_tree=$(git worktree list | head -1 | awk '{print $1}')
+  local main_tree=$(delta_main_worktree)
+  # `git -C ""` would act on whatever folder this is.
+  if [[ -z $main_tree ]]; then
+    echo "Error: cannot read the main worktree's path"
+    return 1
+  fi
 
   local dir branch
   if [[ -d $arg ]]; then
@@ -90,9 +109,17 @@ gwtrm() {
     dir=$arg
     branch=$(git -C "$dir" symbolic-ref --short HEAD 2>/dev/null)
   else
-    # Argument is a branch name — reconstruct the path
-    branch=${${arg// /-}:l}
-    dir="$(dirname $main_tree)/$(basename $main_tree)-${branch//\//-}"
+    # Argument is a branch name — find the worktree that has it
+    branch=${arg// /-}
+    git show-ref --verify --quiet "refs/heads/$branch" || branch=${branch:l}
+    dir=$(delta_worktree_of_branch "$branch")
+    [[ $dir != "$main_tree" ]] || dir=""
+    if [[ -z $dir ]]; then
+      # The folder gwta would have made, for a worktree left detached. One on
+      # another branch (`a-b`, for `a/b`) is that branch's.
+      dir="$(dirname "$main_tree")/$(basename "$main_tree")-${${branch//\//-}:l}"
+      ! git -C "$dir" symbolic-ref -q HEAD &>/dev/null || dir=""
+    fi
   fi
 
   if [[ -d $dir && $keep_changes == true ]]; then
