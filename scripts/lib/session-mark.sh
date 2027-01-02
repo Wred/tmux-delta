@@ -46,8 +46,17 @@ delta_session_id() {
 	return 1
 }
 
-delta_session_path() { LC_ALL=C.UTF-8 tmux display-message -p -t "$1:" '#{session_path}' 2>/dev/null }
-_delta_session_mark() { LC_ALL=C.UTF-8 tmux show-option -t "$1" -qv @delta_session_dir 2>/dev/null }
+# A folder with a newline in its name is not read back: $(…) cuts one at the end,
+# and what is left can name another folder. tmux gives no path then. For a mark
+# it gives a stand-in, as an empty one would count as unmarked.
+_DELTA_UNNAMED=/dev/null/newline
+delta_session_path() {
+	LC_ALL=C.UTF-8 tmux display-message -p -t "$1:" $'#{?#{m:*\n*,#{session_path}},,#{session_path}}' 2>/dev/null
+}
+_delta_session_mark() {
+	LC_ALL=C.UTF-8 tmux display-message -p -t "$1:" \
+		$'#{?#{m:*\n*,#{@delta_session_dir}},'"$_DELTA_UNNAMED"',#{@delta_session_dir}}' 2>/dev/null
+}
 
 # delta_session_is <id> <dir> — is it this folder's session: is that its path,
 # and, if it has a mark, what it was made for?
@@ -64,7 +73,9 @@ delta_session_in() {
 	[[ -n $at ]] || return 1
 	for dir in "$at" "$(_delta_session_mark "$1")"; do
 		[[ -n $dir ]] || continue
-		top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || return 1
+		# The x keeps a newline at the end: a symlink can lead to such a folder.
+		top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null && print -n x) || return 1
+		top=${top%$'\n'x}
 		[[ ${top:A} == "${2:A}" ]] || return 1
 	done
 }
@@ -83,7 +94,8 @@ delta_session_of() {
 # that is <dir>, the folder in its mark.
 delta_session_folder() {
 	local at=$(delta_session_path "$1")
-	[[ ${at:A} != "${2:A}" ]] || at=$(_delta_session_mark "$1")
+	[[ -z $at || ${at:A} != "${2:A}" ]] || at=$(_delta_session_mark "$1")
+	[[ -n $at && $at != "$_DELTA_UNNAMED" ]] || at='a folder with a newline in its name'
 	print -r -- "$at"
 }
 
