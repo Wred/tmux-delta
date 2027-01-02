@@ -42,15 +42,14 @@ formatted=$(echo "$issues_json" | jq -r '
 # Highlight issues that already have an active tmux session (via their worktree)
 active_issue_nums=()
 while IFS= read -r wt_line; do
-	wt_path=${wt_line%% *}
-	branch_raw=${wt_line##* }
-	branch=${branch_raw//[\[\]]/}
+	branch=${wt_line%%$'\t'*}
+	wt_path=${wt_line#*$'\t'}
 	if [[ $branch =~ -issue-([0-9]+)$ ]]; then
 		num=$match[1]
 		session=$(basename "$wt_path" | tr . _)
 		tmux has-session -t="$session" 2>/dev/null && active_issue_nums+=($num)
 	fi
-done < <(git worktree list)
+done < <(delta_worktrees)
 
 if (( ${#active_issue_nums} > 0 )); then
 	formatted=$(echo "$formatted" | while IFS= read -r line; do
@@ -102,24 +101,22 @@ slug=${slug%-}
 
 branch="${slug}-issue-${issue_number}"
 
-existing=$(git worktree list --porcelain | awk -v n="$issue_number" '
-	/^worktree / { path=$2 }
-	/^branch refs\/heads\// {
-		b=$2
-		sub("refs/heads/", "", b)
-		if (b ~ "-issue-"n"$") { print path; exit }
-	}
-')
+existing=""
+while IFS= read -r wt_line; do
+	[[ ${wt_line%%$'\t'*} == *-issue-${issue_number} ]] || continue
+	existing=${wt_line#*$'\t'}
+	break
+done < <(delta_worktrees)
 
 if [[ -n $existing ]]; then
 	selected="$existing"
 	is_new_worktree=0
 	echo "Reusing existing worktree: $selected"
 else
+	made=$(_gwt_branch "$branch")
 	gwta "$branch"
 
-	sanitized=${${${branch// /-}//\//-}:l}
-	selected=$(git worktree list | grep -F "$sanitized" | awk '{print $1}')
+	selected=$(delta_worktree_of_branch "$made")
 	if [[ -z $selected ]]; then
 		echo "Error: Failed to find newly created worktree"
 		exit 1

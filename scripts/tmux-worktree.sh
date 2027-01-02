@@ -13,15 +13,18 @@ source "$(dirname "$0")/lib/session-mark.sh"
 # Select a worktree via fzf (--print-query to capture typed input)
 # ctrl-x: delete worktree, enter: select worktree
 while true; do
-	worktree_list=$(git worktree list | while read -r line; do
+	worktree_list=$(delta_worktrees | while IFS= read -r line; do
 		# NB: do NOT use the variable name `path` here — in zsh it is a
 		# special array tied to $PATH, so `path=...` silently wipes $PATH
 		# and every subsequent command in the loop (tmux, etc.) vanishes.
-		wt_path=${line%% *}
+		branch=${line%%$'\t'*}
+		wt_path=${line#*$'\t'}
+		# A tab ends the path in the row, which would then name another folder.
+		[[ $wt_path == *$'\t'* ]] && continue
 		folder=${wt_path:t}
+		# Neither a bare repo nor a submodule's main worktree has a .git in it.
+		[[ -n $branch ]] || { [[ -e $wt_path/.git || $(git -C "$wt_path" rev-parse --is-bare-repository 2>/dev/null) != true ]] && branch='(detached)' || branch='(bare)' }
 		session=${${folder}//./_}
-		branch_field=${line##* }
-		branch=${branch_field//[\[\]]/}
 		if tmux has-session -t="$session" 2>/dev/null; then
 			printf '%s\t\033[33m%s  \033[2m%s\033[0m\n' "$wt_path" "$branch" "$folder"
 		else
@@ -65,10 +68,10 @@ done
 if [[ $match == remote:* ]]; then
 	# User selected a remote branch — create a worktree from it
 	local remote_branch=${match#remote:}
+	local made=$(_gwt_branch "$remote_branch")
 	gwta "$remote_branch"
 
-	local sanitized=${${${remote_branch// /-}//\//-}:l}
-	selected=$(git worktree list | grep -F "$sanitized" | awk '{print $1}')
+	selected=$(delta_worktree_of_branch "$made")
 	if [[ -z $selected ]]; then
 		echo "Error: Failed to find newly created worktree"
 		exit 1
@@ -86,11 +89,11 @@ elif [[ -n $query ]]; then
 	done
 	echo
 
+	local made=$(_gwt_branch "$query")
 	gwta "$query"
 
-	# Resolve the new worktree path using the sanitized branch name
-	local sanitized=${${${query// /-}//\//-}:l}
-	selected=$(git worktree list | grep -F "$sanitized" | awk '{print $1}')
+	# The worktree of exactly that branch
+	selected=$(delta_worktree_of_branch "$made")
 	if [[ -z $selected ]]; then
 		echo "Error: Failed to find newly created worktree"
 		exit 1

@@ -56,6 +56,7 @@ CACHE_TTL=60   # seconds between GitHub API re-fetches per session+branch
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPTS}/lib/pr-cache.sh"
+source "${SCRIPTS}/lib/worktree.sh"
 
 # Bail early if required tools are absent
 command -v gh  >/dev/null 2>&1 || exit 0
@@ -231,7 +232,7 @@ while IFS= read -r session; do
         base_label="$current_label"
         [[ "$base_label" =~ ^[0-9]+:\ (.*)$ ]] && base_label="${BASH_REMATCH[1]}"
         if [[ -z "$base_label" ]]; then
-          main_tree=$(git -C "$pane_path" worktree list 2>/dev/null | awk 'NR==1{print $1}')
+          main_tree=$(delta_main_worktree "$pane_path")
           if [[ -n "$main_tree" ]]; then
             repo_prefix=$(basename "$main_tree" | tr . _)
             base_label="${session#${repo_prefix}-}"
