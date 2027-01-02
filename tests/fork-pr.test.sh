@@ -345,6 +345,7 @@ rm -f "${T:?}/hit-"*(N)
 # ─── an older direnv ──────────────────────────────────────────────────────────
 print "\na direnv that starts nothing where an .envrc is blocked"
 : >"$T/direnv/old"
+rm -f "${T:?}/direnv/deny"*(N)
 git worktree remove --force "$REPO-fork-pr-46"; git branch -qD fork-pr-46; tmux kill-session -t "=app-fork-pr-46:"
 enter 46 >/dev/null
 shows app-fork-pr-46 "[y/N]"; tmux send-keys -t "=app-fork-pr-46:" n; shows app-fork-pr-46 "Not started"
