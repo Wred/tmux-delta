@@ -296,21 +296,48 @@ else
 	# The prompt and the kill are swapped for markers; the git test is the real one.
 	kill=$(bind_arg M-d 4)
 	kill=${kill//confirm-before -p \'*\' kill-session/set -g @r confirm}
-	kill="${kill% kill-session} 'set -g @r kill'"
-	mkdir -p $TMPROOT/k/{clean,dirty,plain}
+	kill=${kill/ kill-session / \'set -g @r kill\' }
+	T set-environment -g TMUX_DELTA_SCRIPTS "${PLUGIN:h}/scripts"
+	mkdir -p $TMPROOT/k/{clean,dirty,plain,broken,orphan,'a space','a space clean',$'end\n'}
 	git -C $TMPROOT/k/clean init -q && git -C $TMPROOT/k/clean -c user.name=t -c user.email=t commit -q --allow-empty -m i
 	git -C $TMPROOT/k/dirty init -q && touch $TMPROOT/k/dirty/x
-	for d want in clean kill dirty confirm plain kill; do
-		T new-session -d -s $d -c $TMPROOT/k/$d; T set -g @r none
+	git -C $TMPROOT/k/'a space' init -q && touch $TMPROOT/k/'a space'/x
+	git -C $TMPROOT/k/'a space clean' init -q
+	git -C $TMPROOT/k/$'end\n' init -q && touch $TMPROOT/k/$'end\n'/x
+	# `git status` fails here, and there are changes nobody can see.
+	git -C $TMPROOT/k/broken init -q && print junk > $TMPROOT/k/broken/.git/index
+	# A linked worktree whose repository is gone.
+	print "gitdir: $TMPROOT/k/gone/.git/worktrees/orphan" > $TMPROOT/k/orphan/.git
+	# kill_in <session> <folder> <expected>
+	kill_in() {
+		local d=$1 dir=$2 want=$3
+		T new-session -d -s $d -c $dir; T set -g @r none
 		# pane_current_path is read from the pane's process: until that has started
 		# it is the server's own cwd (this repo), which makes the verdict depend on
 		# whether the repo is dirty.
-		for _ in {1..100}; do [[ $(T display -p -t $d: '#{pane_current_path}') == $TMPROOT/k/$d ]] && break; sleep 0.05; done
+		for _ in {1..100}; do [[ $(T display -p -t $d: '#{pane_current_path}'; print x) == ${dir:A}$'\nx' ]] && break; sleep 0.05; done
 		T source - <<<"${kill/if-shell/if-shell -t $d:}"
 		# if-shell runs its condition as a background job: wait for the verdict.
 		for _ in {1..100}; do [[ $(T show -gv @r) != none ]] && break; sleep 0.05; done
 		eq "$d worktree -> $want" $want "$(T show -gv @r)"
-	done
+		T kill-session -t $d
+	}
+	# A session that stays, so that killing the last one does not end the server.
+	T new-session -d -s keep
+	kill_in clean $TMPROOT/k/clean kill
+	kill_in dirty $TMPROOT/k/dirty confirm
+	kill_in plain $TMPROOT/k/plain kill
+	kill_in space "$TMPROOT/k/a space" confirm
+	kill_in space_clean "$TMPROOT/k/a space clean" kill
+	kill_in newline $TMPROOT/k/$'end\n' confirm
+	kill_in broken_index $TMPROOT/k/broken confirm
+	kill_in orphaned $TMPROOT/k/orphan confirm
+	# A server started by full path, with no tmux on its PATH.
+	mkdir -p $TMPROOT/notmux
+	ln -s $(whence -p sh) $(whence -p git) $TMPROOT/notmux/
+	T set-environment -g PATH $TMPROOT/notmux
+	kill_in no_tmux_dirty $TMPROOT/k/dirty confirm
+	kill_in no_tmux_clean $TMPROOT/k/clean confirm
 fi
 
 print ""
