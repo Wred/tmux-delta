@@ -755,6 +755,9 @@ long conversation are silently dropped:
   nudge. Look at the pane, and `send` only if it stays idle.
 - `NOT nudged: …` — no message was delivered at all. The line says why and gives
   you the `send` to run.
+- `codex is asking … whether to trust the folder` — only a person answers that;
+  ask them to. After `NOT nudged`, `send` once it is answered. If the next line
+  says the nudge is queued, do not `send` it again.
 
 A member that was not nudged, or has not started a turn, **may not start on its
 own**. It need not be at an empty prompt: it can be at a dialog, which only a
