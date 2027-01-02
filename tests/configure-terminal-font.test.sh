@@ -15,7 +15,7 @@ TMPROOT=${TMPROOT:A}
 trap 'rm -rf "${TMPROOT:?}"' EXIT
 export FIXTURE="$TMPROOT"
 mkdir -p "$TMPROOT/bin" "$TMPROOT/tools"
-for tool in awk bash cat chmod cmp cp date dirname grep head ln ls mkdir mktemp readlink rm sed tail touch tr; do
+for tool in awk bash cat chmod cmp cp date diff dirname grep head ln ls mkdir mktemp readlink rm sed tail touch tr; do
     ln -s "$(command -v $tool)" "$TMPROOT/tools/$tool"
 done
 
@@ -36,7 +36,10 @@ dir=$FIXTURE/gs/$(printf '%s' "$2" | tr '/' '_')
 [[ -f $dir/$3 ]] || { echo "No such schema or key" >&2; exit 1; }
 case $1 in
     get) cat "$dir/$3" ;;
-    set) [[ ${GS_FORGETS:-0} == 1 ]] || printf '%s\n' "$4" > "$dir/$3" ;;
+    set)
+        # An administrator can lock a single key.
+        [[ $3 != "${GS_LOCKED:-}" ]] || { echo 'The key is not writable' >&2; exit 1; }
+        [[ ${GS_FORGETS:-0} == 1 ]] || printf '%s\n' "$4" > "$dir/$3" ;;
     *) exit 99 ;;
 esac
 EOF
@@ -49,7 +52,9 @@ case $2 in
     *'get font name of default settings') cat "$FIXTURE/terminal-font" ;;
     *'set font name of default settings to "'*)
         value=${2#*to \"}
-        printf '%s\n' "${value%\"}" > "$FIXTURE/terminal-font" ;;
+        value=${value%\"}
+        [[ ${TERMINAL_MANGLES:-0} == 0 || $value == SFMono-Regular ]] || value=Courier
+        printf '%s\n' "$value" > "$FIXTURE/terminal-font" ;;
     *) exit 99 ;;
 esac
 EOF
@@ -84,7 +89,7 @@ fresh() {
     mkdir -p "$HOME"
     : > "$TMPROOT/calls"
     export KERNEL=Linux
-    unset FONT_MISSING GS_FORGETS TERM_PROGRAM
+    unset FONT_MISSING GS_FORGETS GS_LOCKED TERMINAL_MANGLES TERM_PROGRAM
 }
 # Answers are the arguments, one line each. /bin/bash is 3.2 on macOS.
 run() {
@@ -94,7 +99,7 @@ run() {
     return $code
 }
 ok() { print -- "  ok   $1" }
-die() { print -u2 -- "  FAIL $1"; print -u2 -- "$(<"$TMPROOT/output")"; exit 1 }
+die() { print -u2 -- "  FAIL $1"; print -ru2 -- "$(<"$TMPROOT/output")"; exit 1 }
 said() { grep -qF -- "$1" "$TMPROOT/output" || die "output lacks: $1" }
 silent() { ! grep -qF -- "$1" "$TMPROOT/output" || die "output has: $1" }
 holds() { [[ $(<"$1") == "$2" ]] || die "$1 holds: $(<"$1")" }
@@ -206,27 +211,52 @@ no_backup
 ok 'two terminals are each shown and confirmed; a second run changes nothing'
 
 # ── A failing tool ───────────────────────────────────────────────────
-# An awk that fails must not leave a config empty or half written.
-real_awk=$(readlink "$TMPROOT/tools/awk")
-rm "$TMPROOT/tools/awk"
-print -r -- $'#!/usr/bin/env bash\nexit 2' > "$TMPROOT/tools/awk"
-chmod +x "$TMPROOT/tools/awk"
-for number file content in $KITTY .config/kitty/kitty.conf 'font_family Hack' \
-    $KITTY .config/kitty/kitty.conf 'font_size 12' \
-    $GHOSTTY .config/ghostty/config 'font-family = Hack' \
-    $ALACRITTY .config/alacritty/alacritty.toml $'[font.normal]\nfamily = "Hack"' \
-    $ALACRITTY .config/alacritty/alacritty.toml $'[window]'; do
-    fresh
-    mkdir -p "$HOME/${file:h}"
-    print -r -- "$content" > "$HOME/$file"
-    run $number y
-    holds "$HOME/$file" "$content"
-    silent 'To undo'
-    no_backup
+# A step that fails must not leave a config empty, cut off or half written.
+broken() { # <tool> <script>
+    real_tool=$(readlink "$TMPROOT/tools/$1")
+    rm "$TMPROOT/tools/$1"
+    print -r -- "#!/usr/bin/env bash
+$2" > "$TMPROOT/tools/$1"
+    chmod +x "$TMPROOT/tools/$1"
+}
+mend() { rm "$TMPROOT/tools/$1"; ln -s "$real_tool" "$TMPROOT/tools/$1" }
+for tool in awk cat tail; do
+    # cat writes a little before it fails, as on a full disk.
+    if [[ $tool == cat ]]; then broken cat 'printf xy; exit 1'
+    else broken $tool 'exit 2'; fi
+    for number file content in $KITTY .config/kitty/kitty.conf $'font_family Hack\n' \
+        $KITTY .config/kitty/kitty.conf 'font_size 12' \
+        $GHOSTTY .config/ghostty/config $'font-family = Hack\n' \
+        $ALACRITTY .config/alacritty/alacritty.toml $'[font.normal]\nfamily = "Hack"' \
+        $ALACRITTY .config/alacritty/alacritty.toml $'[window]'; do
+        # With a final newline, only adding a line needs cat, and awk to replace.
+        [[ $tool == cat && $content == *Hack$'\n' ]] && continue
+        fresh
+        mkdir -p "$HOME/${file:h}"
+        print -rn -- "$content" > "$HOME/$file"
+        cp "$HOME/$file" "$TMPROOT/before"
+        run $number y
+        cmp -s "$HOME/$file" "$TMPROOT/before" || die "$tool: $file holds: $(<"$HOME/$file")"
+        silent 'Changed'
+        no_backup
+    done
+    mend $tool
 done
-rm "$TMPROOT/tools/awk"
-ln -s "$real_awk" "$TMPROOT/tools/awk"
-ok 'when awk fails, configs are left as they were'
+ok 'when awk, cat or tail fails, configs are left as they were'
+
+# The last write itself breaks off: say so, and how to put the file back.
+fresh
+mkdir -p "$HOME/.config/kitty"
+print 'font_family Hack' > "$HOME/.config/kitty/kitty.conf"
+broken cat "case \$1 in */new) printf xy; exit 1 ;; esac; exec $(command -v cat) \"\$@\""
+run $KITTY y
+mend cat
+said 'the file may be incomplete'
+silent 'Changed. To undo'
+line=$(sed -n 's/^.*Put it back with: //p' "$TMPROOT/output")
+PATH=/usr/bin:/bin /bin/bash -c "$line"
+holds "$HOME/.config/kitty/kitty.conf" 'font_family Hack'
+ok 'a write that breaks off says so and prints the command that restores the file'
 
 # ── Sample configs: existing setting, symlink, permissions, undo ─────
 # check <number> <path under HOME> <content> <expected content>
@@ -297,6 +327,35 @@ said "font_family $FONT"
 said 'does not follow'
 ok 'kitty: a font set in an included file is changed there; unknown includes are left to you'
 
+for config in .config/kitty/kitty.conf xdg-dirs/kitty/kitty.conf; do
+    fresh
+    export XDG_CONFIG_HOME="$HOME/xdg" XDG_CONFIG_DIRS="$HOME/xdg-dirs"
+    mkdir -p "$HOME/${config:h}" "$XDG_CONFIG_HOME"
+    print 'font_family Hack' > "$HOME/$config"
+    run $KITTY y
+    said "File: $HOME/$config"
+    holds "$HOME/$config" "font_family $FONT"
+    [[ ! -e $XDG_CONFIG_HOME/kitty ]] || die 'a new kitty.conf hides the real one'
+    unset XDG_CONFIG_HOME XDG_CONFIG_DIRS
+done
+ok 'kitty: the config it loads is changed, not hidden by a new one'
+
+for number file content in $KITTY .config/kitty/kitty.conf $'font_family Hack' \
+    $GHOSTTY .config/ghostty/config $'font-family = Hack' \
+    $GHOSTTY .config/ghostty/config $'font-family = '"$FONT" \
+    $ALACRITTY .config/alacritty/alacritty.toml $'[font.normal]\nfamily = "Hack"' \
+    $ALACRITTY .config/alacritty/alacritty.toml $'[font]\nnormal = { family = "Hack" }'; do
+    fresh
+    mkdir -p "$HOME/${file:h}"
+    print -r -- $'\xef\xbb\xbf'"$content" > "$HOME/$file"
+    cp "$HOME/$file" "$TMPROOT/before"
+    run $number y
+    silent 'Change it?'
+    said 'byte order mark'
+    cmp -s "$HOME/$file" "$TMPROOT/before" || die "$file changed"
+done
+ok 'a config that starts with a byte order mark is left alone and the line is printed'
+
 fresh
 check $GHOSTTY .config/ghostty/config \
 "# ghostty
@@ -317,18 +376,39 @@ $'font-family = A\nfont-family = ""\nfont-family = "'"$FONT"$'"\n'
 check $GHOSTTY .config/ghostty/config $'theme = Nord\r\n' $'theme = Nord\r\nfont-family = "'"$FONT"$'"\r\n'
 ok 'ghostty: the primary family is replaced or added, keeping fallbacks and line endings'
 
+# ghostty_left <line of output>: nothing changes, the lines to add are printed.
+ghostty_left() {
+    cp -R "$HOME" "$TMPROOT/home.before"
+    run $number
+    silent 'Change it?'
+    said "Not edited: $1"
+    said "font-family = \"$FONT\""
+    diff -r "$HOME" "$TMPROOT/home.before" > /dev/null || die 'something changed'
+    rm -rf "${TMPROOT:?}/home.before"
+}
+number=$GHOSTTY
+fresh
+mkdir -p "$HOME/.config/ghostty"
+print 'font-family = FromConfig' > "$HOME/.config/ghostty/config"
+print 'font-family = FromConfigGhostty' > "$HOME/.config/ghostty/config.ghostty"
+ghostty_left 'more than one file sets font-family.'
+said "at the end of $HOME/.config/ghostty/config.ghostty"
+print 'theme = Nord' > "$HOME/.config/ghostty/config.ghostty"
+run $GHOSTTY y    # only one of the two sets it, and it loads first
+holds "$HOME/.config/ghostty/config" "font-family = \"$FONT\""
+print 'config-file = fonts' > "$HOME/.config/ghostty/config.ghostty"
+ghostty_left "$HOME/.config/ghostty/config.ghostty reads other files"
+number=3
 fresh
 export KERNEL=Darwin
 mkdir -p "$HOME/Library/Application Support/com.mitchellh.ghostty" "$HOME/.config/ghostty"
-print 'theme = Nord' > "$HOME/.config/ghostty/config"
-print 'config-file = "fonts"' > "$HOME/Library/Application Support/com.mitchellh.ghostty/config"
-print 'font-family = Menlo' > "$HOME/Library/Application Support/com.mitchellh.ghostty/fonts"
+print 'font-family = Menlo' > "$HOME/.config/ghostty/config"
+print 'font-family = Monaco' > "$HOME/Library/Application Support/com.mitchellh.ghostty/config"
+ghostty_left 'more than one file sets font-family.'
+print 'theme = Nord' > "$HOME/Library/Application Support/com.mitchellh.ghostty/config"
 run 3 y
-holds "$HOME/Library/Application Support/com.mitchellh.ghostty/fonts" "font-family = \"$FONT\""
-holds "$HOME/.config/ghostty/config" 'theme = Nord'
-undo
-holds "$HOME/Library/Application Support/com.mitchellh.ghostty/fonts" 'font-family = Menlo'
-ok 'ghostty on macOS: a family set in an included file is changed there'
+holds "$HOME/.config/ghostty/config" "font-family = \"$FONT\""
+ok 'ghostty: with includes, or two files that set the font, it prints the lines instead'
 
 fresh
 check $ALACRITTY .config/alacritty/alacritty.toml \
@@ -354,21 +434,17 @@ style = \"Regular\"
 [font.bold]
 family = \"Fira Code\"
 "
-check $ALACRITTY .alacritty.toml \
-$'[font]\nnormal = { family = \'Hack\', style = "Regular" }\n' \
-$'[font]\nnormal = { family = "'"$FONT"$'", style = "Regular" }\n'
-check $ALACRITTY .config/alacritty/alacritty.toml \
-$'font.normal.family="Hack"\n' $'font.normal.family="'"$FONT"$'"\n'
 check $ALACRITTY .config/alacritty/alacritty.toml \
 $'[font.normal]\nstyle = "Medium"\n[window]\n' \
 $'[font.normal]\nfamily = "'"$FONT"$'"\nstyle = "Medium"\n[window]\n'
 check $ALACRITTY .config/alacritty/alacritty.toml \
 $'[general]\nimport = [\n  "a.toml",\n]\n[font]\nsize = 11\n' \
 $'[general]\nimport = [\n  "a.toml",\n]\n[font]\nsize = 11\n[font.normal]\nfamily = "'"$FONT"$'"\n'
-ok 'alacritty: every usual layout of font.normal.family is edited in place'
+ok 'alacritty: a [font.normal] table is edited in place, or added'
 
 for content in 'font = { size = 12 }' 'font.normal.style = "Bold"' $'[font]\nnormal = { style = "Bold" }' \
-    $'x = """\n[font.normal]\n"""'; do
+    $'[font]\nnormal = { family = "Hack", style = "Regular" }' 'font.normal.family = "Hack"' \
+    $'[font]\nnormal.family = "Hack"' $'[font.normal]\nfamily = 3' $'x = """\n[font.normal]\n"""'; do
     fresh
     mkdir -p "$HOME/.config/alacritty"
     print -r -- "$content" > "$HOME/.config/alacritty/alacritty.toml"
@@ -383,32 +459,29 @@ print 'font: {}' > "$HOME/.config/alacritty/alacritty.yml"
 run $ALACRITTY
 said 'alacritty migrate'
 [[ ! -e $HOME/.config/alacritty/alacritty.toml ]]
-ok 'alacritty: layouts it cannot edit safely and old YAML configs are left alone'
+ok 'alacritty: inline and dotted settings and old YAML configs are left alone'
 
 fresh
-run $WEZTERM y
-holds "$HOME/.wezterm.lua" "local wezterm = require 'wezterm'
-local config = {}
-
-config.font = wezterm.font '$FONT'
-
-return config"
 run $WEZTERM
-said 'Nothing to change'
-undo_text="local wezterm = require 'wezterm'
--- config.font = wezterm.font '$FONT'
-return { font_size = 12 }"
+silent 'Change it?'
+said 'built in as a fallback'
+said "create $HOME/.wezterm.lua"
+said "config.font = wezterm.font '$FONT'"
+[[ -z $(print -r -- $HOME/*(ND)) ]] || die 'wrote something'
+lua="local wezterm = require 'wezterm'
+return { font = wezterm.font '$FONT' }"
 for config in .wezterm.lua .config/wezterm/wezterm.lua; do
     fresh
     mkdir -p "$HOME/${config:h}"
-    print -r -- "$undo_text" > "$HOME/$config"
+    print -r -- "$lua" > "$HOME/$config"
     run $WEZTERM
-    silent 'Change it?'
-    said "config.font = wezterm.font '$FONT'"
-    said "$HOME/$config is a Lua program"
-    holds "$HOME/$config" "$undo_text"
+    said "add this line to $HOME/$config"
+    holds "$HOME/$config" "$lua"
 done
-ok 'wezterm: a config is created only where there is none, else the line is printed'
+print -r -- "$lua" > "$HOME/.wezterm.lua"
+run $WEZTERM
+said "add this line to $HOME/.wezterm.lua"
+ok 'wezterm: only the line is printed, for the file WezTerm loads'
 
 fresh
 check $VSCODE .config/Code/User/settings.json \
@@ -463,11 +536,12 @@ konsole
 check $KONSOLE .local/share/konsole/Mine.profile \
 $'[Appearance]\nColorScheme=Breeze\nFont=Hack,11,-1,5,50,0,0,0,0,0\n\n[General]\nName=Mine\n' \
 $'[Appearance]\nColorScheme=Breeze\nFont='"$FONT"$',11,-1,5,50,0,0,0,0,0\n\n[General]\nName=Mine\n'
-print -r -- $'[General]\nfixed=Hack,9,-1,5,50,0,0,0,0,0' > "$HOME/.config/kdeglobals"
-check $KONSOLE .local/share/konsole/Mine.profile \
-$'[Appearance]\nColorScheme=Breeze\n[General]\nName=Mine\n' \
-$'[Appearance]\nFont='"$FONT"$',9,-1,5,50,0,0,0,0,0\nColorScheme=Breeze\n[General]\nName=Mine\n'
-rm "$HOME/.config/kdeglobals" "$HOME/.config/konsolerc"
+print -r -- $'[Appearance]\nColorScheme=Breeze' > "$HOME/.local/share/konsole/Mine.profile"
+run $KONSOLE
+silent 'Change it?'
+said 'no profile of your own'
+holds "$HOME/.local/share/konsole/Mine.profile" $'[Appearance]\nColorScheme=Breeze'
+rm "$HOME/.config/konsolerc"
 run $KONSOLE
 silent 'Change it?'
 said 'no profile of your own'
@@ -504,8 +578,28 @@ for number schema key in $GNOME "$profile" font $PTYXIS org.gnome.Ptyxis font-na
     done
     export GS_FORGETS=1
     run $number y
-    said 'did not keep the value'
-    silent 'To undo'
+    said 'did not keep both values'
+    silent 'Changed. To undo'
+    unset GS_FORGETS
+    # The second key is locked: the first has changed by then.
+    gs_put "$schema" use-system-font true
+    gs_put "$schema" $key "'Hack 11'"
+    export GS_LOCKED=use-system-font
+    run $number y
+    unset GS_LOCKED
+    said 'did not keep both values'
+    [[ $(gs "$schema" $key) == "'$FONT 13'" ]]
+    sed -n 's/^    gsettings /gsettings /p' "$TMPROOT/output" > "$TMPROOT/undo"
+    /bin/bash "$TMPROOT/undo"
+    [[ $(gs "$schema" $key) == "'Hack 11'" && $(gs "$schema" use-system-font) == true ]]
+    for variation in "'Hack 11 @wght=500'" "'Hack 11 #tnum=1'"; do
+        gs_put "$schema" use-system-font false
+        gs_put "$schema" $key "$variation"
+        run $number y
+        silent 'Change it?'
+        said 'has settings after its size'
+        [[ $(gs "$schema" $key) == "$variation" ]]
+    done
     fresh
     run $number
     silent 'Change it?'
@@ -537,12 +631,20 @@ silent 'Change it?'
 said 'already has the font'
 /bin/bash -c "$undo_line"
 holds "$TMPROOT/terminal-font" SFMono-Regular
-ok 'Terminal.app: the default profile changes through AppleScript and can be undone'
+export TERMINAL_MANGLES=1
+run $TERMINAL y
+unset TERMINAL_MANGLES
+said 'Terminal did not take the font'
+undo_line=$(sed -n 's/^    osascript /osascript /p' "$TMPROOT/output")
+/bin/bash -c "$undo_line"
+holds "$TMPROOT/terminal-font" SFMono-Regular
+ok 'Terminal.app: the default profile changes through AppleScript and can be undone' 
 
 : > "$TMPROOT/calls"
 run $ITERM
 silent 'Change it?'
-said 'Settings > Profiles'
+said 'Python API'
+said 'Profiles > your profile'
 [[ ! -s $TMPROOT/calls ]]
 ok 'iTerm2: the steps are printed and nothing is changed'
 

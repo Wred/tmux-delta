@@ -47,6 +47,9 @@ run the download and `bash` commands separately. To pin the installer version,
 replace `main` in the URL with a commit SHA.
 
 From an existing checkout, just run `bash install.sh`.
+The installer ends with a question about [your terminals](#terminal-font). For
+an unattended install that has a terminal nobody types on (such as
+`docker run -t`), run `bash install.sh < /dev/null` so that it does not wait.
 If `curl` is missing, install it first:
 - Ubuntu: `sudo apt-get update && sudo apt-get install -y curl`
 - Arch: `sudo pacman -Syu --needed curl`
@@ -112,22 +115,24 @@ to is changed. Running it again changes nothing.
 Over SSH it changes nothing: copy it to your own computer and run it there. The
 same goes for a run without a terminal to ask on.
 
-| Terminal | What it changes | Otherwise |
+| Terminal | What it changes | Prints the line or steps instead |
 |---|---|---|
-| GNOME Terminal | `font` and `use-system-font` of the default profile (`gsettings`); the size stays | |
-| Ptyxis | `font-name` and `use-system-font` (`gsettings`); the size stays | |
-| Konsole | `Font` in your default profile; the size stays. Restart Konsole | prints the menu steps when you have no profile of your own |
-| Ghostty | `font-family`; fallback fonts stay. Reload with ctrl+shift+, (cmd+shift+,) | |
-| kitty | `font_family` | prints the line when the config uses `globinclude`, `envinclude` or `geninclude` |
-| Alacritty | `font.normal.family` | prints it for an inline `font = { … }` and similar layouts, and for the old YAML config |
-| WezTerm | creates `~/.wezterm.lua` if you have no config | prints the line: an existing config is a Lua program and is not edited |
-| VS Code's terminal | `terminal.integrated.fontFamily` in the user settings; comments stay | prints it if the file cannot be parsed. Default VS Code profile only |
-| Terminal.app | the font of the default profile (AppleScript); the size stays | macOS asks once whether the script may control Terminal |
-| iTerm2 | nothing | prints the menu steps: there is no documented way to change an existing profile |
+| GNOME Terminal | `font` and `use-system-font` of the default profile (`gsettings`); the size stays | when the font has variations or features after its size |
+| Ptyxis | `font-name` and `use-system-font` (`gsettings`); the size stays | the same |
+| Konsole | `Font` in your default profile; the size stays. Restart Konsole | when you have no profile of your own that sets a font |
+| Ghostty | `font-family`; fallback fonts stay. Reload with ctrl+shift+, (cmd+shift+,) | with `config-file`, or when more than one file sets the font |
+| kitty | `font_family` | with `globinclude`, `envinclude`, `geninclude` or continued lines |
+| Alacritty | `family` in the `[font.normal]` table, which is added if there is no such setting | for inline and dotted settings, and for the old YAML config |
+| WezTerm | nothing | always. Its built-in Nerd Font symbols show the icons without a change |
+| VS Code's terminal | `terminal.integrated.fontFamily` in the default profile's user settings; comments stay | when the file cannot be parsed |
+| Terminal.app | the font of the default profile (AppleScript); the size stays. macOS asks once whether the script may control Terminal | when Terminal cannot be scripted |
+| iTerm2 | nothing | always: a script needs iTerm2's Python API, which you would have to enable first |
 | others | nothing | select the font in the terminal's preferences |
 
-Flatpak installations keep their settings elsewhere and are not covered. The
-macOS parts are tested with stand-ins only, not with the real applications.
+Ghostty, kitty and Alacritty configs that start with a byte order mark are not
+edited either. Flatpak installations keep their settings elsewhere and are not
+covered. The macOS parts are tested with stand-ins only, not with the real
+applications.
 
 ## Clean install
 

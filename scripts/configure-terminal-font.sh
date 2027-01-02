@@ -78,31 +78,62 @@ real_file() {
     printf '%s\n' "$path"
 }
 
-ends_in_newline() { [[ ! -s $1 || -z $(tail -c 1 "$1") ]]; }
+# Every step that builds new content is checked: what a failed one leaves behind
+# must never be written over a config.
+
+# Status 0: $1 ends in a newline or is empty. 1: it does not. 2: cannot tell.
+ends_in_newline() {
+    local last
+    [[ -s $1 ]] || return 0
+    last=$(tail -c 1 "$1") || return 2
+    [[ -z $last ]]
+}
+
+# A byte order mark hides the first line from a line-by-line reader.
+has_bom() { [[ -f $1 && $(head -c 3 "$1" 2>/dev/null) == $'\xef\xbb\xbf' ]]; }
 
 # Copy $1 to $2 with line $3 replaced by $4, keeping the line ending.
 replace_line() {
+    local content
     NEW_LINE=$4 LC_ALL=C awk -v n="$3" '
         NR == n { cr = sub(/\r$/, ""); $0 = ENVIRON["NEW_LINE"] (cr ? "\r" : "") }
         { print }' "$1" > "$2" || return 1
-    ends_in_newline "$1" || printf '%s' "$(cat "$2")" > "$2"
+    ends_in_newline "$1"
+    case $? in
+        0) ;;
+        1) content=$(cat "$2") || return 1
+           printf '%s' "$content" > "$2" || return 1 ;;
+        *) return 1 ;;
+    esac
 }
 
 # Copy $1 (may be missing) to $2 with the lines in $3 added after line $4, or
 # at the end without one.
 add_lines() {
     local crlf=0
-    [[ -f $1 ]] && grep -q $'\r$' "$1" && crlf=1
+    if [[ -f $1 ]]; then
+        grep -q $'\r$' "$1"
+        case $? in
+            0) crlf=1 ;;
+            1) ;;
+            *) return 1 ;;
+        esac
+    fi
     if [[ -n ${4:-} ]]; then
         NEW_LINE=$3 LC_ALL=C awk -v n="$4" -v crlf="$crlf" '
             { print }
             NR == n { printf "%s%s\n", ENVIRON["NEW_LINE"], (crlf ? "\r" : "") }' "$1" > "$2"
         return
     fi
-    : > "$2"
+    : > "$2" || return 1
     if [[ -f $1 ]]; then
-        cat "$1" > "$2"
-        ends_in_newline "$1" || { (( crlf )) && printf '\r\n' >> "$2" || printf '\n' >> "$2"; }
+        cat "$1" > "$2" || return 1
+        ends_in_newline "$1"
+        case $? in
+            0) ;;
+            1) if (( crlf )); then printf '\r\n' >> "$2"; else printf '\n' >> "$2"; fi || return 1 ;;
+            *) return 1 ;;
+        esac
     fi
     printf '%s\n' "$3" | awk -v crlf="$crlf" '{ printf "%s%s\n", $0, (crlf ? "\r" : "") }' >> "$2"
 }
@@ -143,7 +174,12 @@ apply_file() {
         return 1
     fi
     # Writing into the file, not over it, keeps its permissions and its links.
-    cat "$new" > "$target" || { say "  Could not write $target.${backup:+ The backup is $backup}"; return 1; }
+    if ! cat "$new" > "$target"; then
+        say "  Writing $target broke off, so the file may be incomplete."
+        if [[ -n $backup ]]; then say "  Put it back with: cp $(quoted "$backup") $(quoted "$target")"
+        else say "  Remove it with: rm $(quoted "$target")"; fi
+        return 1
+    fi
     if [[ -n $backup ]]; then
         say "  Changed. To undo: cp $(quoted "$backup") $(quoted "$target")"
     else
@@ -153,59 +189,60 @@ apply_file() {
 
 # ── Ghostty ──────────────────────────────────────────────────────────────────
 
-# Read one Ghostty file and what it includes. The first font after the last
-# empty `font-family =` is the primary one; remember where it is set.
-ghostty_scan() {
-    local file=$1 depth=$2 line n=0 key value included=()
-    [[ -f $file ]] || return 0
-    (( depth <= 5 )) || return 0
-    while IFS= read -r line || [[ -n $line ]]; do
-        n=$((n + 1))
-        line=${line%$'\r'}
-        [[ $line =~ ^[[:space:]]*(font-family|config-file)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
-        key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
-        value=${value%"${value##*[![:space:]]}"}
-        if [[ $key == config-file ]]; then
-            value=${value#\?}
-        fi
-        [[ $value == \"*\" && ${#value} -ge 2 ]] && value=${value:1:${#value}-2}
-        if [[ $key == font-family ]]; then
-            if [[ -z $value ]]; then g_file='' g_line=0 g_value=''
-            elif [[ -z $g_file ]]; then g_file=$file g_line=$n g_value=$value; fi
-        elif [[ -n $value ]]; then
-            value=${value#\?}
-            case $value in
-                '~/'*) value=$HOME/${value#??} ;;
-                /*) ;;
-                *) value=$(dirname "$file")/$value ;;
-            esac
-            included[${#included[@]}]=$value
-        fi
-    done < "$file"
-    # Ghostty reads included files after the file that names them.
-    for value in ${included[@]+"${included[@]}"}; do
-        ghostty_scan "$value" $((depth + 1))
-    done
-}
-
+# Ghostty reads "config" and then "config.ghostty" (since 1.3.0) in each folder,
+# on macOS both folders, and the files named by config-file after all of them.
+# The script edits only where that cannot matter: no config-file line, and the
+# font set in one file at most.
 setup_ghostty() {
     local dir=${XDG_CONFIG_HOME:-$HOME/.config}/ghostty file last='' files
-    g_file='' g_line=0 g_value=''
-    files=("$dir/config.ghostty" "$dir/config")
+    local setter='' unsure='' line n=0 value found=0 old=''
+    files=("$dir/config" "$dir/config.ghostty")
     if [[ $os == macos ]]; then
         dir="$HOME/Library/Application Support/com.mitchellh.ghostty"
-        files+=("$dir/config.ghostty" "$dir/config")
+        files+=("$dir/config" "$dir/config.ghostty")
     fi
     for file in "${files[@]}"; do
-        [[ -f $file ]] && last=$file
-        ghostty_scan "$file" 0
+        [[ -f $file ]] || continue
+        last=$file
+        has_bom "$file" && unsure="$file starts with a byte order mark."
+        grep -q '^[[:space:]]*config-file[[:space:]]*=' "$file"
+        case $? in
+            0) unsure="$file reads other files (config-file)." ;;
+            1) ;;
+            *) unsure="$file cannot be read." ;;
+        esac
+        if grep -q '^[[:space:]]*font-family[[:space:]]*=' "$file"; then
+            [[ -z $setter ]] || unsure="more than one file sets font-family."
+            setter=$file
+        fi
     done
-    if [[ -n $g_file ]]; then
-        [[ $g_value == "$FONT" ]] && { say "  $g_file already has the font. Nothing to change."; return 0; }
-        replace_line "$g_file" "$tmp/new" "$g_line" "font-family = \"$FONT\"" || unprepared || return 1
-        apply_file "$g_file" "$tmp/new" "font-family = $g_value" "font-family = \"$FONT\"" || return 1
+    if [[ -n $unsure ]]; then
+        say "  Not edited: $unsure"
+        say "  Add these lines at the end of $last; the first drops the fonts set before:"
+        say '    font-family = ""'
+        say "    font-family = \"$FONT\""
+        say '  If a file named by config-file sets font-family, change it there instead.'
+        return 1
+    fi
+    # The first family after the last empty "font-family =" is the primary one.
+    if [[ -n $setter ]]; then
+        while IFS= read -r line || [[ -n $line ]]; do
+            n=$((n + 1))
+            line=${line%$'\r'}
+            [[ $line =~ ^[[:space:]]*font-family[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+            value=${BASH_REMATCH[1]}
+            value=${value%"${value##*[![:space:]]}"}
+            [[ $value == \"*\" && ${#value} -ge 2 ]] && value=${value:1:${#value}-2}
+            if [[ -z $value ]]; then found=0
+            elif (( ! found )); then found=$n old=$value; fi
+        done < "$setter"
+    fi
+    if (( found )); then
+        [[ $old == "$FONT" ]] && { say "  $setter already has the font. Nothing to change."; return 0; }
+        replace_line "$setter" "$tmp/new" "$found" "font-family = \"$FONT\"" || unprepared || return 1
+        apply_file "$setter" "$tmp/new" "font-family = $old" "font-family = \"$FONT\"" || return 1
     else
-        # "config" is read by every version; "config.ghostty" only since 1.2.3.
+        # "config" is read by every version.
         file=${last:-${XDG_CONFIG_HOME:-$HOME/.config}/ghostty/config}
         add_lines "$file" "$tmp/new" "font-family = \"$FONT\"" || unprepared || return 1
         apply_file "$file" "$tmp/new" '(font-family is not set)' "font-family = \"$FONT\"" || return 1
@@ -220,6 +257,7 @@ kitty_scan() {
     local file=$1 depth=$2 line n=0 word value
     [[ -f $file ]] || return 0
     (( depth <= 5 )) || { k_unsure=1; return 0; }
+    has_bom "$file" && k_unsure=1
     while IFS= read -r line || [[ -n $line ]]; do
         n=$((n + 1))
         line=${line%$'\r'}
@@ -247,11 +285,20 @@ kitty_scan() {
 }
 
 setup_kitty() {
-    local file dir=${KITTY_CONFIG_DIRECTORY:-}
+    local file dir=${KITTY_CONFIG_DIRECTORY:-} candidate others system
     if [[ -z $dir ]]; then
-        dir=${XDG_CONFIG_HOME:-$HOME/.config}/kitty
-        [[ $os == macos && ! -e $dir/kitty.conf && -e $HOME/Library/Preferences/kitty/kitty.conf ]] &&
-            dir=$HOME/Library/Preferences/kitty
+        # kitty takes the first of these folders that has a kitty.conf. A new
+        # file in an earlier one would hide the user's whole config.
+        others=("${XDG_CONFIG_HOME:-$HOME/.config}/kitty" "$HOME/.config/kitty")
+        [[ $os == macos ]] && others+=("$HOME/Library/Preferences/kitty")
+        IFS=: read -r -a system <<< "${XDG_CONFIG_DIRS:-}"
+        for candidate in ${system[@]+"${system[@]}"}; do
+            [[ -n $candidate ]] && others+=("$candidate/kitty")
+        done
+        dir=${others[0]}
+        for candidate in "${others[@]}"; do
+            [[ -e $candidate/kitty.conf || -L $candidate/kitty.conf ]] && { dir=$candidate; break; }
+        done
     fi
     file=$dir/kitty.conf
     k_file='' k_line=0 k_value='' k_unsure=0
@@ -261,7 +308,7 @@ setup_kitty() {
         return 0
     fi
     if (( k_unsure )); then
-        say "  $file includes or continues lines in a way this script does not follow."
+        say "  $file uses includes, continued lines or a byte order mark this script does not follow."
         say "  Add this line at the end of it, or change the font_family line that is in effect:"
         say "    font_family $FONT"
         return 1
@@ -278,12 +325,13 @@ setup_kitty() {
 
 # ── Alacritty ────────────────────────────────────────────────────────────────
 
-# Find where font.normal.family is or belongs. Prints "<what> <line>":
-#   replace  the line that sets the family
-#   after    a [font.normal] header that has no family yet
+# Find where font.normal.family belongs. Only a [font.normal] table is edited.
+# Prints "<what> <line>":
+#   replace  the line in that table that sets the family
+#   after    the table's header, when it has no family yet
 #   append   no font.normal anywhere
 #   same     the font is already set
-#   manual   a layout this script does not edit
+#   manual   font.normal is set in any other way
 alacritty_plan() {
     WANT=$FONT LC_ALL=C awk '
         BEGIN { q = "\047"; want = ENVIRON["WANT"]
@@ -300,24 +348,18 @@ alacritty_plan() {
             key = $0; sub(/=.*/, "", key); gsub("[ \t\"" q "]", "", key)
             if (key == $0) next
             full = table == "" ? key : table "." key
-            if (full == "font" || full ~ /^font\.normal(\.|$)/) {
-                value = $0; sub(/^[^=]*=[ \t]*/, "", value)
-                if (full == "font.normal.family") found()
-                else if (full == "font.normal" && value ~ /^\{/ && $0 ~ ("family[ \t]*=[ \t]*" str)) found()
-                else if (full == "font" || full == "font.normal") manual = 1
-                else if (table != "font.normal") dotted = 1
+            if (full != "font" && full !~ /^font\.normal(\.|$)/) next
+            if (table != "font.normal") manual = 1
+            else if (key == "family") {
+                if (!match($0, "=[ \t]*" str)) { manual = 1; next }
+                v = substr($0, RSTART, RLENGTH); sub(/^=[ \t]*/, "", v)
+                line = NR; old = substr(v, 2, length(v) - 2)
             }
-        }
-        function found(    v) {
-            if (!match($0, (full == "font.normal.family" ? "=" : "family[ \t]*=") "[ \t]*" str)) { manual = 1; return }
-            v = substr($0, RSTART, RLENGTH); sub(/^[^=]*=[ \t]*/, "", v)
-            line = NR; old = substr(v, 2, length(v) - 2)
         }
         END {
             if (manual) print "manual 0"
             else if (line) print (old == want ? "same" : "replace"), line
             else if (header) print "after " header
-            else if (dotted) print "manual 0"
             else print "append 0"
         }' "$1"
 }
@@ -343,6 +385,7 @@ setup_alacritty() {
     what='append' line=0
     if [[ -f $file ]]; then
         read -r what line <<< "$(alacritty_plan "$file")"
+        has_bom "$file" && what=manual
     fi
     case $what in
         same) say "  $file already has the font. Nothing to change."; return 0 ;;
@@ -352,7 +395,7 @@ setup_alacritty() {
                 BEGIN { q = "\047"; str = "(\"([^\"\\\\]|\\\\.)*\"|" q "[^" q "]*" q ")" }
                 NR == n {
                     sub(/\r$/, "")
-                    if (!match($0, "family[ \t]*=[ \t]*" str)) match($0, "=[ \t]*" str)
+                    match($0, "=[ \t]*" str)
                     head = substr($0, 1, RSTART - 1); hit = substr($0, RSTART, RLENGTH)
                     tail = substr($0, RSTART + RLENGTH)
                     match(hit, /=[ \t]*/)
@@ -367,7 +410,9 @@ setup_alacritty() {
             add_lines "$file" "$tmp/new" "[font.normal]"$'\n'"$setting" || unprepared || return 1
             apply_file "$file" "$tmp/new" '(font.normal is not set)' "[font.normal] $setting" || return 1 ;;
         *)
-            say "  $file sets the font in a way this script does not edit. Set it there:"
+            say "  Not edited: $file sets the font in a way this script does not change"
+            say '  (an inline or dotted setting, or a byte order mark). Make font.normal.family'
+            say "  \"$FONT\" there. As a table that is:"
             say '    [font.normal]'
             say "    $setting"
             return 1 ;;
@@ -377,30 +422,32 @@ setup_alacritty() {
 
 # ── WezTerm ──────────────────────────────────────────────────────────────────
 
-# WezTerm's config is a Lua program: create one if there is none, else print.
+# WezTerm's config is a Lua program, so the line is only printed. The icons do
+# not depend on it: WezTerm falls back to Nerd Font symbols that it ships with.
 setup_wezterm() {
     local file='' candidate line="config.font = wezterm.font '$FONT'"
-    for candidate in "${WEZTERM_CONFIG_FILE:-}" \
+    # The order WezTerm loads in, which is not the one its documentation draws.
+    for candidate in "${WEZTERM_CONFIG_FILE:-}" "$HOME/.wezterm.lua" \
         "${XDG_CONFIG_HOME:-$HOME/.config}/wezterm/wezterm.lua" \
-        "$HOME/.config/wezterm/wezterm.lua" "$HOME/.wezterm.lua"; do
+        "$HOME/.config/wezterm/wezterm.lua"; do
         [[ -n $candidate && ( -e $candidate || -L $candidate ) ]] && { file=$candidate; break; }
     done
+    say '  WezTerm has the Nerd Font symbols built in as a fallback, so the icons show'
+    say '  without a change.'
     if [[ -n $file ]]; then
-        if grep -v '^[[:space:]]*--' "$file" 2>/dev/null | grep -F "$FONT" | grep -q 'font'; then
-            say "  $file already names the font. Nothing to change."
-            return 0
-        fi
-        say "  $file is a Lua program, so this script does not edit it. Add this line"
-        say "  before \"return config\", in place of any config.font line you have:"
+        say "  To use this font all the same, add this line to $file"
+        say '  before "return config", in place of any config.font line you have:'
         say "    $line"
-        say "  If the file returns a table written out as \"return { ... }\", put this in it:"
+        say '  If the file returns a table written out as "return { ... }", put this in it:'
         say "    font = require('wezterm').font '$FONT',"
-        return 1
+    else
+        say "  To use this font all the same, create $HOME/.wezterm.lua with:"
+        say "    local wezterm = require 'wezterm'"
+        say '    local config = {}'
+        say "    $line"
+        say '    return config'
     fi
-    file=$HOME/.wezterm.lua
-    printf '%s\n' "local wezterm = require 'wezterm'" 'local config = {}' '' "$line" '' 'return config' > "$tmp/new"
-    apply_file "$file" "$tmp/new" '(no WezTerm config)' "$line" || return 1
-    say '  Restart WezTerm, or press ctrl+shift+R in it.'
+    return 1
 }
 
 # ── VS Code ──────────────────────────────────────────────────────────────────
@@ -522,11 +569,16 @@ setup_vscode() {
                 return 1 ;;
         esac
         # awk read the file line by line: restore the newline at the end.
-        ends_in_newline "$file" && [[ -s $file ]] && printf '\n' >> "$tmp/new"
+        ends_in_newline "$file"
+        case $? in
+            0) [[ ! -s $file ]] || printf '\n' >> "$tmp/new" || unprepared || return 1 ;;
+            1) ;;
+            *) unprepared; return 1 ;;
+        esac
         old='(terminal.integrated.fontFamily is not set)'
         [[ -f $tmp/old ]] && old="\"terminal.integrated.fontFamily\": $(cat "$tmp/old")"
     else
-        printf '{\n    %s\n}\n' "$line" > "$tmp/new"
+        printf '{\n    %s\n}\n' "$line" > "$tmp/new" || unprepared || return 1
         old='(no user settings file)'
     fi
     apply_file "$file" "$tmp/new" "$old" "$line" || return 1
@@ -544,30 +596,43 @@ font_size() {
 
 # Set the two keys both terminals have: $1 is schema[:path], $2 the font key.
 gsettings_font() {
-    local schema=$1 key=$2 use_system font size new
+    local schema=$1 key=$2 use_system font used size new
     use_system=$(gsettings get "$schema" use-system-font 2>/dev/null) &&
         font=$(gsettings get "$schema" "$key" 2>/dev/null) || return 2
-    if [[ $use_system == true ]]; then
-        # The size in use is the system font's, not the unused one stored here.
-        size=$(font_size "$(gsettings get org.gnome.desktop.interface monospace-font-name 2>/dev/null)")
-        [[ -n $size ]] || size=$(font_size "$font")
-    else
-        size=$(font_size "$font")
+    # The size in use is the system font's while use-system-font is on.
+    used=$font
+    [[ $use_system != true ]] ||
+        used=$(gsettings get org.gnome.desktop.interface monospace-font-name 2>/dev/null)
+    [[ -n $used ]] || used=$font
+    # Variations and features follow the size and would be lost with it.
+    if [[ $used == *' @'* || $used == *' #'* ]]; then
+        say "  Not changed: the font in use, $used, has settings after its size."
+        say "  Choose \"$FONT\" in the terminal's preferences, which keeps them to you."
+        return 1
     fi
+    size=$(font_size "$used")
     new="'$FONT${size:+ $size}'"
     [[ $use_system == false && $font == "$new" ]] && { say '  The font is already set. Nothing to change.'; return 0; }
     say "  Setting: $schema"
     say "  Old: use-system-font $use_system, $key $font"
     say "  New: use-system-font false, $key $new"
     confirm 'Change it?' || return 1
-    gsettings set "$schema" "$key" "$new" && gsettings set "$schema" use-system-font false &&
-        [[ $(gsettings get "$schema" "$key") == "$new" ]] || {
-        say '  gsettings did not keep the value. Run this from inside your desktop session.'
-        return 1
-    }
-    say '  Changed. To undo:'
-    say "    gsettings set $(quoted "$schema") use-system-font $use_system"
-    say "    gsettings set $(quoted "$schema") $key $(quoted "$font")"
+    if gsettings set "$schema" "$key" "$new" && gsettings set "$schema" use-system-font false &&
+        [[ $(gsettings get "$schema" "$key") == "$new" &&
+            $(gsettings get "$schema" use-system-font) == false ]]; then
+        say '  Changed. To undo:'
+        gsettings_undo "$schema" "$key" "$use_system" "$font"
+        return 0
+    fi
+    say '  gsettings did not keep both values. Run this from inside your desktop session.'
+    say '  One of them may have changed. To put the old ones back:'
+    gsettings_undo "$schema" "$key" "$use_system" "$font"
+    return 1
+}
+
+gsettings_undo() {
+    say "    gsettings set $(quoted "$1") use-system-font $3"
+    say "    gsettings set $(quoted "$1") $2 $(quoted "$4")"
 }
 
 setup_gnome_terminal() {
@@ -616,40 +681,22 @@ kde_value() {
 
 setup_konsole() {
     local config=${XDG_CONFIG_HOME:-$HOME/.config} data=${XDG_DATA_HOME:-$HOME/.local/share}
-    local name file line='' font='' found fixed header
+    local name file font found
     found=$(kde_value "$config/konsolerc" 'Desktop Entry' DefaultProfile)
     name=${found#* }
     file=$data/konsole/$name
     if [[ -n $found && -n $name && -f $file ]]; then
         found=$(kde_value "$file" Appearance Font)
-        if [[ -n $found ]]; then
-            line=${found%% *} font=${found#* }
+        font=${found#* }
+        if [[ $font == *,* ]]; then
             [[ ${font%%,*} == "$FONT" ]] && { say "  $file already has the font. Nothing to change."; return 0; }
-            replace_line "$file" "$tmp/new" "$line" "Font=$FONT,${font#*,}" || unprepared || return 1
-            [[ $font == *,* ]] || line=''
-        else
-            # No font of its own: take the size from KDE's fixed-width font.
-            fixed=$(kde_value "$config/kdeglobals" General fixed)
-            fixed=${fixed#* }
-            if [[ $fixed == *,* ]]; then
-                font='(the profile uses the system font)'
-                header=$(grep -n $'^\\[Appearance\\]\r\\{0,1\\}$' "$file" | head -n 1)
-                if [[ -n $header ]]; then
-                    add_lines "$file" "$tmp/new" "Font=$FONT,${fixed#*,}" "${header%%:*}" || unprepared || return 1
-                else
-                    add_lines "$file" "$tmp/new" $'[Appearance]\n'"Font=$FONT,${fixed#*,}" || unprepared || return 1
-                fi
-                line=0 fixed="Font=$FONT,${fixed#*,}"
-            fi
-        fi
-        if [[ -n $line ]]; then
-            if [[ $line == 0 ]]; then apply_file "$file" "$tmp/new" "$font" "$fixed" || return 1
-            else apply_file "$file" "$tmp/new" "Font=$font" "Font=$FONT,${font#*,}" || return 1; fi
+            replace_line "$file" "$tmp/new" "${found%% *}" "Font=$FONT,${font#*,}" || unprepared || return 1
+            apply_file "$file" "$tmp/new" "Font=$font" "Font=$FONT,${font#*,}" || return 1
             say '  Close all Konsole windows and start it again.'
             return 0
         fi
     fi
-    say '  There is no profile of your own with a font size to keep. In Konsole, open'
+    say '  There is no profile of your own that sets a font. In Konsole, open'
     say '  Settings > Edit Current Profile (or Create New Profile) > Appearance, choose'
     say "  \"$FONT\" as the font, and make that profile the default."
     return 1
@@ -658,13 +705,18 @@ setup_konsole() {
 # ── macOS terminals ──────────────────────────────────────────────────────────
 
 setup_iterm2() {
-    say '  iTerm2 has no documented way for a script to change the font of a profile that'
-    say '  exists. In iTerm2, open Settings > Profiles > your profile > Text > Font and choose'
+    say '  A script can change an iTerm2 profile only through its Python API, which you'
+    say '  would have to enable first. By hand it is quicker: in iTerm2, open Settings >'
+    say '  Profiles > your profile > Text > Font and choose'
     say "  \"$FONT\". Leave the size as it is."
     return 1
 }
 
 terminal_app() { osascript -e "tell application \"Terminal\" to $1"; }
+
+terminal_app_undo() {
+    say "    osascript -e $(quoted "tell application \"Terminal\" to set font name of default settings to \"$1\"")"
+}
 
 setup_terminal_app() {
     local profile old
@@ -679,10 +731,11 @@ setup_terminal_app() {
         if terminal_app "set font name of default settings to \"$FONT_PS\"" &&
             [[ $(terminal_app 'get font name of default settings') == "$FONT_PS" ]]; then
             say '  Changed. It applies to new windows. To undo:'
-            say "    osascript -e $(quoted "tell application \"Terminal\" to set font name of default settings to \"$old\"")"
+            terminal_app_undo "$old"
             return 0
         fi
-        say '  Terminal did not take the font.'
+        say '  Terminal did not take the font. In case it changed all the same, to undo:'
+        terminal_app_undo "$old"
     fi
     say "  In Terminal, open Settings > Profiles > your profile > Text > Font > Change and"
     say "  choose \"$FONT\". Leave the size as it is."
