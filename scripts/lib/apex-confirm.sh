@@ -199,8 +199,10 @@ apex_confirm_popup() {
 	(( rows > 21 )) && rows=21
 	inner="env XDG_CACHE_HOME=${(qq):-${APEX_ROOT%/tmux-delta/apex}} PATH=${(qq)PATH} ${(qq)SELF} _confirm-popup ${(qq)session} ${(qq)main} ${(qq)agent}"
 	outer="tmux display-popup -c ${(qq)client} -E -w $cols -h $rows ${(qq)inner} >/dev/null 2>&1 || true"
-	# run-shell expands formats in its command, but keeps `#[` as it is.
-	tmux run-shell -b "${${outer//\#/##}//\#\#\[/#[}" >/dev/null 2>&1
+	# run-shell expands formats in its command: double each `#`, except in a run
+	# before `[`, which it keeps as it is.
+	setopt localoptions extendedglob
+	tmux run-shell -b "${outer//(#m)\#\##(\[|)/$MATCH${MATCH:#*\[}}" >/dev/null 2>&1
 
 	for (( i = 0; i < 30; i++ )); do
 		if [[ -e $marker ]]; then

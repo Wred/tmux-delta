@@ -2,11 +2,17 @@
 
 source "${${(%):-%x}:A:h}/lib/worktree.sh"
 
+# Is there a ref of exactly this name? `show-ref` also finds one that differs in
+# case only, on a file system that ignores case.
+_gwt_has_ref() {
+  git -C "${2:-.}" for-each-ref --format='%(refname)' refs/heads refs/remotes/origin 2>/dev/null | grep -qxF -- "$1"
+}
+
 # The branch `gwta <name>` uses. Refs are case-sensitive: an existing branch
 # (e.g. a PR's scratch/STRY…) keeps its case; only new ones are lowercased.
 _gwt_branch() {
   local branch=${${1// /-}#origin/}
-  git show-ref --verify --quiet "refs/heads/$branch" || git show-ref --verify --quiet "refs/remotes/origin/$branch" || branch=${branch:l}
+  _gwt_has_ref "refs/heads/$branch" || _gwt_has_ref "refs/remotes/origin/$branch" || branch=${branch:l}
   print -r -- "$branch"
 }
 
@@ -109,29 +115,50 @@ gwtrm() {
     dir=$arg
     branch=$(git -C "$dir" symbolic-ref --short HEAD 2>/dev/null)
   else
-    # Argument is a branch name — find the worktree that has it
+    # Argument is a branch name
     branch=${arg// /-}
-    git show-ref --verify --quiet "refs/heads/$branch" || branch=${branch:l}
-    dir=$(delta_worktree_of_branch "$branch")
-    [[ $dir != "$main_tree" ]] || dir=""
-    if [[ -z $dir ]]; then
-      # The folder gwta would have made, for a worktree left detached. One on
-      # another branch (`a-b`, for `a/b`) is that branch's.
-      dir="$(dirname "$main_tree")/$(basename "$main_tree")-${${branch//\//-}:l}"
-      ! git -C "$dir" symbolic-ref -q HEAD &>/dev/null || dir=""
+    _gwt_has_ref "refs/heads/$branch" || branch=${branch:l}
+    if ! _gwt_has_ref "refs/heads/$branch"; then
+      echo "Error: no branch named '$branch'. To remove a worktree, pass its path."
+      return 1
+    fi
+    # Only the folder gwta would have made is removed by a branch's name.
+    dir="$(dirname "$main_tree")/$(basename "$main_tree")-${${branch//\//-}:l}"
+    local line held="" elsewhere="" there=false
+    while IFS= read -r line; do
+      if [[ ${line#*$'\t'} == "$dir" ]]; then
+        there=true held=${line%%$'\t'*}
+      elif [[ ${line%%$'\t'*} == "$branch" ]]; then
+        elsewhere=${line#*$'\t'}
+      fi
+    done < <(delta_worktrees)
+    if [[ $there == true && $held == "$branch" ]]; then
+      :
+    elif [[ -n $elsewhere ]]; then
+      # The main worktree on its own branch is handled below: nothing is deleted.
+      if [[ $elsewhere != "$main_tree" || $(git -C "$main_tree" symbolic-ref --short HEAD 2>/dev/null) != "$branch" ]]; then
+        echo "Error: '$branch' is checked out at $elsewhere. Nothing removed; pass that path to remove it."
+        return 1
+      fi
+      dir=""
+    elif [[ $there == true && -z $held ]]; then
+      echo "Error: $dir has no branch checked out, so it may not be '$branch'. Nothing removed; pass the path."
+      return 1
+    else
+      dir=""
     fi
   fi
 
   if [[ -d $dir && $keep_changes == true ]]; then
     # git looks with `git status`, which this setting keeps untracked files from.
     if ! git -C "$main_tree" -c status.showUntrackedFiles=normal worktree remove "$dir"; then
-      echo "Error: failed to remove worktree '$dir:t'."
+      echo "Error: failed to remove worktree '$dir'."
       return 1
     fi
-    echo "Worktree removed: $dir:t"
+    echo "Worktree removed: $dir"
   elif [[ -d $dir ]]; then
     if [[ $force != true ]]; then
-      echo "This will remove worktree '$dir:t' and delete branch '$branch'."
+      echo "This will remove worktree '$dir' and delete branch '$branch'."
       read -q "reply?Are you sure? [y/N] "
       echo
       if [[ $reply != "y" ]]; then
@@ -158,16 +185,16 @@ gwtrm() {
         fi
       fi
       if ! git -C "$main_tree" worktree remove --force "$dir"; then
-        echo "Error: failed to remove worktree '$dir:t'."
+        echo "Error: failed to remove worktree '$dir'."
         return 1
       fi
     else
       if ! git -C "$main_tree" worktree remove "$dir"; then
-        echo "Error: failed to remove worktree '$dir:t'."
+        echo "Error: failed to remove worktree '$dir'."
         return 1
       fi
     fi
-    echo "Worktree removed: $dir:t"
+    echo "Worktree removed: $dir"
   fi
 
   git -C "$main_tree" worktree prune
@@ -178,7 +205,9 @@ gwtrm() {
 
   # `reap` gives the commit it judged: a branch that has moved since is kept.
   local at=${TMUX_DELTA_BRANCH_AT:-}
-  if [[ -n $branch && $branch != "$main_branch" && -z $at ]]; then
+  if [[ -n $branch && $branch != "$main_branch" ]] && ! _gwt_has_ref "refs/heads/$branch" "$main_tree"; then
+    echo "Note: there is no branch named exactly '$branch', so none is deleted"
+  elif [[ -n $branch && $branch != "$main_branch" && -z $at ]]; then
     git -C "$main_tree" branch -D "$branch" && echo "Branch deleted: $branch"
   elif [[ -n $branch && $branch != "$main_branch" ]]; then
     # update-ref compares and deletes in one step, but unlike `branch -D` does

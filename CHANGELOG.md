@@ -12,7 +12,15 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - **A name that is part of another no longer picks the other worktree.** Typing
   `fix` or `fix-1` with `fix-12` there could open `fix-12`. When `git worktree add`
   fails, `gwta` now stops, and `gwtrm a/b` leaves the worktree of `a-b` alone.
+- **`gwtrm <branch>` removes only the folder `gwta` would have made.** When the
+  branch is checked out somewhere else, or that folder is detached from a branch
+  git cannot name, it removes nothing and says to pass the path.
+- The picker no longer acts on another folder when a path ends in a space, and
+  finds a worktree whose branch is being rebased or bisected.
 - A repo path that contains `#[` gets the apex settings popup like any other.
+- An apex answer stored earlier from a repo with a space in its path may still
+  sit under the key of the repo at the cut-off path, and count there. To remove
+  it, run `tmux-apex.sh authority --revoke` in that other repo.
 
 - **Turning apex mode on in a repo for the first time now shows its settings and
   asks you to accept them**, in a tmux popup when an agent turns it on.

@@ -31,6 +31,8 @@ export XDG_CACHE_HOME=$T/cache
 
 # ─── a tmux server of our own, fzf and gh ─────────────────────────────────────
 REAL_TMUX=$(whence -p tmux)
+REAL_FZF=$(whence -p fzf)
+REAL_GIT=$(whence -p git)
 mkdir -p "$T/bin"
 cat >"$T/bin/tmux" <<EOF
 #!/bin/sh
@@ -82,8 +84,8 @@ for sh in zsh bash; do
 	lib() { $sh -c 'source "$1"; shift; "$@"' _ "$SCRIPTS/lib/worktree.sh" "$@" }
 	eq "$sh: the main worktree, from a linked one" "$T/my repo" "$(lib delta_main_worktree "$T/my repo-feat")"
 	eq "$sh: every worktree that is there, whole" \
-		"(detached)	$T/my repo-loose"$'\n'"feat	$T/my repo-feat"$'\n'"main	$T/my repo" \
-		"$(lib delta_worktrees "$T/my repo" | sort)"
+		"	$T/my repo-loose"$'\n'"feat	$T/my repo-feat"$'\n'"main	$T/my repo" \
+		"$(lib delta_worktrees "$T/my repo" | LC_ALL=C sort)"
 	eq "$sh: a branch's worktree" "$T/my repo-feat" "$(lib delta_worktree_of_branch feat "$T/my repo")"
 	eq "$sh: no folder, no worktree" "" "$(lib delta_worktree_of_branch gone "$T/my repo")"
 	eq "$sh: part of a name is not the name" "" "$(lib delta_worktree_of_branch fea "$T/my repo")"
@@ -198,6 +200,129 @@ for name in 'a#b' 'a##b' 'a#[b' 'a #{b}'; do
 	[[ -f $T/popup ]] && words=("${(@Q)${(z)$(<$T/popup)}}")
 	eq "the popup is given the repo ${(qqq)name}" "$T/$name" "${words[-2]:-}"
 done
+
+# `a##[b` too: tmux copies a whole run of `#` before a `[`.
+for name in 'a##[b' 'a###[x]##'; do
+	rm -f "${T:?}/popup"
+	zsh -c '
+		SELF=$1 APEX_ROOT=$3/apex APEX_CONFIRM_COLS=1 APEX_CONFIRM_ROWS=1
+		source "$2"
+		_apex_confirm_marker() { print -r -- "$APEX_ROOT.marker" }
+		_apex_confirm_open() { return 1 }
+		apex_confirm_popup k sess "$4" agent
+	' _ "$SCRIPTS/tmux-apex.sh" "$SCRIPTS/lib/apex-confirm.sh" "$T" "$T/$name" >/dev/null 2>&1
+	words=()
+	[[ -f $T/popup ]] && words=("${(@Q)${(z)$(<$T/popup)}}")
+	eq "the popup is given the repo ${(qqq)name}" "$T/$name" "${words[-2]:-}"
+done
+
+# ─── a path that ends in a space ──────────────────────────────────────────────
+print "\na path that ends in a space"
+drop_sessions
+mkrepo "$T/end"
+cd "$T/end"
+git worktree add -q -b spaced "$T/end-x "
+git worktree add -q -b innocent "$T/end-x"
+for pair in 'enter:  Sessions> ' 'enter:  Directories> ' 'enter:  Worktrees> ' \
+	'ctrl-x:  Sessions> ' 'ctrl-x:  Worktrees> ' 'ctrl-e:  Sessions> ' \
+	'ctrl-e:  Directories> ' 'ctrl-e:  Worktrees> ' 'ctrl-o:  Worktrees> '; do
+	has "${pair%%:*} on ${(qqq)pair#*:} keeps the row whole" "{s1}" \
+		"$(picker --on-${pair%%:*} "${pair#*:}")"
+done
+if [[ -n $REAL_FZF ]]; then
+	# The real fzf, doing on load what ctrl-x on the Worktrees tab does.
+	print -r -- "load:$(picker --on-ctrl-x "  Worktrees> ")" >"$T/bind"
+	picker --list-worktrees | grep -F "wt:$T/end-x "$'\t' >"$T/row"
+	cat >"$T/fzf-run" <<EOF
+TMUX_DELTA_ASSUME_YES=1 '$REAL_FZF' --delimiter="\$(printf '\\t')" --with-nth=2 \\
+	--bind "\$(cat '$T/bind')" <'$T/row'
+EOF
+	tmux new-window -d -t base: -c "$T/end" "sh '$T/fzf-run'"
+	for i in {1..100}; do [[ -e "$T/end-x " ]] || break; sleep 0.1; done
+	[[ ! -e "$T/end-x " && -d $T/end-x ]] && ok "ctrl-x removes the row's worktree, with the real fzf" \
+		|| bad "ctrl-x removes the row's worktree, with the real fzf" "$(ls -Q "$T" | grep end)"
+else
+	print "  skip ctrl-x with the real fzf (there is none)"
+fi
+
+# ─── a rebase, a bisect, a detached HEAD ──────────────────────────────────────
+print "\na worktree in the middle of a rebase or a bisect"
+drop_sessions
+mkrepo "$T/reb"
+cd "$T/reb"
+print base >f; git add f; git commit -q -m base
+for b in a-b thing-issue-7; do
+	git worktree add -q -b $b "$T/reb-$b"
+	print $b >"$T/reb-$b/f"; git -C "$T/reb-$b" commit -qam $b
+done
+print main >f; git commit -qam main
+for b in a-b thing-issue-7; do git -C "$T/reb-$b" rebase -q main >/dev/null 2>&1; done
+git branch a/b
+wt() { zsh -c 'source "$1"; delta_worktree_of_branch "$2"' _ "$SCRIPTS/lib/worktree.sh" "$1" }
+gw() { zsh -c 'source "$1"; shift; "$@"' _ "$SCRIPTS/gwt.zsh" "$@" 2>&1 }
+eq "the rebased branch's worktree is found" "$T/reb-a-b" "$(wt a-b)"
+has "and listed under the branch" "a-b " "$(picker --list-worktrees | grep -F "reb-a-b"$'\t' | cut -f2)"
+has "the picker reuses it" "Reusing existing worktree: $T/reb-thing-issue-7" \
+	"$(picker --spawn-issue 7 autonomous no-switch)"
+gw gwtrm -f a/b >/dev/null
+[[ -d $T/reb-a-b ]] && ok "gwtrm a/b leaves a-b's rebase" || bad "gwtrm a/b leaves a-b's rebase" "removed"
+
+git worktree add -q -b bis "$T/reb-bis"
+git -C "$T/reb-bis" bisect start >/dev/null 2>&1
+git -C "$T/reb-bis" checkout -q --detach HEAD~1
+eq "a bisected branch's worktree is found" "$T/reb-bis" "$(wt bis)"
+
+git worktree add -q -b loose "$T/reb-loose"
+git -C "$T/reb-loose" checkout -q --detach
+out=$(gw gwtrm -f loose)
+has "a folder detached from no known branch: gwtrm stops" "Nothing removed" "$out"
+[[ -d $T/reb-loose ]] && git show-ref -q refs/heads/loose && ok "folder and branch stay" \
+	|| bad "folder and branch stay" "$out"
+eq "a worktree without a branch matches no name" "" "$(wt '(detached)')"
+gw gwtrm -f '(detached)' >/dev/null
+[[ -d $T/reb-loose ]] && ok "nor does gwtrm remove it for that word" \
+	|| bad "nor does gwtrm remove it for that word" "removed"
+has "the list says (detached)" "(detached)" "$(picker --list-worktrees | grep -F "reb-loose"$'\t')"
+
+# ─── gwtrm <branch> removes only gwta's folder ────────────────────────────────
+print "\ngwtrm by branch name"
+git worktree add -q -b away "$T/elsewhere"
+out=$(gw gwtrm -f away)
+has "a branch checked out elsewhere: the path is named" "checked out at $T/elsewhere" "$out"
+[[ -d $T/elsewhere ]] && git show-ref -q refs/heads/away && ok "nothing is removed" \
+	|| bad "nothing is removed" "$out"
+git worktree add -q -b own "$T/reb-own"
+has "the whole path is shown" "Worktree removed: $T/reb-own" "$(gw gwtrm -f own)"
+git branch bare-branch
+gw eval 'setopt err_exit; gwtrm -f bare-branch' >/dev/null
+git show-ref -q refs/heads/bare-branch && bad "err_exit: a branch with no worktree is deleted" "still there" \
+	|| ok "err_exit: a branch with no worktree is deleted"
+
+# ─── a file system that ignores case ──────────────────────────────────────────
+# `show-ref` there finds refs/heads/fix-login for refs/heads/Fix-Login.
+print "\nnames that differ in case, where show-ref ignores it"
+cat >"$T/bin/git" <<EOF
+#!/usr/bin/env zsh
+args=("\$@")
+(( \${args[(I)show-ref]} )) && [[ \$args[-1] == refs/* ]] && args[-1]=\${args[-1]:l}
+exec '$REAL_GIT' "\${args[@]}"
+EOF
+chmod +x "$T/bin/git"
+rehash
+drop_sessions
+mkrepo "$T/cs"
+cd "$T/cs"
+print -r -- $'select\n\nFix-Login' >"$T/fzf-out"
+picker >/dev/null
+eq "a new name with a capital is created and opened" "cs-fix-login=$T/cs-fix-login" "$(sessions)"
+gw gwtrm -f Fix-Login >/dev/null
+eq "gwtrm takes the lowercase branch and its worktree" "main " "$(branches "$T/cs")"
+[[ ! -e $T/cs-fix-login ]] && ok "the folder is gone" || bad "the folder is gone" "still there"
+git worktree add -q -b kept "$T/cs-kept"
+gw gwtrm -f Nope >/dev/null
+eq "a name that is no ref deletes nothing" "kept main " "$(branches "$T/cs")"
+rm -f "${T:?}/bin/git"
+rehash
 
 print ""
 print "$PASS passed, $FAIL failed"

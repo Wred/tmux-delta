@@ -107,6 +107,8 @@ _list_worktrees() {
 		# A tab ends the path in the row, which would then name another folder.
 		[[ $wt_path == *$'\t'* ]] && continue
 		local folder=${wt_path:t}
+		# A bare repo has no .git of its own.
+		[[ -n $branch ]] || { [[ -e $wt_path/.git ]] && branch='(detached)' || branch='(bare)' }
 		if echo "$active_paths" | grep -qxF "$wt_path" 2>/dev/null; then
 			printf 'wt:%s\t\033[33m%s  \033[2m%s\033[0m\n' "$wt_path" "$branch" "$folder"
 		else
@@ -390,9 +392,9 @@ _cycle_right() {
 
 _on_enter() {
 	case "$1" in
-		"  Sessions> ")    echo "become(printf '%s\n%s' select {1})" ;;
-		"  Directories> ") echo "become(printf '%s\n%s' select {1})" ;;
-		"  Worktrees> ")   echo "become(printf '%s\n%s\n%s' select {1} {q})" ;;
+		"  Sessions> ")    echo "become(printf '%s\n%s' select {s1})" ;;
+		"  Directories> ") echo "become(printf '%s\n%s' select {s1})" ;;
+		"  Worktrees> ")   echo "become(printf '%s\n%s\n%s' select {s1} {q})" ;;
 		"  Issues> ")      echo "become(printf '%s\n%s' interactive {1})" ;;
 		"  Issues (mine)> ") echo "become(printf '%s\n%s' interactive {1})" ;;
 		"  PRs> ")         echo "become(printf '%s\n%s' select {1})" ;;
@@ -418,16 +420,16 @@ _on_ctrl_y() {
 
 _on_ctrl_x() {
 	case "$1" in
-		"  Sessions> ")  echo "execute($TMUX_PICKER --delete-session {1})+abort" ;;
-		"  Worktrees> ") echo "execute($TMUX_PICKER --delete-wt {1})+abort" ;;
+		"  Sessions> ")  echo "execute($TMUX_PICKER --delete-session {s1})+abort" ;;
+		"  Worktrees> ") echo "execute($TMUX_PICKER --delete-wt {s1})+abort" ;;
 	esac
 }
 
 _on_ctrl_e() {
 	case "$1" in
-		"  Sessions> ")    echo "execute($TMUX_PICKER --open-finder {1})+abort" ;;
-		"  Directories> ") echo "execute($TMUX_PICKER --open-finder {1})+abort" ;;
-		"  Worktrees> ")   echo "execute($TMUX_PICKER --open-finder {1})+abort" ;;
+		"  Sessions> ")    echo "execute($TMUX_PICKER --open-finder {s1})+abort" ;;
+		"  Directories> ") echo "execute($TMUX_PICKER --open-finder {s1})+abort" ;;
+		"  Worktrees> ")   echo "execute($TMUX_PICKER --open-finder {s1})+abort" ;;
 	esac
 }
 
@@ -464,7 +466,7 @@ _open_finder() {
 _on_ctrl_o() {
 	case "$1" in
 		"  Sessions> "|"  Issues> "|"  Issues (mine)> "|"  PRs> "|"  Closed PRs> "|"  Ready> "|"  Worktrees> ")
-			echo "become(printf '%s\n%s' browse {1})" ;;
+			echo "become(printf '%s\n%s' browse {s1})" ;;
 	esac
 }
 
@@ -1026,8 +1028,10 @@ _create_branch() {
 		echo "Invalid input. Please enter y or n."
 	done
 	echo
+	# Before gwta: afterwards the name may resolve differently.
+	local branch=$(_gwt_branch "$query")
 	gwta "$query"
-	local selected=$(delta_worktree_of_branch "$(_gwt_branch "$query")")
+	local selected=$(delta_worktree_of_branch "$branch")
 	if [[ -z $selected ]]; then
 		echo "Error: Failed to find newly created worktree"
 		exit 1
@@ -1045,8 +1049,9 @@ _open_pr() {
 	if [[ -n $existing ]]; then
 		_open_session "$existing"
 	else
+		local made=$(_gwt_branch "$branch")
 		gwta "$branch"
-		local selected=$(delta_worktree_of_branch "$(_gwt_branch "$branch")")
+		local selected=$(delta_worktree_of_branch "$made")
 		if [[ -z $selected ]]; then
 			echo "Error: Failed to find newly created worktree"
 			exit 1
@@ -1076,8 +1081,9 @@ _open_pr_review() {
 	if [[ -n $existing ]]; then
 		selected="$existing"
 	else
+		local made=$(_gwt_branch "$branch")
 		gwta "$branch"
-		selected=$(delta_worktree_of_branch "$(_gwt_branch "$branch")")
+		selected=$(delta_worktree_of_branch "$made")
 		if [[ -z $selected ]]; then
 			echo "Error: Failed to find newly created worktree"
 			exit 1
@@ -1230,8 +1236,9 @@ _open_issue() {
 				return
 			fi
 		fi
+		local made=$(_gwt_branch "$branch")
 		gwta "$branch"
-		selected=$(delta_worktree_of_branch "$(_gwt_branch "$branch")")
+		selected=$(delta_worktree_of_branch "$made")
 		if [[ -z $selected ]]; then
 			echo "Error: Failed to find newly created worktree"
 			exit 1

@@ -22,6 +22,8 @@ while true; do
 		# A tab ends the path in the row, which would then name another folder.
 		[[ $wt_path == *$'\t'* ]] && continue
 		folder=${wt_path:t}
+		# A bare repo has no .git of its own.
+		[[ -n $branch ]] || { [[ -e $wt_path/.git ]] && branch='(detached)' || branch='(bare)' }
 		session=${${folder}//./_}
 		if tmux has-session -t="$session" 2>/dev/null; then
 			printf '%s\t\033[33m%s  \033[2m%s\033[0m\n' "$wt_path" "$branch" "$folder"
@@ -66,9 +68,10 @@ done
 if [[ $match == remote:* ]]; then
 	# User selected a remote branch — create a worktree from it
 	local remote_branch=${match#remote:}
+	local made=$(_gwt_branch "$remote_branch")
 	gwta "$remote_branch"
 
-	selected=$(delta_worktree_of_branch "$(_gwt_branch "$remote_branch")")
+	selected=$(delta_worktree_of_branch "$made")
 	if [[ -z $selected ]]; then
 		echo "Error: Failed to find newly created worktree"
 		exit 1
@@ -86,10 +89,11 @@ elif [[ -n $query ]]; then
 	done
 	echo
 
+	local made=$(_gwt_branch "$query")
 	gwta "$query"
 
 	# The worktree of exactly that branch
-	selected=$(delta_worktree_of_branch "$(_gwt_branch "$query")")
+	selected=$(delta_worktree_of_branch "$made")
 	if [[ -z $selected ]]; then
 		echo "Error: Failed to find newly created worktree"
 		exit 1

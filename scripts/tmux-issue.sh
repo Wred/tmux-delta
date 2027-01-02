@@ -113,9 +113,10 @@ if [[ -n $existing ]]; then
 	is_new_worktree=0
 	echo "Reusing existing worktree: $selected"
 else
+	made=$(_gwt_branch "$branch")
 	gwta "$branch"
 
-	selected=$(delta_worktree_of_branch "$(_gwt_branch "$branch")")
+	selected=$(delta_worktree_of_branch "$made")
 	if [[ -z $selected ]]; then
 		echo "Error: Failed to find newly created worktree"
 		exit 1
