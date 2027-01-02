@@ -277,7 +277,8 @@ _apex_member_find() {
 # under the key it left. To take it for the member would set the real one aside, and
 # its inbox with it. It is told by the note, which leads to a record of the same
 # registration: what has that key by right has no note, or the note of a move that was
-# killed, which leads to no record, or to another member's.
+# killed, which leads to no record, or to another member's. Nor does one that was set
+# aside make another one old: of those two, the other may be the member's own.
 #
 # For nearly every key there is no note, and then this costs nothing.
 _apex_member_put_back() {
@@ -291,6 +292,7 @@ _apex_member_put_back() {
 		[[ ! -f $dir/members/$key.json ]] || break
 		[[ -f $dir/moved/$key ]] || return 1
 	done
+	[[ $key != *:%<->-dead* ]] || return 1
 	[[ ! -f $dir/moved/$key || $(cat "$dir/moved/$key" 2>/dev/null) != "$2" ]] || return 1
 	jq -es 'map([.spawned_at, .role, .issue, .review_pr, .worktree]) | length == 2 and .[0] == .[1]' \
 		"$dir/members/$2.json" "$dir/members/$key.json" >/dev/null 2>&1
@@ -572,11 +574,16 @@ apex_member_rekey() {
 # new seq. Bumping outside the lock let two hook processes read the same seq and
 # both claim it, so a settle callback armed for one turn could match another's.
 # Returns 1 without a record.
+#
+# A write without the lock is done again (_apex_member_done) only while seq is what it
+# was before: else this one went along with the move, or there is news since, and an
+# old status would go over a newer one.
 apex_member_merge_bump() {
 	setopt localoptions no_err_return
-	local file rc=1 seq APEX_KEY APEX_HELD
+	local file rc=1 seq was="" APEX_KEY APEX_HELD
 	apex_member_exists "$1" "$2" || return 1
 	_apex_member_take "$1" "$2"
+	[[ -n $APEX_HELD ]] || was=$(apex_member_get "$1" "$APEX_KEY" seq)
 	file=$(apex_member_file "$1" "$APEX_KEY")
 	if [[ -f $file ]] \
 		&& _apex_member_write "$file" "$3" "${4:-.} | .seq = ((.seq // 0) + 1)"; then
@@ -585,7 +592,10 @@ apex_member_merge_bump() {
 		# could land first and we would report a seq we do not own.
 		seq=$(jq -r '.seq' "$file" 2>/dev/null)
 	fi
-	_apex_member_done "$1" || { apex_member_merge_bump "$@"; return }
+	if ! _apex_member_done "$1" && [[ $(apex_member_get "$1" "$2" seq) == "$was" ]]; then
+		apex_member_merge_bump "$@"
+		return
+	fi
 	if (( rc == 0 )); then printf %s "$seq"; fi
 	return $rc
 }

@@ -1522,6 +1522,36 @@ for then in "a hook before it goes on" "a hook after it" "a send before it goes 
 sent then}"
 done
 
+print "\na status without the lock that hangs until the move is complete and the next turn has begun"
+unread Kb
+lib "$UNTIL"'old=$1 H=$2; _apex_member_lock() { return 1 }
+	mv() {
+		[[ $2 != */members/$old.json || -e $H/looked ]] || { touch "$H/looked"; until_any "$H/next" }
+		command mv "$@"
+	}
+	apex_member_merge_bump mgr "$1" "{\"status\":\"idle\"}"' "Kb:$WP" "$H" >/dev/null 2>&1 &
+until_any "$H/looked"
+hook "$WP" set
+before=$(of "now-Kb:$WP" '"\(.status) \(.seq)"')
+touch "$H/next"
+wait
+eq "the next turn is on record" "working" "${before% *}"
+eq "and the old status is not put over it" "$before" "$(of "now-Kb:$WP" '"\(.status) \(.seq)"')"
+arrives Kb
+
+print "\nan old record put back, after a move back that was killed"
+unread Kc
+cp "$MEMBERS/Kc:$WP.json" "$H/read"
+hook "$WP" set
+patch "now-Kc:$WP" '.pair_round = 4'
+tmux rename-session -t "=now-Kc" Kc
+killed before "now-Kc:$WP" "Kc:$WP"
+cp "$H/read" "$MEMBERS/Kc:$WP.json"
+hook "$WP" clear
+eq "the member keeps its own record" 4 "$(of "Kc:$WP" .pair_round)"
+eq "and its message" unread "$(read_inbox "Kc:$WP")"
+drop Kc now-Kc rev-Kc
+
 print "\na move while another one of the same manager hangs"
 unread Id
 lib "$UNTIL"'H=$1; apex_lock_acquire "$(apex_dir mgr)/.rekey.lock"; touch "$H/hangs"; until_any "$H/second"' "$H" &
@@ -1906,6 +1936,52 @@ next_hook "$WP"
 eq "and makes no record" "" "$(records Jj)"
 eq "a check finds nothing, and does not fail" "0" "$( cd "$TREE" && TMUX_PANE=$WP apex check "Jj:$WP" 2>&1; print $? )"
 drop Jj
+
+# other <key> — a dead member has that key, with a message. not_taken — and still has.
+other() {
+	dead "$1" worker other-conv
+	patch "$1" '.issue = "88" | .seq = 50'
+	print '{"text":"for the dead one"}' > "$(inbox "$1")"
+	OTHER=$1 before=$(<"$MEMBERS/$1.json")
+}
+not_taken() {
+	local DELTA_AGENT_SESSION_ID=mine
+	export DELTA_AGENT_SESSION_ID
+	next_hook "$WP"
+	eq "a check does not give it the other's message" "" "$(next_check "$WP")"
+	next_hook "$WP"
+	eq "which stays unread" "1 no" "$(wc -l < "$(inbox "$OTHER")" | tr -d ' ') $(made_of "$(inbox "$OTHER").handled")"
+	eq "and a hook leaves the other's record as it was" "$before" "$(<"$MEMBERS/$OTHER.json")"
+}
+
+print "\na refused member whose record is removed, and a dead one has the key of its pane"
+back_in Jk
+free
+command rm -f "$MEMBERS/$OLD.json"
+other "Jk:$WP"
+not_taken
+drop Jk
+
+print "\nthe same, where a note leads from that key"
+back_in Jl
+free
+command rm -f "$MEMBERS/$OLD.json"
+other "Jl:%997"
+mkdir -p "$APEX_ROOT/mgr/moved"
+print -r -- "Jl:%997" > "$APEX_ROOT/mgr/moved/Jl:$WP"
+not_taken
+drop Jl
+
+print "\na member whose record is removed, its session renamed, and a dead one has its new name"
+in_worktree tree-Jm
+tmux new-session -d -s Jm -x 200 -y 50 -c "$TREE"
+WP=$(tmux display-message -p -t "=Jm:" '#{pane_id}')
+register "$WP" worker worker-conv
+command rm -f "$MEMBERS/Jm:$WP.json"
+tmux rename-session -t "=Jm" now-jm
+other "now-jm:$WP"
+not_taken
+drop Jm now-jm
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

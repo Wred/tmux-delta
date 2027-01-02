@@ -290,7 +290,8 @@ _member_unclear() {
 # (its own hooks and integration). For a key that is no member, or one that is
 # dead or gone, prints <key>. 1 when its pane is waiting for a record. <pane> is
 # the one that asks: about itself, a note of where a member with that key went is
-# about an earlier one.
+# about an earlier one. 1 as well when the record of that pane's member was removed,
+# and there is one by the name the pane has now: that is another member's.
 #
 # A pane in a window that several sessions share has more than one name. It keeps
 # the one it was registered under for as long as that is right.
@@ -319,6 +320,9 @@ _apex_member_current() {
 			# same pane id. So can a dead one's, and when that could not be set aside,
 			# it has this very name.
 			if _member_alive "$key"; then key=$own; fi
+		elif (( rc == 1 )) && [[ ${2#*:} == "${3:-}" ]]; then
+			own=$(tmux show-option -p -t "$3" -qv @apex_member 2>/dev/null)
+			[[ -z $own || $own == "$key" ]] || ! apex_member_exists "$manager" "$key" || rc=3
 		fi
 		(( rc == 3 )) || key=$(apex_member_key "$manager" "$key")
 	fi
