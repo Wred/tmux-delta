@@ -5,6 +5,7 @@ source "${0:A:h}/lib/hermetic.zsh"
 
 set -eu
 REPO=${0:A:h:h}
+REAL_ZSH=$(command -v zsh)   # a stub zsh shadows it on PATH below
 TMPROOT=$(mktemp -d "$TMPDIR/install-test.XXXXXX")
 trap 'rm -rf "$TMPROOT"' EXIT
 export FIXTURE="$TMPROOT" REPO
@@ -90,7 +91,8 @@ BOOTSTRAP
             mkdir -p "$dest/.git"
             echo "$url" > "$dest/.git/origin"
             if [[ $dest == */tmux-delta ]]; then
-                mkdir -p "$dest/examples"
+                mkdir -p "$dest/examples" "$dest/scripts"
+                cp "$REPO/scripts/configure-terminal-font.sh" "$dest/scripts/"
                 cp "$REPO/examples/tmux.conf" "$dest/examples/tmux.conf"
             fi
         else
@@ -105,7 +107,7 @@ for cmd in uname sudo apt-get pacman brew dpkg nproc fc-match fc-cache zsh tmux 
 done
 # Keep a real Homebrew out of reach even on the macOS CI runner.
 export PATH="$TMPROOT/bin:/usr/bin:/bin"
-unset ZDOTDIR XDG_CONFIG_HOME XDG_DATA_HOME
+unset ZDOTDIR XDG_CONFIG_HOME XDG_DATA_HOME SSH_CONNECTION SSH_CLIENT SSH_TTY
 fresh() {
     export HOME="$TMPROOT/home"
     rm -rf "$HOME"
@@ -121,7 +123,7 @@ fresh() {
     unset FONT_PRESENT FAIL_FONT_CACHE FAIL_FONT_PACKAGE FAIL_EXTRACT XDG_DATA_HOME
 }
 # Exercise the macOS system Bash (3.2), not a newer Homebrew shell, in CI.
-run() { /bin/bash "$TMPROOT/install.sh" > "$TMPROOT/output" 2>&1 }
+run() { /bin/bash "$TMPROOT/install.sh" < /dev/null > "$TMPROOT/output" 2>&1 }
 ok() { print -- "  ok   $1" }
 no_calls() {
     if grep -qE "$1" "$TMPROOT/calls"; then
@@ -143,6 +145,21 @@ grep -q 'nerd-fonts/releases/download/v3.5.1/JetBrainsMono.tar.xz' "$TMPROOT/cal
 [[ -f $HOME/.local/share/fonts/JetBrainsMonoNerdFont/JetBrainsMonoNerdFontMono-Regular.ttf ]]
 [[ -f $HOME/.local/share/fonts/JetBrainsMonoNerdFont/OFL.txt && -f $HOME/font-ready ]]
 ok 'fresh install sets up config, shell, plugins and a verified user-local Nerd Font'
+
+grep -q '^No terminal to ask on, so no terminal settings were changed' "$TMPROOT/output"
+grep -qF 'select "JetBrainsMono Nerd Font Mono"' "$TMPROOT/output"
+[[ ! -e $HOME/.config && ! -e $HOME/.wezterm.lua ]]
+ok 'without a terminal, the font script at the end changes nothing and says what to do'
+
+fresh
+export SSH_CONNECTION='192.0.2.1 50000 192.0.2.2 22'
+run
+grep -q '^This is an SSH session' "$TMPROOT/output"
+unset SSH_CONNECTION
+ok 'over SSH, the installer says to set the font on the computer with the terminal'
+
+fresh
+run
 
 print '# user customization' >> "$HOME/.tmux.conf"
 cp "$HOME/.tmux.conf" "$TMPROOT/expected.conf"
@@ -340,3 +357,9 @@ expect_failure
 ok 'unsupported systems and old Ubuntu are rejected without side effects'
 
 print 'Installer tests passed.'
+
+# The macOS CI job runs only this file, and the font script the installer calls
+# has to work there too: system Bash 3.2, BSD awk, sed and readlink.
+if [[ $OSTYPE == darwin* ]]; then
+    "$REAL_ZSH" "$REPO/tests/configure-terminal-font.test.sh"
+fi
