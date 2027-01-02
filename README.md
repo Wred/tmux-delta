@@ -1536,9 +1536,14 @@ ls tests/*.test.sh | xargs -P4 -I{} zsh -c 'zsh {} >/dev/null 2>&1 || print FAIL
 
 They give the same result from a plain shell, a tmux pane or a coding agent's
 session. Every suite first sources `tests/lib/hermetic.zsh`, which replaces
-`HOME`, clears the tmux, agent and apex variables, closes stdin, and hides the
-processes above the suite from the agent detection. A new suite must do the
-same; `tests/hermetic.test.sh` fails otherwise.
+`HOME` and `TMPDIR`, clears the tmux, agent and apex variables, closes stdin,
+and hides the processes above the suite from the agent detection. A new suite
+must do the same; `tests/hermetic.test.sh` fails otherwise.
+
+Make a suite's files under `TMPDIR`, with a template, as
+`mktemp -d "$TMPDIR/name.XXXXXX"`: without one, macOS ignores `TMPDIR`. The
+folder is removed when the suite ends, after any tmux server with a socket in it
+is stopped.
 
 Some of the suites:
 

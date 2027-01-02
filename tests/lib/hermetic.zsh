@@ -19,9 +19,21 @@ export TMPDIR="$_hermetic/t"
 # runs when a subshell calls `exit`, deleting the directory mid-suite.
 # Disowned, so a suite's bare `wait` does not wait for it, and with no stdout,
 # so nothing reading the suite's output does either.
+#
+# A killed run skips the suite's own trap, and a tmux server whose socket goes
+# with the folder can then only be reached by its pid. So first each server with
+# a socket in the folder is told to stop, by that socket.
 {
 	trap '' HUP INT TERM
+	# Looked up now, so that it is never a stub the suite puts on PATH later.
+	tmux=$(whence -p tmux)
 	while kill -0 $$; do sleep 0.2; done
+	[[ ${_hermetic:t} == dh.?????? ]] || exit
+	for socket in $_hermetic/**/*(ND=); do
+		$tmux -S $socket kill-server &
+		# At most 2s, so that a hung server does not keep the folder.
+		for i in {1..20}; do kill -0 $! || break; sleep 0.1; done
+	done
 	rm -rf "${_hermetic:?}"
 } >/dev/null 2>&1 &!
 

@@ -16,7 +16,7 @@ typeset -i PASS=0 FAIL=0
 ok()  { print -- "  ok   $1"; PASS=$(( PASS + 1 )) }
 bad() { print -u2 -- "  FAIL $1"; print -u2 -- "       $2"; FAIL=$(( FAIL + 1 )) }
 
-TMPROOT=$(mktemp -d); trap 'rm -rf "$TMPROOT"' EXIT
+TMPROOT=$(mktemp -d "$TMPDIR/help-test.XXXXXX"); trap 'rm -rf "$TMPROOT"' EXIT
 mkdir -p "$TMPROOT/bin" "$TMPROOT/opts"
 # A tmux that only knows options: opts/<name> holds the value.
 cat > "$TMPROOT/bin/tmux" <<'STUB'

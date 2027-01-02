@@ -361,9 +361,12 @@ command rm -f on-kill.ran
 
 # agent <what it does on the hangup> — a process that stands for what runs in the
 # pane: closing the pane signals it and does not wait. Sets AGENT.
+# One that is never signalled ends after 30s, as after a killed run: a few times
+# what a check needs.
+LIVE='i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done'
 agent() {
 	command rm -f ready
-	sh -c "trap '$1' HUP; : > '$TMPROOT/ready'; while :; do sleep 0.1; done" >/dev/null 2>&1 &
+	sh -c "trap '$1' HUP; : > '$TMPROOT/ready'; $LIVE" >/dev/null 2>&1 &
 	AGENT=$!
 	until [[ -e ready ]]; do sleep 0.05; done
 	print -r -- "$AGENT none" > pane-pid
@@ -389,7 +392,7 @@ for change in ignored tracked hidden; do
 	no_agent
 done
 worktree
-sh -c "sh -c 'trap \"sleep 0.5; echo work > \\\"$WT/late.local\\\"; exit\" HUP; : > \"$TMPROOT/ready\"; while :; do sleep 0.1; done' & echo \$! > '$TMPROOT/child'; trap 'exit' HUP; wait" >/dev/null 2>&1 &
+sh -c "sh -c 'trap \"sleep 0.5; echo work > \\\"$WT/late.local\\\"; exit\" HUP; : > \"$TMPROOT/ready\"; $LIVE' & echo \$! > '$TMPROOT/child'; trap 'exit' HUP; wait" >/dev/null 2>&1 &
 AGENT=$!
 until [[ -e ready && -s child ]]; do sleep 0.05; done
 print -r -- "$AGENT none" > pane-pid

@@ -54,7 +54,7 @@ out=$(run_case "issue" 1 "" "error connecting to code.devsnc.com" \
 	|| bad "a failing \`gh issue view\` notifies" "got: $out"
 
 # A scratch repo on a named branch: CI checks out a detached HEAD, which has none.
-REPO=$(mktemp -d); trap 'rm -rf "$REPO"' EXIT
+REPO=$(mktemp -d "$TMPDIR/picker-open-browser-test.XXXXXX"); trap 'rm -rf "$REPO"' EXIT
 git -C "$REPO" init -q -b testbranch
 BRANCH=testbranch
 out=$(run_case "branch" 1 "" "error connecting to code.devsnc.com" \
