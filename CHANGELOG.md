@@ -5,6 +5,21 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **apex no longer types into a pane that is in copy mode, or in the tree of
+  `choose-tree`.** A `send` there could wait for ever, or report success while
+  nothing arrived, and its letters acted on the mode. It is now refused with the
+  reason, and the mode is left as it is. The watcher nudges a manager later. A
+  paired review that meets one stops as stuck until `pair-resume`.
+- A message of some 16,000 characters or more to an agent other than codex was not
+  typed at all. It now arrives.
+- With opencode, a command no longer gets another pane's `TMUX_PANE` when a second
+  TUI opens the conversation during a turn; the pill no longer stays on "working"
+  after the conversation is deleted, or lost to another pane; and typing on right
+  after Return in a new conversation no longer leaves the pane on the old one. A pane
+  where text was just deleted no longer takes a conversation because of a message sent
+  from another pane. `doctor` finds an opencode started as `opencode2` or through
+  `npx`, also with no `opencode` on the PATH, and no longer reports a second one in the
+  manager's session as having no conversation.
 - **Removing or opening a worktree no longer touches another folder's session.**
   Sessions went by the folder's name alone, so two folders with one name (or
   `app:0` and `app`, `a.b` and `a_b`) shared a session. The session's path is now

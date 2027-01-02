@@ -640,6 +640,20 @@ const settled = () => sleep(1500); // longer than a claim, and than a tick
 	ok("one that was there before is not the one typed on the home screen", () => assert.equal(chatOf("%5"), "ses_old"));
 	await home("ses_new", () => Date.now());
 	ok("a new one is", () => assert.equal(chatOf("%5"), "ses_new"));
+	// The box is empty after Return, and has text again when opencode reports the message.
+	x.route = { type: "home" };
+	x.input = "hi";
+	x.key("\r");
+	x.input = "";
+	x.key("o");
+	x.input = "o";
+	x.key("n");
+	x.input = "on";
+	service.created.ses_typed_on = Date.now();
+	x.show("ses_typed_on");
+	service.emit("session.inbox.enqueued", { sessionID: "ses_typed_on", inboxID: `msg_h${++line}`, item: { type: "user" } });
+	await until(() => chatOf("%5") === "ses_typed_on");
+	ok("also when the human has typed on by then", () => assert.equal(chatOf("%5"), "ses_typed_on"));
 	x.stop();
 }
 {
@@ -748,6 +762,136 @@ console.log("status");
 	await sleep(1200);
 	ok("another TUI's session does not count, and nothing is said twice", () => assert.equal(calls(), before));
 	await step("an event that was missed is made up for", "set ses_user", () => { x.status.ses_user = "running"; });
+	x.stop();
+}
+
+console.log("left behind by a turn (issue #168)");
+const reports = () => read("pill").trim().split("\n").filter(Boolean);
+{
+	// Another TUI opens the conversation during a turn, and so sends its environment.
+	const x = await start(MEMBER);
+	x.show("ses_user");
+	await until(() => chatOf("%5") === "ses_user");
+	process.env.WHOSE = "this";
+	x.parents.ses_sub = "ses_user";
+	x.run("ses_user");
+	x.status.ses_sub = "running";
+	x.service.environments.ses_user = x.service.environments.ses_sub = { WHOSE: "the other" };
+	const back = () => ["ses_user", "ses_sub"].map((id) => x.service.environments[id]?.WHOSE);
+	await until(() => back().every((w) => w === "this"));
+	ok("a running turn gets this pane's environment back, and so does a subagent's", () => assert.deepEqual(back(), ["this", "this"]));
+	x.end("ses_user");
+	x.status.ses_sub = "idle";
+	await sleep(1200);
+	x.service.environments.ses_user = { WHOSE: "the other" };
+	await sleep(1500);
+	ok("…and is left alone between turns", () => assert.equal(x.service.environments.ses_user.WHOSE, "the other"));
+	x.stop();
+}
+{
+	const x = await start(MEMBER);
+	x.show("ses_user");
+	await until(() => chatOf("%5") === "ses_user");
+	x.run("ses_user");
+	await until(() => reports().length);
+	x.route = { type: "home" };
+	x.service.emit("session.deleted", { sessionID: "ses_user" });
+	await until(() => reports().at(-1)?.startsWith("clear"));
+	ok("deleting the conversation during a turn clears the pill", () => assert.match(reports().at(-1), /^clear/));
+	await sleep(1500);
+	ok("…once", () => assert.equal(reports().length, 2));
+	x.stop();
+}
+{
+	// Another pane turns out to have it, as when both claimed it and it was settled late.
+	const x = await start(MEMBER);
+	x.show("ses_user");
+	await until(() => chatOf("%5") === "ses_user");
+	x.run("ses_user");
+	await until(() => reports().length);
+	setPane("%4", { session_name: "v", "@apex_role": "worker", "@apex_session": "mgr" });
+	record("members/v:%4.json", { agent_session_id: "ses_user" });
+	await until(() => reports().at(-1)?.startsWith("clear"), 12_000);
+	ok("so does losing it to another pane", () => assert.match(reports().at(-1), /^clear/));
+	x.stop();
+}
+{
+	// A turn starts while the claim is not settled yet.
+	const x = await start(MEMBER);
+	await sleep(300);
+	writeFileSync(join(LOG, "slow"), "");
+	x.show("ses_user");
+	await until(() => chatOf("%5") === "ses_user");
+	x.run("ses_user");
+	await sleep(100);
+	ok("nothing is reported for a conversation that is still being claimed", () =>
+		assert.deepEqual([reports(), Object.keys(x.service.environments)], [[], []]));
+	rmSync(join(LOG, "slow"));
+	await until(() => reports().length && x.service.environments.ses_user);
+	ok("…and it is once it is this pane's", () => {
+		assert.deepEqual(reports(), ["set ses_user"]);
+		assert.ok(x.service.environments.ses_user);
+	});
+	await settled(); // a tick that is under way goes on after stop()
+	x.stop();
+}
+
+// A message that another pane sent to `sessionID`, reported `ms` from now.
+const elsewhere = (service, sessionID, ms) => {
+	const realNow = Date.now;
+	Date.now = () => realNow() + ms;
+	service.emit("session.inbox.enqueued", { sessionID, inboxID: `msg_h${++line}`, item: { type: "user" } });
+	Date.now = realNow;
+};
+for (const [name, keys] of [
+	// What is in the box when a key gets there, and the key.
+	["deleted text and then a draft", [["", "a"], ["a", "\x7f"], ["", "x"], ["x"]]],
+	["a slash command and then a draft", [["/models", "\r"], ["", "\x1b"], ["", "d"], ["d"]]],
+	["deleted text and an empty box", [["", "a"], ["a", "\x7f"], [""]]],
+]) {
+	// The pane has a conversation of its own, and shows one that nobody has.
+	const x = await start(MEMBER);
+	x.show("ses_own");
+	await until(() => chatOf("%5") === "ses_own");
+	x.show("ses_shared");
+	await settled();
+	for (const [box, key] of keys) { x.input = box; if (key) x.key(key); }
+	elsewhere(x.service, "ses_shared", 3_000);
+	await settled();
+	ok(`${name}: a message from another pane takes nothing`, () => assert.equal(chatOf("%5"), "ses_own"));
+	x.stop();
+}
+{
+	// The event about a message from here can be late on a busy machine.
+	const x = await start(MEMBER);
+	x.show("ses_own");
+	await until(() => chatOf("%5") === "ses_own");
+	x.show("ses_shared");
+	await settled();
+	x.input = "hi";
+	x.key("\r");
+	x.input = "";
+	elsewhere(x.service, "ses_shared", 1_500);
+	await until(() => chatOf("%5") === "ses_shared");
+	ok("one from here that is reported 1.5 s after Return still counts", () => assert.equal(chatOf("%5"), "ses_shared"));
+	x.stop();
+}
+// Noticed without an event about the deletion, during a turn.
+for (const [name, delete_] of [
+	["before messages are fetched", (x) => x.service.gone.add("ses_user")],
+	["when a message is refused", (x) => x.service.failing.push({ name: "SessionNotFoundError" })],
+]) {
+	const x = await start(MEMBER);
+	x.show("ses_user");
+	await until(() => chatOf("%5") === "ses_user");
+	x.run("ses_user");
+	await until(() => reports().length);
+	delete_(x);
+	x.route = { type: "home" };
+	put("[apex from:mgr] to the deleted one");
+	await until(() => reports().at(-1)?.startsWith("clear"));
+	ok(`a deletion noticed ${name} clears the pill too`, () => assert.match(reports().at(-1), /^clear/));
+	await settled();
 	x.stop();
 }
 

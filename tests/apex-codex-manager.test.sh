@@ -60,9 +60,12 @@ case "$1" in
 		esac ;;
 	send-keys)    shift; print -r -- "$*" >> "$LOG/keys" ;;
 	# A paste, which tmux's guard finds in no mode.
-	load-buffer)  print -r -- "paste -- $(cat)" >> "$LOG/keys"; print pasted ;;
+	load-buffer)  print -r -- "paste -- $(cat)" >> "$LOG/keys"; print typed ;;
 	# tmux's guard on the Enter, which finds the cursor where it was.
-	if-shell)     print -r -- "-t $4 Enter" >> "$LOG/keys"; print sent ;;
+	if-shell)
+		[[ $6 == *' Enter ;'* ]] && print -r -- "-t $4 Enter" >> "$LOG/keys" \
+			|| print -r -- "${${6%% \;*}#send-keys }" >> "$LOG/keys"
+		print typed ;;
 esac
 exit 0
 STUB

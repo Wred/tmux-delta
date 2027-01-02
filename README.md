@@ -1166,8 +1166,8 @@ Checked against codex 0.180.0. Things to know:
   that box and take single keys. What apex types into codex is pasted, which those
   questions and approvals do not take for an answer. The Enter after it is a key, so
   tmux sends it only while the cursor is visible and where apex last saw it, which
-  it is not at those questions and approvals. A codex pane in copy mode or another tmux
-  mode is not typed into until it has left the mode.
+  it is not at those questions and approvals. A pane in a tmux mode is not typed into
+  either (below).
 - When neither way works, for another reason than a draft or a running turn, `doctor`
   says so and why, the event log gets one `watch-degraded`, and after three minutes
   the tmux clients of the manager show a message, once.
@@ -1279,9 +1279,17 @@ and says so, and a pair loop stays armed and tells the manager.
 
 A member without in-process delivery (codex when its conversation is closed or not
 known, or a Claude or pi that does not advertise it) gets `send` typed into its
-pane with `send-keys`, so it has to cope with whatever is already in that pane's
-input box:
+pane, so it has to cope with whatever is already in that pane's input box, and with
+the state of the pane itself:
 
+- **A pane in copy mode or another tmux mode is not typed into**, whatever runs in
+  it, and the mode is not left: somebody may be reading there. Keys would go to the
+  mode, where a letter can act on the pane list or open a prompt that `send` then
+  waits at. `send` fails and says why, so send again later. The watcher's nudge of a
+  manager comes with a later tick. A pair relay is not tried again by itself: the
+  loop is escalated as stuck, saying why, and `pair-resume` restarts it. `recover`
+  tries its nudge again for a while for codex and opencode, and otherwise says that
+  the member was not nudged.
 - **A codex pane is typed into only while its input box is there and empty.** codex
   draws its approval dialogs and menus with another caret and in many shapes, and
   Enter in one could approve a command. So unless apex recognises codex's own box,

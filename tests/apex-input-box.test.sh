@@ -28,6 +28,12 @@ eq()  { if [[ $2 == $3 ]]; then ok "$1"; else bad "$1" "expected: ${(qqq)2}
 
 source "$ROOT/scripts/tmux-apex.sh" >/dev/null 2>&1
 
+# The tmux() fakes below see what is typed as the `send-keys` it amounts to, their
+# pane being in no mode. Not through `$(…)`, which would lose what they count.
+_type_unless_mode() {
+	if (( $# > 3 )); then tmux send-keys -t "$1" -l -- "$(cat)"; else tmux ${=2}; fi
+}
+
 N=$'\xc2\xa0' E=$'\e'
 RULE=────────────────────────────────────────
 screen() { print -r -- "$1"$'\n'"$RULE"$'\n'"$2"$'\n'"$RULE"$'\n'"  ⏵⏵ auto mode on" }

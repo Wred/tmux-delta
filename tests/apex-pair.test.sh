@@ -46,8 +46,10 @@ mkdir -p "$BIN"
 # the caller is often the manager). Only the subset of tmux
 # that tmux-apex.sh actually calls is implemented — anything else is a
 # silent no-op, which is what a missing tmux feature looks like anyway.
+export FAKE_TYPING="${0:A:h}/lib/fake-typing.zsh"
 cat > "$BIN/tmux" <<'EOF'
 #!/usr/bin/env zsh
+source "$FAKE_TYPING"
 emulate -L zsh
 set -u
 
