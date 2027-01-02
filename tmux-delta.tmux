@@ -130,7 +130,10 @@ if [[ "$(tmux show-option -gqv @tmux_delta_keys 2>/dev/null)" == on ]]; then
   # Ask first, unless the script can tell that the active pane's worktree has
   # nothing to lose. It is found through TMUX_DELTA_SCRIPTS and gets the pane,
   # not its path: no path has to be quoted here, for tmux or for the shell.
-  _delta_keybind session_kill M-d "set-option -pqu @tmux_delta_kill_why ; if-shell 'sh \"\$TMUX_DELTA_SCRIPTS/tmux-safe-to-kill.sh\" #{pane_id}' kill-session \"confirm-before -p '#{?@tmux_delta_kill_why,#{@tmux_delta_kill_why},Could not check for uncommitted changes}, kill session? (y/n)' kill-session\""
+  # Only fixed text goes into a confirm-before or command-prompt, never a path or
+  # what git says: tmux 3.4 and 3.6 loop for ever on bytes that are not whole
+  # UTF-8, and every session of the server is lost.
+  _delta_keybind session_kill M-d "set-option -pqu @tmux_delta_kill_dirty ; if-shell 'sh \"\$TMUX_DELTA_SCRIPTS/tmux-safe-to-kill.sh\" #{pane_id}' kill-session \"confirm-before -p '#{?@tmux_delta_kill_dirty,Uncommitted changes,Could not check for uncommitted changes}, kill session? (y/n)' kill-session\""
   # Alt+x: remove the session and, for a linked worktree, the worktree
   # and its branch, as ctrl-x does in the picker (a root repo is deleted too,
   # once it has no worktrees). The session and path travel as options, see

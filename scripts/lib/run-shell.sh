@@ -26,10 +26,11 @@ DELTA_LOG_MAX=1000000
 # delta_log_trim <word> — sh that does that. <word> is the log, quoted for sh.
 # The lock keeps a second writer from moving the new log over the old one;
 # whoever does not get it goes on without waiting. A lock a minute old was left
-# by a writer that was killed.
+# by a writer that was killed. noclobber and not mkdir: that of uutils coreutils
+# can succeed for two at once (issue #143).
 delta_log_trim() {
 	local size="\$(2>/dev/null wc -c <$1)"
-	printf '%s' "if [ \"$size\" -gt $DELTA_LOG_MAX ] 2>/dev/null; then if mkdir $1.lock 2>/dev/null; then if [ \"$size\" -gt $DELTA_LOG_MAX ] 2>/dev/null; then mv -f $1 $1.old 2>/dev/null; fi; rmdir $1.lock 2>/dev/null; elif [ -n \"\$(find $1.lock -prune -mmin +1 2>/dev/null)\" ]; then rmdir $1.lock 2>/dev/null; fi; fi;"
+	printf '%s' "if [ \"$size\" -gt $DELTA_LOG_MAX ] 2>/dev/null; then if (set -C; : >$1.lock) 2>/dev/null; then if [ \"$size\" -gt $DELTA_LOG_MAX ] 2>/dev/null; then mv -f $1 $1.old 2>/dev/null; fi; rm -f $1.lock; elif [ -n \"\$(find $1.lock -prune -mmin +1 2>/dev/null)\" ]; then rm -f $1.lock; fi; fi;"
 }
 
 # delta_quiet <log> <label> <command> — <command> as an sh line that prints

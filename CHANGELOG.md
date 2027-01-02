@@ -8,17 +8,19 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - **A question before a delete says when it could not check for uncommitted
   changes, and why.** With a broken index, a `.git` that cannot be read or no git,
   `M-x`, `ctrl-x`, `M-d` and `gwtrm` asked as for a clean worktree, or, `M-d`, as
-  for a changed one. `M-d` killed a session without asking when its `.git`
-  directory could not be read. `reap`, also with `--force`, leaves a worktree that
-  cannot be checked. Reload tmux to get the new `M-d` question.
+  for a changed one. `M-d` says only that it could not check, not why. It killed a
+  session without asking when its `.git` directory could not be read or was
+  damaged. `reap`, also with `--force`, leaves a worktree that cannot be checked.
+  Reload tmux to get the new `M-d` question.
+- With `status.showUntrackedFiles=no`, a worktree with only new files no longer
+  counts as clean.
 - Deleting a root repo says when it could not check for commits that are on no
   remote, as with a broken branch. It asked as if there were none.
 - **The background logs have a size limit while tmux runs**, not only when the
   plugin loads: `run-shell.log`, `watch.log` and each manager's `run-shell.log`
   move to `.old` at 1 MB. The PR status daemon no longer keeps writing to a moved
   log.
-- A watcher that ends because its manager left apex mode, or on a hangup, removes
-  its `watch.pid`.
+- A watcher that ends because its manager left apex mode removes its `watch.pid`.
 - **With the `gh` that Ubuntu packages (2.46), the PR pill has its CI icon again.**
   It says what GitHub's own state says: a cancelled or failed run counts even when
   a later run of the same name passed.
@@ -177,12 +179,15 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   field is no longer shown as waiting for an answer.
 - **A message to a member whose session is renamed, or that is recovered, no longer
   gets lost when that hangs for a few seconds.** A second attempt now leaves the member
-  as it is, instead of going on beside the first one.
+  as it is, instead of going on beside the first one. And a status update that was held
+  up in that moment no longer brings back the member's old record, which could lose the
+  messages too.
 - `recover` brings a member whose agent has exited back in the session its pane is in.
   After a rename it could make a second session, under the old name.
 - When an agent comes back in a new pane and its member cannot be moved there yet
   (disk full, another move hanging), `recover` no longer offers a second agent and
-  `reap` no longer takes the member for dead. Its next hook or message check tries again.
+  `reap` no longer takes the member for dead. Its next hook or message check tries again,
+  and a paired review waits for that before it is reported as stuck.
 - **`reap` without `--force` keeps more that would be lost.** It waits for what
   ran in a member's pane to end, and what that wrote by then stays, with the
   branch and the record. A write after this last look can still be lost, unless

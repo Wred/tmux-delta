@@ -9030,7 +9030,7 @@ _cmd_watch() {
 	# Global: zsh runs a function's EXIT trap after its locals are gone, and this
 	# one is how the watcher ends when its manager does.
 	typeset -g _APEX_WATCH_PIDFILE=$pidfile
-	trap 'trap - EXIT; if [[ $(cat "$_APEX_WATCH_PIDFILE" 2>/dev/null) == $$ ]]; then rm -f "${_APEX_WATCH_PIDFILE:?}"; fi; print -r -- "$(date +%FT%T) watch: stopped (pid $$)"; exit 0' EXIT HUP INT TERM
+	trap 'trap - EXIT; if [[ $(cat "$_APEX_WATCH_PIDFILE" 2>/dev/null) == $$ ]]; then rm -f "${_APEX_WATCH_PIDFILE:?}"; fi; print -r -- "$(date +%FT%T) watch: stopped (pid $$)"; exit 0' EXIT INT TERM
 
 	# For the log: what comes after this line is this watcher's.
 	print -r -- "$(date +%FT%T) watch: running (pid $$) for $manager"

@@ -124,12 +124,6 @@ for i in {1..50}; do kill -0 $watcher 2>/dev/null || break; sleep 0.1; done
 eq "another's pid file stays" 1 "$(cat "$DIR/watch.pid" 2>&1)"
 rm -f "${DIR:?}/watch.pid"
 tmux set-option -t m @apex_role manager
-# And one that is hung up on.
-APEX_WATCH_INTERVAL=0.2 "$APEX" watch m >/dev/null 2>&1
-watcher=$(cat "$DIR/watch.pid")
-kill -HUP $watcher
-for i in {1..50}; do kill -0 $watcher 2>/dev/null || break; sleep 0.1; done
-[[ ! -e $DIR/watch.pid ]] && ok "nor after a hangup" || bad "nor after a hangup" "$(cat "$DIR/watch.pid")"
 
 # ── a watcher that cannot start ──────────────────────────────────────
 print "watcher that cannot start"
@@ -211,17 +205,17 @@ has_line "x failed with status 1" && ok "a failure after a rotation is in the lo
 
 # Writers at once, round after round: none waits, no line of a round is lost.
 lost=0
-for round in {1..15}; do
+for round in {1..60}; do
 	rm -f "${BIG:?}" "${BIG:?}.old"; fill
-	for w in {1..8}; do quietly "echo line-$w" & done
+	for w in {1..30}; do quietly "echo line-$w" & done
 	wait
-	(( $(cat "$BIG" "$BIG.old" | grep -c '^line-') == 8 )) || (( lost++ ))
+	(( $(cat "$BIG" "$BIG.old" | grep -c '^line-') == 30 )) || (( lost++ ))
 	(( $(size "$BIG.old") > 1000000 )) || (( lost++ ))
 done
-eq "8 writers, 15 times: every line and the old log are there" 0 $lost
+eq "30 writers, 60 times: every line and the old log are there" 0 $lost
 [[ ! -e $BIG.lock ]] && ok "and no lock is left" || bad "and no lock is left" "$BIG.lock"
 
-mkdir "$BIG.lock"; fill; quietly 'echo locked'
+print > "$BIG.lock"; fill; quietly 'echo locked'
 (( $(size "$BIG") > 1000000 )) && grep -q '^locked' "$BIG" && ok "a held lock is not waited for" \
 	|| bad "a held lock is not waited for" "$(size "$BIG")"
 touch -t 200001010000 "$BIG.lock"

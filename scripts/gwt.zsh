@@ -236,10 +236,11 @@ gwtrm() {
         return 2
       fi
     fi
-    local dirty=$(git -C "$dir" status --porcelain 2>/dev/null)
+    # Also where status.showUntrackedFiles is `no`: git would remove them.
+    local dirty=$(git -C "$dir" status --porcelain --untracked-files=normal 2>/dev/null)
     if [[ -n $dirty ]]; then
       echo "Warning: worktree has uncommitted changes:"
-      git -C "$dir" status --short
+      git -C "$dir" status --short --untracked-files=normal
       echo
       # -f skips this too. It used to prompt regardless, which meant a caller
       # with no tty (tmux-apex.sh's `reap`) hit a `read` that could not succeed,

@@ -800,8 +800,8 @@ _delete_session() {
 			# symlink that fits a row can lead to one.
 			wt_root=$(git -C "$session_path" rev-parse --show-toplevel 2>/dev/null && print -n x)
 			wt_root=${wt_root%$'\n'x}
-			# git answers for the repository around a .git it cannot read.
-			! delta_git_unreadable "$session_path" >/dev/null || wt_root=""
+			# git answers for the repository around a .git it cannot read or use.
+			! delta_git_dot "$session_path" || [[ -z $wt_root || $DELTA_GIT_DOT -ef $wt_root ]] || wt_root=""
 			local check_path=${wt_root:-$session_path}
 			if [[ $check_path == *$'\n'* ]]; then
 				print -r -- "Not deleting ${(qqqq)check_path}: a folder with a newline in its name could be taken for another. Delete it by hand."
@@ -939,7 +939,7 @@ _delete_root() {
 	delta_git_changes "$root" || checked=$?
 	if (( checked == 1 )); then
 		echo "Warning: repo has uncommitted changes:"
-		git -C "$root" status --short
+		git -C "$root" status --short --untracked-files=normal
 		echo
 	elif (( checked )); then
 		_say_unchecked
@@ -1038,9 +1038,10 @@ _delete_wt() {
 	[[ ! -d $wt_path ]] || delta_git_changes "$wt_path" || checked=$?
 	if (( checked == 1 )); then
 		echo "Warning: worktree has uncommitted changes:"
-		git -C "$wt_path" status --short
+		git -C "$wt_path" status --short --untracked-files=normal
 		echo
-	elif (( checked )); then
+	# git knows of no repository: a bare one has its .git, and nothing to check.
+	elif (( checked == 3 )) || { (( checked == 2 )) && [[ ! -e $wt_path/.git ]] }; then
 		_say_unchecked
 		# The yes below is nobody's (`reap`), so it is not one to this.
 		if [[ -n ${TMUX_DELTA_ASSUME_YES:-} ]]; then

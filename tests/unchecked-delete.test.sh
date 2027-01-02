@@ -131,6 +131,90 @@ if (( UID != 0 )); then
 	hasnt "which is not offered for delete" "Delete repo" "$out"
 fi
 
+# A .git that git passes over: it says there is no repository, or, inside one,
+# answers for the one around it.
+print "a damaged .git"
+mkrepo "$TMPROOT/hurt"; : > "$TMPROOT/hurt/.git/HEAD"; : > "$TMPROOT/hurt/new"
+out=$(picker clean --delete-session "session:x:$TMPROOT/hurt")
+has "is not taken for no repository" "$UNSURE: not a git repository" "$out"
+mkrepo "$TMPROOT/holds"; print 'in/' > "$TMPROOT/holds/.git/info/exclude"
+mkrepo "$TMPROOT/holds/in"; : > "$TMPROOT/holds/in/.git/HEAD"; : > "$TMPROOT/holds/in/new"
+out=$(picker clean --delete-session "session:x:$TMPROOT/holds/in")
+has "nor for the clean one around it" "$UNSURE: git does not answer for $TMPROOT/holds/in/.git" "$out"
+hasnt "which is not offered for delete" "Delete repo" "$out"
+
+# result <dir> — what delta_git_changes says, and why.
+source "$REPO/scripts/lib/git-changes.sh"
+result() { delta_git_changes "$1"; print -r -- "$? $DELTA_GIT_WHY" }
+
+print "a bare repository has nothing to check"
+git init -q --bare "$TMPROOT/bare.git"
+eq "a bare repository" "2 " "$(result "$TMPROOT/bare.git")"
+mkdir "$TMPROOT/proj"; git clone -q --bare "$TMPROOT/clean" "$TMPROOT/proj/.bare" 2>/dev/null
+print 'gitdir: ./.bare' > "$TMPROOT/proj/.git"
+eq "a project folder around .bare" "2 " "$(result "$TMPROOT/proj")"
+out=$(picker clean --delete-here x "$TMPROOT/proj")
+hasnt "M-x says nothing about a check there" "$UNSURE" "$out"
+has "inside a .git directory is not bare" "3 " "$(result "$TMPROOT/clean/.git")"
+
+print "a warning that says nothing about the files"
+make warned
+print '[core]\n\tfsyncObjectFiles = true' > "$HOME/.gitconfig"
+has "git does warn" "warning:" "$(git -C "$TMPROOT/warned-wt" status --porcelain 2>&1)"
+eq "a clean worktree stays clean" "0 " "$(result "$TMPROOT/warned-wt")"
+: > "$TMPROOT/warned-wt/new"
+eq "and a dirty one dirty" "1 " "$(result "$TMPROOT/warned-wt")"
+rm -f "${TMPROOT:?}/warned-wt/new"
+# In the repository, as the popup of a pane there is.
+out=$(cd "$TMPROOT/warned" && TMUX_DELTA_ASSUME_YES=1 TMUX_DELTA_KEEP_SESSION=1 TMUX_DELTA_KEEP_CHANGES=1 picker clean --delete-wt "wt:$TMPROOT/warned-wt")
+[[ ! -d $TMPROOT/warned-wt ]] && ok "and reap removes it" || bad "and reap removes it" "$out"
+rm -f "${HOME:?}/.gitconfig"
+if (( UID != 0 )); then
+	make shut; mkdir "$TMPROOT/shut-wt/d"; : > "$TMPROOT/shut-wt/d/f"; chmod 000 "$TMPROOT/shut-wt/d"
+	has "a folder git cannot open is not clean" "3 warning: could not open directory" "$(result "$TMPROOT/shut-wt")"
+	chmod 755 "$TMPROOT/shut-wt/d"
+fi
+
+print "status.showUntrackedFiles=no"
+make hidden; : > "$TMPROOT/hidden-wt/new"
+git -C "$TMPROOT/hidden" config status.showUntrackedFiles no
+eq "new files only are changes" "1 " "$(result "$TMPROOT/hidden-wt")"
+out=$(picker clean --delete-wt "wt:$TMPROOT/hidden-wt")
+has "and they are listed" "?? new" "$out"
+
+# ── the user's own shell ─────────────────────────────────────────────
+print "in a shell with hooks, functions and options of its own"
+make own
+cat > "$TMPROOT/own.zsh" <<'ZSH'
+chpwd() { print NOISE }
+cd() { builtin cd "$@" && print NOISE }
+git() { print NOISE >&2; command git "$@" }
+tr() { print NOISE }
+printf() { print NOISE }
+alias tr='print NOISE' printf='print NOISE'
+source "$1/scripts/gwt.zsh"
+setopt ksh_arrays sh_word_split
+delta_git_changes "$2"; print -r -- "clean $?"
+delta_git_changes "$3"; print -r -- "unsure $? $DELTA_GIT_WHY"
+ZSH
+# What gwtrm runs besides the check has always gone through the user's functions.
+cat > "$TMPROOT/hooks.zsh" <<'ZSH'
+chpwd() { print NOISE }
+cd() { builtin cd "$@" && print NOISE }
+source "$1/scripts/gwt.zsh"
+cd "$3" >/dev/null && gwtrm "$2"
+ZSH
+mkrepo "$TMPROOT/own broken"; spoil broken "$TMPROOT/own broken"
+out=$(timeout 20 zsh -f "$TMPROOT/own.zsh" "$REPO" "$TMPROOT/own-wt" "$TMPROOT/own broken" 2>&1)
+rc=$?
+(( rc != 124 )) && ok "nothing loops" || bad "nothing loops" "$out"
+has "a clean worktree is clean" "clean 0" "$out"
+has "a broken one says why" "unsure 3 .git/index: index file smaller than expected" "$out"
+out=$(timeout 20 zsh -f "$TMPROOT/hooks.zsh" "$REPO" "$TMPROOT/own-wt" "$TMPROOT/own" 2>&1)
+rc=$?
+# With no terminal, read takes that for a no.
+(( rc != 124 )) && has "gwtrm gets to its question and an answer" "Aborted." "$out" || bad "gwtrm does not loop" "$out"
+
 # ── at a terminal: a root repo, and Enter ────────────────────────────
 print "a root repo with a broken index, asked at a terminal"
 mkrepo "$TMPROOT/root"; spoil broken "$TMPROOT/root"
@@ -180,10 +264,11 @@ for s in ${(u)${(f)"$(grep -o '[A-Za-z0-9_-]*\.sh' "$REPO/tmux-delta.tmux")"}}; 
 	chmod +x "$PLUGIN/scripts/$s"
 done
 cp "$REPO/scripts/tmux-safe-to-kill.sh" "$PLUGIN/scripts/"
+server=$(tmux display-message -p '#{pid}')
 tmux set-option -g detach-on-destroy off
 tmux set-option -g @tmux_delta_keys on
 "$PLUGIN/tmux-delta.tmux" >/dev/null 2>&1
-"$REAL_TMUX" -S "$OUTER" -f /dev/null new-session -d -x 250 -y 40 "env -u TMUX '$REAL_TMUX' -S '$SOCK' attach -t main"
+"$REAL_TMUX" -S "$OUTER" -f /dev/null new-session -d -x 80 -y 40 "env -u TMUX '$REAL_TMUX' -S '$SOCK' attach -t main"
 for i in {1..50}; do [[ -n $(tmux list-clients) ]] && break; sleep 0.1; done
 client=$(tmux list-clients -F '#{client_name}')
 alive() { tmux has-session -t "=$1" 2>/dev/null }
@@ -197,7 +282,7 @@ kill_key() {
 	for i in {1..50}; do
 		alive $1 || return 0
 		screen=$("$REAL_TMUX" -S "$OUTER" capture-pane -p)
-		[[ $screen != *'kill session? (y/n)'* ]] || { print -r -- ${(M)${(f)screen}:#*kill session*}; return 0 }
+		[[ $screen != *'kill session?'* ]] || { print -r -- ${(M)${(f)screen}:#*kill session*}; return 0 }
 		sleep 0.1
 	done
 }
@@ -210,18 +295,51 @@ keep() {
 for kind in ${KINDS:#nogit}; do
 	make "key-$kind"; spoil $kind "$TMPROOT/key-$kind-wt"
 	out=$(kill_key $kind "$TMPROOT/key-$kind-wt")
-	has "$kind: says it could not check" "$UNSURE (" "$out"
-	has "$kind: says why" "$(why $kind)" "$out"
+	has "$kind: says it could not check, all of it in 80 columns" "$UNSURE, kill session? (y/n)" "$out"
 	keep $kind
 done
 if (( UID != 0 )); then
 	mkrepo "$TMPROOT/key-root"; chmod 000 "$TMPROOT/key-root/.git"
 	out=$(kill_key rootdir "$TMPROOT/key-root")
-	has "an unreadable .git directory is not a clean one" "$UNSURE (cannot read " "$out"
+	has "an unreadable .git directory is not a clean one" "$UNSURE, kill session?" "$out"
 	keep rootdir
 fi
 
+mkrepo "$TMPROOT/key-hurt"; : > "$TMPROOT/key-hurt/.git/HEAD"
+has "a damaged .git asks" "$UNSURE, kill session?" "$(kill_key hurt "$TMPROOT/key-hurt")"
+keep hurt
+kill_key bare "$TMPROOT/bare.git" >/dev/null
+alive bare && bad "bare: killed without a question" "still there" || ok "bare: killed without a question"
+
+# tmux 3.4 and 3.6 never answer again once a prompt holds half a character, so
+# no path may get into one. By the time limit, if one did.
+print "session_kill with bytes that are not whole UTF-8 in the path"
+# An unreadable .git, whose reason would name the folder, where the user is not
+# root; else a broken index.
+typeset -a odd=($'caf\351' "x${(l:90::ü:)}")
+n=0
+for name in $odd; do
+	(( n++ ))
+	mkrepo "$TMPROOT/$name"; spoil ${${(M)KINDS:#unreadable}:-broken} "$TMPROOT/$name"
+	tmux new-session -d -s odd$n -c "$TMPROOT/$name" 'sleep 300'
+	tmux switch-client -c "$client" -t "=odd$n"
+	sleep 0.5
+	timeout 5 "$REAL_TMUX" -S "$SOCK" send-keys -K -c "$client" M-d
+	sleep 1
+	if timeout 5 "$REAL_TMUX" -S "$SOCK" display-message -p alive >/dev/null; then
+		ok "path $n: the server still answers"
+		has "path $n: and asks" "$UNSURE, kill session?" "$(timeout 5 "$REAL_TMUX" -S "$OUTER" capture-pane -p)"
+		tmux send-keys -K -c "$client" Enter
+		sleep 0.3
+	else
+		bad "path $n: the server still answers" "it hangs"
+		kill -9 "$server"
+		exit 1
+	fi
+done
+
 make key-dirty; : > "$TMPROOT/key-dirty-wt/new"
+git -C "$TMPROOT/key-dirty" config status.showUntrackedFiles no
 out=$(kill_key dirty "$TMPROOT/key-dirty-wt")
 has "dirty: says so" "Uncommitted changes, kill session?" "$out"
 hasnt "dirty: nothing about a check" "$UNSURE" "$out"
@@ -242,7 +360,7 @@ mv "$TMPROOT/aside" "$PLUGIN/scripts/tmux-safe-to-kill.sh"
 
 tmux set-environment -g PATH "$TMPROOT/nogit"
 out=$(kill_key without_git "$TMPROOT/key-clean-wt")
-has "no git: says why" "$UNSURE (git was not found)" "$out"
+has "no git: says it could not check" "$UNSURE, kill session?" "$out"
 keep without_git
 
 print
