@@ -1857,7 +1857,7 @@ safe direction and self-heals in one round-trip.
 | Command | Description |
 |---------|-------------|
 | `gwta <branch>` | Create worktree for branch (creates if new, checks out if exists) |
-| `gwtrm [-f] <path-or-branch>` | Remove worktree and delete branch. By branch name it removes only the folder `gwta` would have made; for a worktree anywhere else, pass its path |
+| `gwtrm [-f] <path-or-branch>` | Remove worktree and delete branch. By branch name it removes only the folder `gwta` would have made; for a worktree anywhere else, pass its path. `main`, `master` and the default branch are never deleted |
 | `gwtl` | List all worktrees |
 | `gwtp` | Prune stale worktree refs |
 
