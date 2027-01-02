@@ -2128,7 +2128,7 @@ _cmd_authority() {
 	print "repo key : $rkey"
 	print "authority: $(apex_authority_describe "$ans" "$sans")"
 	$answered || print "           (never answered for this repo — the default stands)"
-	print "           $(apex_auto_reap_describe "$rans" "$confirmed")"
+	print "           $(apex_auto_reap_describe "$(apex_authority_reap_state "$rkey")" "$confirmed")"
 	print "           $(apex_confirmed_describe "$confirmed")"
 	print "change   : ${SELF##*/} authority --ask   (in a shell: every setting at once)"
 	print "recorded : $(APEX_AUTHORITY_FILE)"
@@ -2267,7 +2267,7 @@ _cmd_init() {
 	# worse than none. So: an explicit --merge wins, an answered repo is left
 	# alone, a terminal is asked right here, and anything else gets a popup on the
 	# person's own client, which init does not wait for.
-	local rkey rans rself rreap confirmed=false asked=""
+	local rkey rans rself rreap=unset confirmed=false asked=""
 	rkey=$(apex_repo_key "$main") || rkey=""
 	if [[ -n $rkey ]]; then
 		if [[ -n $grant ]]; then
@@ -2285,12 +2285,11 @@ _cmd_init() {
 		fi
 		rans=$(apex_authority_get "$rkey")
 		rself=$(apex_authority_get "$rkey" self_review)
-		rreap=$(apex_authority_get "$rkey" auto_reap)
+		rreap=$(apex_authority_reap_state "$rkey")
 		apex_authority_confirmed "$rkey" && confirmed=true
 	else
 		rans=no
 		rself=no
-		rreap=no
 	fi
 
 	tmux refresh-client -S 2>/dev/null
@@ -5749,7 +5748,9 @@ _cmd_status() {
 		"$(_apex_status_authority "$manager" self_review)")"
 	local confirmed
 	confirmed=$(_apex_status_confirmed "$manager")
-	print "           $(apex_auto_reap_describe "$(_apex_status_authority "$manager" auto_reap)" "$confirmed")"
+	local repo rreap=unknown
+	repo=$(_apex_authority_repo "$manager") && rreap=$(apex_authority_reap_state "$(apex_repo_key "$repo" 2>/dev/null)")
+	print "           $(apex_auto_reap_describe "$rreap" "$confirmed")"
 	print "           $(apex_confirmed_describe "$confirmed")"
 	if (( ${#rows} == 0 )); then
 		print "\nNo members yet. Spawn one with: ${SELF##*/} spawn --issue N"
@@ -9011,7 +9012,7 @@ _cmd_doctor() {
 	auth_line="Merge authority: $(apex_authority_describe "$ans" "$self")"
 	local confirmed=false rreap=unknown
 	if [[ -n $akey ]]; then
-		rreap=$(apex_authority_get "$akey" auto_reap)
+		rreap=$(apex_authority_reap_state "$akey")
 		apex_authority_confirmed "$akey" && confirmed=true
 	fi
 	auth_line+=$'\n  '"$(apex_auto_reap_describe "$rreap" "$confirmed")"

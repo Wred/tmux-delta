@@ -352,13 +352,33 @@ apex_authority_describe() {
 	esac
 }
 
-# apex_auto_reap_describe <yes|no|unknown> <confirmed true|false>
+# apex_authority_reap_state <repo-key> — what is stored about auto-reap, for the
+# wording: `on`, `off`, `legacy` (an answer from before the setting, which counts
+# as on) or `unset`. apex_authority_get says what applies.
+apex_authority_reap_state() {
+	setopt localoptions no_err_return
+	local f v
+	f=$(APEX_AUTHORITY_FILE)
+	[[ -n $1 && -r $f ]] || { print -r -- unset; return 0 }
+	v=$(jq -r --arg k "$1" \
+		'.grants[$k] // {}
+		 | if (.merge | type) != "boolean" then "unset"
+		   elif has("auto_reap") | not then "legacy"
+		   elif .auto_reap == true then "on"
+		   elif .auto_reap == null then "unset"
+		   else "off" end' "$f" 2>/dev/null) || v=unset
+	print -r -- "${v:-unset}"
+}
+
+# apex_auto_reap_describe <state, or unknown> <confirmed true|false>
 apex_auto_reap_describe() {
-	case "$1:$2" in
-		yes:true) print -r -- "auto-reap: ON after a merge" ;;
-		yes:*)    print -r -- "auto-reap: ON after a merge (not confirmed: the stored answer says nothing about it)" ;;
-		no:true)  print -r -- "auto-reap: OFF — reap only when the user asks" ;;
-		*)        print -r -- "auto-reap: not set — ask the user before reaping" ;;
+	local note=""
+	[[ $2 == true ]] || note=" (not confirmed)"
+	case "$1" in
+		on)     print -r -- "auto-reap: ON after a merge$note" ;;
+		legacy) print -r -- "auto-reap: ON after a merge (not confirmed: the stored answer says nothing about it)" ;;
+		off)    print -r -- "auto-reap: OFF — reap only when the user asks$note" ;;
+		*)      print -r -- "auto-reap: not set — ask the user before reaping" ;;
 	esac
 }
 

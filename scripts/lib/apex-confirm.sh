@@ -21,7 +21,7 @@ _apex_confirm_marker() {
 _apex_confirm_open() {
 	local pid=""
 	[[ -r $1 ]] && pid=$(<"$1")
-	[[ $pid == <1-> && $(ps -o args= -p "$pid" 2>/dev/null) == *_confirm-popup* ]]
+	[[ $pid == <1-> && $(ps -ww -o args= -p "$pid" 2>/dev/null) == *_confirm-popup* ]]
 }
 
 # _apex_worker_permissions <agent> — what a worker may do without asking.
@@ -125,7 +125,7 @@ apex_confirm_ask() {
 		  self_review:($s == "yes"), auto_reap:($r == "yes"), source:"prompt"}')"
 	print ""
 	print -r -- "Saved: $(apex_authority_describe "$merge" "$self")"
-	print -r -- "$(apex_auto_reap_describe "$reap" true)"
+	print -r -- "$(apex_auto_reap_describe "$([[ $reap == yes ]] && print on || print off)" true)"
 	print -r -- "Change it with '${SELF##*/} authority --ask' in a shell."
 }
 

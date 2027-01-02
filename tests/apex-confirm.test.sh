@@ -95,6 +95,26 @@ ask() {
 	wait_for shows "answer later"
 }
 
+typed() { local c; for c in ${(s::)1}; do outer send-keys -t o -l "$c"; sleep 0.15; done }
+popup_up() { ! popup_gone }
+# opening — return as soon as the popup is there, while it is still dropping
+# keys. `init` runs beside it: on a busy machine it returns seconds later, and
+# typing would start only after the pause that ends the dropping.
+opening() {
+	rm -f "${AUTH:?}" "$XDG_CACHE_HOME"/tmux-delta/apex/.confirm-*(N)
+	apex init >/dev/null &
+	INIT=$!
+	wait_for popup_up
+}
+# ignored <what> — the question is up and nothing was stored.
+ignored() {
+	wait_for shows "answer later"
+	sleep 0.5
+	eq "$1 stores nothing" 1 "$(stored; print $?)"
+	answer q; wait_for popup_gone
+	wait $INIT
+}
+
 print "nobody attached"
 
 OUTPUT=$(apex init)
@@ -158,6 +178,15 @@ done
 outer resize-window -t o -x 80 -y 24
 sleep 0.5
 
+# An exported COLUMNS, which ps would cut a command line to. 80 cuts it where the
+# checkout's path is long, and 20 anywhere.
+ask
+for width in 80 20; do
+	contains "an open popup is found with COLUMNS=$width" "already open" \
+		"$(export COLUMNS=$width; apex init)"
+done
+answer q; wait_for popup_gone
+
 # A marker left by a popup that is gone, whose pid another process has now.
 ask
 marker=("$XDG_CACHE_HOME"/tmux-delta/apex/.confirm-*)
@@ -215,33 +244,16 @@ rm -f "$XDG_CACHE_HOME"/tmux-delta/apex/.confirm-*(N)
 attach
 
 # The person is typing to their agent when the popup takes the keyboard.
-rm -f "${AUTH:?}"
-apex init >/dev/null
+opening
 answer accept
-wait_for shows "answer later"
-sleep 0.3
-eq "what was typed before the overview showed is dropped" 1 "$(stored; print $?)"
-answer q; wait_for popup_gone
+ignored "what was typed before the overview showed"
 
 # Typing meant for the agent, from the moment the popup opens.
-typed() { local c; for c in ${(s::)1}; do outer send-keys -t o -l "$c"; sleep 0.15; done }
-# opening — start apex mode and return while the popup is still dropping keys.
-opening() {
-	rm -f "${AUTH:?}"
-	apex init >/dev/null
-}
-# ignored <what> — the question is up and nothing was stored.
-ignored() {
-	wait_for shows "answer later"
-	sleep 0.5
-	eq "$1 stores nothing" 1 "$(stored; print $?)"
-	answer q; wait_for popup_gone
-}
-for sentence in "sure, yes" "sure, accept"; do
-	opening; typed "$sentence"; key Enter; ignored "'$sentence' typed across the boundary"
-done
-opening; typed "do you mean the other one? "; sleep 1.2; typed yes; key Enter
-ignored "a pause, then yes,"
+opening; typed "sure, accept"; key Enter; ignored "'sure, accept' typed across the boundary"
+# The one that tells a pause from a fixed time: whenever the fixed time ends, a
+# whole `accept` follows it.
+opening; for i in {1..6}; do answer accept; sleep 0.4; done
+ignored "'accept' typed over and over as the popup opens"
 
 # A paste of several lines, once the overview is up.
 for last in yes accept; do

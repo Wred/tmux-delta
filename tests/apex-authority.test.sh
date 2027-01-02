@@ -447,6 +447,18 @@ apex authority --auto-reap no >/dev/null
 eq "…nor is an older answer after one is turned off" false/true \
 	"$(j "$(apex authority --json)" .confirmed)/$(j "$(apex authority --json)" .merge)"
 
+# The wording tells what is stored.
+rm -f "$AUTH_FILE"
+apex authority --revoke >/dev/null
+contains "never set: says so"            "auto-reap: not set" "$(apex authority)"
+apex authority --auto-reap no >/dev/null
+contains "turned off by an agent: OFF"   "auto-reap: OFF — reap only when the user asks (not confirmed)" "$(apex authority)"
+apex authority --grant --auto-reap yes >/dev/null
+apex authority --revoke >/dev/null
+contains "on and unconfirmed: ON"        "auto-reap: ON after a merge (not confirmed)" "$(apex authority)"
+print -r -- '{"grants":{"github.com/wred/tmux-delta":{"merge":true}}}' > "$AUTH_FILE"
+contains "an older answer: says nothing" "the stored answer says nothing about it" "$(apex authority)"
+
 # The third setting, read back.
 rm -f "$AUTH_FILE"
 eq "unanswered: auto-reap is not on"     no "$(apex_authority_get "$KEY" auto_reap)"
