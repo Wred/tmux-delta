@@ -95,11 +95,14 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   name alone, so you got a new branch from the default one, or a branch of your own
   with the same name. Now the worktree is at the PR's head commit, in a branch
   `fork-pr-<number>`, or the picker says why not and opens nothing. Worktrees that were
-  made for such a PR before are left as they are; remove them yourself.
+  made for such a PR before are left as they are; remove them yourself. The same goes
+  for a PR from a branch of `upstream`, if your `origin` is your own fork.
+- When a PR's branch is opened and the worktree doesn't have the PR's head commit, the
+  picker says so. Your branch can be older, or the PR's can be deleted on GitHub.
 - **Security: nothing of a fork runs because you open its PR.** Git hooks, filters and
   `.envrc` are off in that worktree, and the editor and the agent start only after you
   say yes there. Claude Code, codex and opencode can run what a folder brings without
-  asking. See "Pull requests from a fork" in the README.
+  asking. See "Pull requests from another repository" in the README.
 - **The picker goes by a PR's number, not its branch.** One whose branch is named like
   a number, or like another PR's branch, was taken for the other one. The mark for an
   open session had the same problem.

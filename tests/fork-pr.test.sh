@@ -57,6 +57,8 @@ cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env zsh
 case "$1 $2" in
 	'auth status') exit 0 ;;
+	# A repo that was renamed is found by its old name too.
+	'repo view') [[ $3 != github.com/acme/was ]] || print acme/app; exit ;;
 	'pr list') pick='map(select(.state == "OPEN"))' ;;
 	'pr view')
 		n=$3
@@ -339,7 +341,7 @@ enter 47 >/dev/null
 eq "opens in its own branch" "patch" "$(git -C "$REPO-patch" branch --show-current 2>&1)"
 eq "which tracks origin's" "origin/patch" "$(git -C "$REPO-patch" rev-parse --abbrev-ref '@{u}' 2>&1)"
 eq "with the .envrc of the main worktree" "$(<"$REPO/.envrc")" "$(cat "$REPO-patch/.envrc" 2>&1)"
-shows app-patch "is from a fork" 20 2>/dev/null && bad "and no question" "it asks" || ok "and no question"
+shows app-patch "[y/N]" 20 2>/dev/null && bad "and no question" "it asks" || ok "and no question"
 rm -f "${T:?}/hit-"*(N)
 
 # ─── an older direnv ──────────────────────────────────────────────────────────
@@ -369,7 +371,7 @@ nothing_ran "that"
 rm -f "${T:?}/direnv/whitelist" "${T:?}/direnv/old"
 git config extensions.worktreeConfig true
 git config --worktree filter.mine.clean tools/filter
-refused "git goes by another config" "in which nothing of the fork runs" 30
+refused "git goes by another config" "in which nothing of it runs" 30
 nothing_ran "that"
 git config --worktree --unset filter.mine.clean
 git config --unset extensions.worktreeConfig
@@ -393,7 +395,7 @@ print -r -- $'select\npr:999' >"$T/fzf-out"
 has "no such PR" "could not read PR #999" "$(picker)"
 on_github 30 theirs
 before=$(all_there)
-has "an unattended spawn" "is from a fork" "$(picker --spawn-pr-review 30 no-switch)"
+has "an unattended spawn" "is from another repository than origin" "$(picker --spawn-pr-review 30 no-switch)"
 eq "opens nothing" "$before" "$(all_there)"
 
 print "\nreviewing all that are ready"
@@ -420,6 +422,44 @@ enter 28 >/dev/null
 eq "a PR of one's own opens in its branch" "patch" "$(git -C "$T/own/app-patch" branch --show-current 2>&1)"
 enter 45 >/dev/null
 eq "another's comes from upstream" "$(head_of 45)" "$(git -C "$T/own/app-fork-pr-45" rev-parse HEAD 2>&1)"
+# In upstream itself, which is not another repo for the PR, but is for origin.
+git -C "$FORK" checkout -q -b in-upstream main
+git -C "$FORK" commit -q --allow-empty -m "in upstream"
+on_github 27 in-upstream; pr 27 feat acme/app
+tmux kill-session -t "=app-feat:"
+on_github 26 in-upstream; pr 26 only-upstream acme/app
+enter 27 >/dev/null
+eq "one from a branch of upstream, with a name that origin has too" "$(head_of 27)" "$(git -C "$T/own/app-fork-pr-27" rev-parse HEAD 2>&1)"
+enter 26 >/dev/null
+eq "or has not" "$(head_of 26)" "$(git -C "$T/own/app-fork-pr-26" rev-parse HEAD 2>&1)"
+eq "and no branch of that name is made" "" "$(git for-each-ref refs/heads/feat refs/heads/only-upstream)"
+has "its row is marked" $'pr:27\t\e[33m' "$(picker --list-prs)"
+tmux kill-session -t "=app-fork-pr-27:"; git worktree remove --force "$T/own/app-fork-pr-27"
+has "an unattended spawn for it" "PR #27 is from another repository than origin" "$("$SCRIPTS/tmux-picker.sh" --spawn-pr-review 27 no-switch 2>&1 >/dev/null </dev/null)"
+
+print "\na repo that was renamed since it was cloned"
+ln -s app.git "$T/hub/acme/was.git"
+git clone -q "$T/hub/acme/was.git" "$T/renamed/was" 2>/dev/null
+cd "$T/renamed/was"
+enter 47 >/dev/null
+eq "its PR opens in its own branch" "patch" "$(git -C "$T/renamed/was-patch" branch --show-current 2>&1)"
+has "and the row is marked" $'pr:47\t\e[33m' "$(picker --list-prs)"
+
+print "\na pull request of the repo itself, whose branch here is not at its head"
+PATCH=$T/renamed/was-patch
+has_not_head="PR #47's head commit, "
+lacks "one that is says nothing" "$has_not_head" "$(enter 47)"
+git -C "$PATCH" commit -q --allow-empty -m mine
+lacks "nor one with a commit on top" "$has_not_head" "$(enter 47)"
+git -C "$PATCH" reset -q --hard HEAD~
+on_github 47 in-upstream; pr 47 patch acme/app
+has "one that is behind says so" "$has_not_head${$(head_of 47)[1,12]}, is not in this worktree" "$(enter 47)"
+eq "and stays" "$(git rev-parse main)" "$(git -C "$PATCH" rev-parse HEAD)"
+git -C "$PATCH" pull -q --ff-only origin refs/pull/47/head 2>/dev/null
+eq "the command it names gets it" "$(head_of 47)" "$(git -C "$PATCH" rev-parse HEAD)"
+on_github 25 in-upstream; pr 25 deleted acme/app
+has "and so does one whose branch is gone from GitHub" "PR #25's head commit, " "$(enter 25)"
+has "also to apex" "PR #25's head commit, " "$("$SCRIPTS/tmux-picker.sh" --spawn-pr-review 25 no-switch 2>&1 >/dev/null </dev/null)"
 cd "$REPO"
 
 # ─── and away with it ─────────────────────────────────────────────────────────

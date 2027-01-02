@@ -813,7 +813,7 @@ print "\napex spawn into an existing session"
 cat > "$BIN/gh" <<'EOF'
 #!/bin/sh
 case "$*" in
-	*"pr view 43 "*) echo '{"number":43,"headRefName":"fix-issue-42","headRefOid":"0123456789012345678901234567890123456789","isCrossRepository":false,"url":"https://x/o/r/pull/43"}' ;;
+	*"pr view 43 "*) echo '{"number":43,"headRefName":"fix-issue-42","headRefOid":"0123456789012345678901234567890123456789","headRepository":{"name":"r"},"headRepositoryOwner":{"login":"o"},"url":"https://x/o/r/pull/43"}' ;;
 	*) echo "" ;;
 esac
 EOF
@@ -821,6 +821,8 @@ cat > "$BIN/git" <<EOF
 #!/bin/sh
 case "\$*" in
 	*"worktree list"*) printf 'worktree %s\\nHEAD 0\\nbranch refs/heads/%s\\n\\n' "$WT" fix-issue-42 ;;
+	*"remote get-url origin"*) echo https://x/o/r.git ;;
+	*"merge-base --is-ancestor"*) exit 0 ;;
 	*) exit 1 ;;
 esac
 EOF

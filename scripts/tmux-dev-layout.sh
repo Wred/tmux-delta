@@ -76,8 +76,8 @@ source "${SELF:h}/lib/fork-pr.sh"
 local fork_pr
 if fork_pr=$(delta_fork_pr "$PWD"); then
 	print "
-PR #$fork_pr is from a fork: somebody else wrote what is in this folder. None of it has
-run yet. Git hooks and .envrc are off here. But a coding agent, and some editors, can
+PR #$fork_pr is from another repository than your origin, such as a fork: somebody else
+wrote what is in this folder. None of it has run yet. Git hooks and .envrc are off here. But a coding agent, and some editors, can
 run hooks, plugins or MCP servers from the folder as soon as they start, and the agent
 may not ask you first. Look at the changes before you say yes."
 	if [[ -n $apex_session ]] || ! read -q "?Start the editor and the agent here? [y/N] "; then

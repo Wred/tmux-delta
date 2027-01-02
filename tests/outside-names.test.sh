@@ -168,6 +168,7 @@ controls() {
 }
 mkrepo() { git init -q -b main "$1" && git -C "$1" commit -q --allow-empty -m i }
 mkrepo "$REPO"
+git -C "$REPO" remote add origin "$T/o/r"
 git check-ref-format "refs/heads/$BRANCH" && ok "git takes the branch name used here" \
 	|| bad "git takes the branch name used here" "$BRANCH"
 
@@ -175,19 +176,19 @@ jq -n --arg t "$TITLE" --arg b "$BRANCH" '
 	[{number:7, title:$t, labels:[{name:$t}], assignees:[{login:"me"}]},
 	 {number:8, title:"plain", labels:[], assignees:[]}]' >"$T/gh/issues"
 jq -n --arg t "$TITLE" --arg b "$BRANCH" --arg a "$AUTHOR" '
-	[{number:41, title:$t, headRefName:$b, isCrossRepository:false, author:{login:$a}, isDraft:false, reviewDecision:"",
+	[{number:41, title:$t, headRefName:$b, headRepository:{name:"r"}, headRepositoryOwner:{login:"o"}, author:{login:$a}, isDraft:false, reviewDecision:"",
 	  statusCheckRollup:[{__typename:"StatusContext", state:"SUCCESS"}], mergedAt:null},
-	 {number:42, title:"plain", headRefName:"plain", isCrossRepository:false, author:{login:"me"}, isDraft:false, reviewDecision:"",
+	 {number:42, title:"plain", headRefName:"plain", headRepository:{name:"r"}, headRepositoryOwner:{login:"o"}, author:{login:"me"}, isDraft:false, reviewDecision:"",
 	  statusCheckRollup:[{__typename:"StatusContext", state:"SUCCESS"}], mergedAt:null}]' >"$T/gh/prs"
 jq '.[0]' "$T/gh/issues" >"$T/gh/issue"
 jq '.[0] + {url:"https://x/41", state:"OPEN"}' "$T/gh/prs" >"$T/gh/pr"
 C1_BRANCH="seq${C1}31m"
 jq --arg c1 "$C1_BRANCH" '
-	def rest: {url:"https://x/\(.number)", state:"OPEN", headRefOid:("0" * 40)};
-	def pr(n; b): {number:n, headRefName:b, title:"t", isCrossRepository:false} | . + rest;
+	def rest: {url:"https://x/o/r/pull/\(.number)", isCrossRepository:false, state:"OPEN", headRefOid:("0" * 40)};
+	def pr(n; b): {number:n, headRefName:b, title:"t", headRepository:{name:"r"}, headRepositoryOwner:{login:"o"}} | . + rest;
 	map(. + rest)
 	+ [pr(43; $c1), pr(44; "-x"), pr(45; "171"), pr(171; "other"), pr(46; "twice"), pr(47; "twice"), pr(49; "semi;"),
-	   (pr(48; "forked"), pr(52; "twice"), pr(53; "main") | .isCrossRepository = true)]
+	   (pr(48; "forked"), pr(52; "twice"), pr(53; "main") | .isCrossRepository = true | .headRepositoryOwner.login = "stranger")]
 	' "$T/gh/prs" >"$T/gh/all"
 print '{"linkedPullRequests":[]}' >"$T/gh/linked"
 
@@ -247,7 +248,7 @@ has "no branch is taken for one" "could not read PR #twice" "$(picker --spawn-pr
 print -r -- $'browse\npr:45' >"$T/fzf-out"
 ( unset SSH_CONNECTION SSH_TTY; DISPLAY=:0 picker >/dev/null )
 await "$T/opened"
-eq "opened in the browser" "https://x/45" "$(cat "$T/opened" 2>&1)"
+eq "opened in the browser" "https://x/o/r/pull/45" "$(cat "$T/opened" 2>&1)"
 rm -f "${T:?}/fzf-out"
 nothing_ran "the lists"
 
@@ -405,7 +406,7 @@ all_there() {
 }
 before=$(all_there)
 for pr branch in 48 "a new name" 52 "the name of a branch here" 53 "main"; do
-	has "$branch: the picker starts none for apex" "PR #$pr is from a fork" "$(picker --spawn-pr-review $pr no-switch)"
+	has "$branch: the picker starts none for apex" "PR #$pr is from another repository than origin" "$(picker --spawn-pr-review $pr no-switch)"
 	out=$(apex spawn --review-pr $pr --role monitor --agent claude --agent-flags bypassPermissions)
 	eq "$branch: no review is started" 1 $?
 	has "$branch: and it says why" "PR #$pr is from a fork" "$out"

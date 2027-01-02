@@ -136,9 +136,10 @@ has "and from tmux-worktree.sh" "Not switching" "$out"
 eq "still nothing" "" "$(switched)"
 
 # An apex spawn would put an agent into that session.
+git remote add origin "$T/o/r"
 cat >"$T/bin/gh" <<'EOF'
 #!/bin/sh
-case "$*" in *"pr view"*) echo '{"number":7,"headRefName":"feat","headRefOid":"0123456789012345678901234567890123456789","isCrossRepository":false,"url":"https://x/o/r/pull/7"}' ;; *) exit 1 ;; esac
+case "$*" in *"pr view"*) echo '{"number":7,"headRefName":"feat","headRefOid":"0123456789012345678901234567890123456789","headRepository":{"name":"r"},"headRepositoryOwner":{"login":"o"},"url":"https://x/o/r/pull/7"}' ;; *) exit 1 ;; esac
 EOF
 chmod +x "$T/bin/gh"
 out=$(picker --spawn-pr-review 7 no-switch CODING_AGENT_APEX_SESSION=m)
@@ -387,6 +388,7 @@ print "\ntwo opens of one folder at once"
 drop_sessions
 mkrepo "$T/race"
 cd "$T/race"
+git remote add origin "$T/o/r"
 git worktree add -q -b thing-issue-7 "$T/race-thing-issue-7"
 WT=$T/race-thing-issue-7
 print -r -- $'\n\n'"$WT"$'\t'"x" >"$T/fzf-out"
@@ -402,7 +404,7 @@ eq "which is one" "race-thing-issue-7 " "$(names)"
 cat >"$T/bin/gh" <<'EOF'
 #!/bin/sh
 case "$*" in
-	*"pr view"*) echo '{"number":7,"headRefName":"thing-issue-7","headRefOid":"0123456789012345678901234567890123456789","isCrossRepository":false,"url":"https://x/o/r/pull/7"}' ;;
+	*"pr view"*) echo '{"number":7,"headRefName":"thing-issue-7","headRefOid":"0123456789012345678901234567890123456789","headRepository":{"name":"r"},"headRepositoryOwner":{"login":"o"},"url":"https://x/o/r/pull/7"}' ;;
 	*"issue view"*) echo '{"title":"thing"}' ;;
 	*) exit 1 ;;
 esac

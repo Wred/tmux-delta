@@ -1,6 +1,7 @@
 #!/usr/bin/env zsh
 
-# The worktree of a pull request from a fork.
+# The worktree of a pull request from a fork, or from any other repo than `origin`: in
+# a clone of one's own fork, a branch of the `upstream` is not origin's either.
 #
 # A stranger wrote what is in it, so nothing of it may run just because the
 # worktree is made or opened. The `git status` for the status line would already be
@@ -109,7 +110,7 @@ delta_fork_worktree() {
 		print -r -- "Error: there is a branch '$branch' already, and it is not for PR #$number. Rename it to open the PR. Nothing opened."
 		return 1
 	elif at=$(delta_worktree_of_branch "$branch" "$main") && [[ $(delta_fork_pr "$at") != "$number" ]]; then
-		print -r -- "Error: '$branch' is checked out at $at, where hooks and .envrc of the fork are not turned off. Remove that worktree to open the PR. Nothing opened."
+		print -r -- "Error: '$branch' is checked out at $at, where its hooks and .envrc are not turned off. Remove that worktree to open the PR. Nothing opened."
 		return 1
 	fi
 
@@ -132,7 +133,7 @@ delta_fork_worktree() {
 		if ! { git -C "$main" -c core.hooksPath=/dev/null worktree add -q --no-checkout "${what[@]}" \
 			&& git -C "$main" config "branch.$branch.remote" "$remote" \
 			&& git -C "$main" config "branch.$branch.merge" "$ref" \
-			&& git -C "$main" config "branch.$branch.pushRemote" "/dev/null/PR-$number-is-from-a-fork" \
+			&& git -C "$main" config "branch.$branch.pushRemote" "/dev/null/PR-$number-is-from-another-repository" \
 			&& _delta_fork_guard "$main" "$dir" "$number" "$head" "$remote" \
 			&& _delta_fork_no_direnv "$dir" \
 			&& GIT_LFS_SKIP_SMUDGE=1 git -C "$dir" reset -q --hard --no-recurse-submodules }; then
@@ -141,7 +142,7 @@ delta_fork_worktree() {
 			# Not --remove-section, which finds none with a `]` in its name.
 			[[ -z $include ]] || git -C "$main" config --unset "$include" 2>/dev/null
 			! $new || git -C "$main" branch -q -D -- "$branch" 2>/dev/null
-			print -r -- "Error: could not make a worktree for PR #$number in which nothing of the fork runs by itself. Nothing opened."
+			print -r -- "Error: could not make a worktree for PR #$number in which nothing of it runs by itself. Nothing opened."
 			return 1
 		fi
 		at=$dir

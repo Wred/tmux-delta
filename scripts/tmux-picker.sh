@@ -196,13 +196,12 @@ _list_issues() {
 # A PR goes by its number, in the rows and in all that follows from one: its branch
 # can have the name of another PR's, of one of yours, or of a number.
 #
-# `local_branch`, for jq, is the branch a PR is opened in here. For one from a fork
-# that is delta_fork_worktree's. $here is the repo `origin` is: what comes from there
-# is not a stranger's, also when gh lists the PRs of an `upstream`.
-_PR_FIELDS=number,headRefName,isCrossRepository,headRepository,headRepositoryOwner
-_JQ_PR='def is_fork: .isCrossRepository != false
-		and ("\(.headRepositoryOwner.login)/\(.headRepository.name)" | ascii_downcase) != $here;
-	def local_branch: if is_fork then "fork-pr-\(.number)" else .headRefName end;
+# `local_branch`, for jq, is the branch a PR is opened in here. That is its own only
+# if it is a branch of $here, the repo `origin` is. isCrossRepository does not say: gh
+# can list the PRs of an `upstream`, and a branch of that one is not in origin.
+_PR_FIELDS=number,headRefName,headRepository,headRepositoryOwner,url
+_JQ_PR='def from_here: ("\(.headRepositoryOwner.login)/\(.headRepository.name)" | ascii_downcase) == $here;
+	def local_branch: if from_here then .headRefName else "fork-pr-\(.number)" end;
 '
 
 # _repo_of_url <url> — its last two parts, `owner/name`, in lower case.
@@ -211,7 +210,18 @@ _repo_of_url() {
 	local owner=${url%/*}
 	print -r -- "${owner##*[:/]}/${url##*/}"
 }
-_origin_repo() { _repo_of_url "$(git remote get-url origin 2>/dev/null)" }
+# _origin_repo <url of a PR> — the repo `origin` is, in the same way. If that is not
+# the one with the PR, GitHub is asked: after a rename, origin can have the old name.
+_origin_repo() {
+	local now host=${${1#*://}%%/*} repo=$(_repo_of_url "$(git remote get-url origin 2>/dev/null)")
+	if [[ $repo != "$(_repo_of_url "${1%/pull/*}")" ]]; then
+		now=$(gh repo view "$host/$repo" --json nameWithOwner --jq .nameWithOwner 2>/dev/null)
+		repo=${${now:l}:-$repo}
+	fi
+	print -r -- "$repo"
+}
+# _here_for <PRs, as JSON> — _origin_repo, for a list.
+_here_for() { _origin_repo "$(print -r -- "$1" | jq -r '.[0].url // empty')" }
 
 # _mark_active — of rows `<branch here><TAB><key><TAB><text>`, the last two, in
 # yellow where a session is open for a worktree of that branch.
@@ -261,7 +271,7 @@ _list_prs_ready() {
 	fi
 
 	local filtered
-	filtered=$(print -r -- "$prs_json" | jq -r --arg here "$(_origin_repo)" "$DELTA_JQ_CLEAN$_JQ_PR"'
+	filtered=$(print -r -- "$prs_json" | jq -r --arg here "$(_here_for "$prs_json")" "$DELTA_JQ_CLEAN$_JQ_PR"'
 		.[] |
 		select(
 			.isDraft == false and
@@ -299,7 +309,7 @@ _list_prs() {
 		return
 	fi
 
-	print -r -- "$prs_json" | jq -r --arg here "$(_origin_repo)" "$DELTA_JQ_CLEAN$_JQ_PR"'
+	print -r -- "$prs_json" | jq -r --arg here "$(_here_for "$prs_json")" "$DELTA_JQ_CLEAN$_JQ_PR"'
 		.[] |
 		(.author.login | clean) as $author |
 		(if .isDraft then "[2m[draft][0m " else "" end) as $draft |
@@ -1135,22 +1145,24 @@ _create_branch() {
 }
 
 # _pr_worktree <number> — the worktree of this PR, made if there is none, in $_pr_wt.
-# Fails, having said why.
+# Fails, having said why. A branch of origin is opened by its name, and what is there
+# already under that name is kept. So it can be at other code, and then that is said.
 _pr_worktree() {
 	local number="$1"
 	typeset -g _pr_wt=""
-	# Its head commit, page, whether it is a stranger's, and its branch.
-	local -a pr=("${(@f)$([[ $number == <1-> ]] && gh pr view "$number" --json "$_PR_FIELDS,headRefOid,url" \
-		| jq -r --arg here "$(_origin_repo)" "$_JQ_PR"'(.headRefOid, .url, is_fork, .headRefName) | tostring')}")
+	# Its head commit, page, the repo of its branch, and the branch.
+	local -a pr=("${(@f)$([[ $number == <1-> ]] && gh pr view "$number" --json "$_PR_FIELDS,headRefOid" \
+		| jq -r '(.headRefOid, .url, "\(.headRepositoryOwner.login)/\(.headRepository.name)", .headRefName) | tostring')}")
+	# To stderr, as apex captures the rest.
 	if [[ ${#pr} != 4 || ! $pr[1] =~ '^[0-9a-f]{40,64}$' ]]; then
-		print -r -- "Error: could not read PR #$number. Nothing opened."
+		print -ru2 -- "Error: could not read PR #$number. Nothing opened."
 		return 1
 	fi
-	local head=$pr[1] url=$pr[2] fork=$pr[3] branch=$pr[4]
+	local head=$pr[1] url=$pr[2] from=${pr[3]:l} branch=$pr[4]
 
-	if [[ $fork != false ]]; then
+	if [[ $from != "$(_origin_repo "$url")" ]]; then
 		if [[ -n $_APEX_SPAWN ]]; then
-			print -r -- "Error: PR #$number is from a fork. No agent is started in one unattended."
+			print -ru2 -- "Error: PR #$number is from another repository than origin. No agent is started in one unattended."
 			return 1
 		fi
 		# gh can take its PRs from another remote than origin.
@@ -1164,14 +1176,20 @@ _pr_worktree() {
 		return 0
 	fi
 
-	_pr_wt=$(delta_worktree_of_branch "$branch") && return 0
-	# Before gwta: afterwards the name may resolve differently.
-	local made=$(_gwt_branch "$branch")
-	gwta "$branch"
-	if ! _pr_wt=$(delta_worktree_of_branch "$made"); then
-		echo "Error: Failed to find newly created worktree"
-		return 1
+	if ! _pr_wt=$(delta_worktree_of_branch "$branch"); then
+		# Before gwta: afterwards the name may resolve differently.
+		local made=$(_gwt_branch "$branch")
+		gwta "$branch"
+		if ! _pr_wt=$(delta_worktree_of_branch "$made"); then
+			echo "Error: Failed to find newly created worktree"
+			return 1
+		fi
 	fi
+	if ! git -C "$_pr_wt" merge-base --is-ancestor "$head" HEAD 2>/dev/null; then
+		print -ru2 -- "PR #$number's head commit, ${head[1,12]}, is not in this worktree, which is at $(git -C "$_pr_wt" rev-parse --short=12 HEAD). It is left as it is. To get the PR's commits, run in it: git pull --ff-only origin refs/pull/$number/head"
+		_pause
+	fi
+	return 0
 }
 
 _open_pr() {

@@ -615,11 +615,15 @@ export DEV_EDITOR="hunk diff --watch"
 | `ctrl-o` | Open in browser (on a headless/SSH host: shows a clickable link and copies it via OSC 52) |
 | `ctrl-x` | Delete session / worktree / root repo (see `session_delete` below for the rules) |
 
-### Pull requests from a fork
+### Pull requests from another repository
 
-The picker opens a PR from a fork at the PR's head commit, in a branch
-`fork-pr-<number>` and a folder `<repo>-fork-pr-<number>`. If it can't, it says why
-and opens nothing. `git pull` there gets the PR's new commits. A plain `git push`
+This is about each PR whose branch is not in the repository that your `origin` is. In
+most cases that is a PR from a fork. If your `origin` is your own fork and `gh` lists
+the PRs of its `upstream`, a PR from a branch of `upstream` is one too.
+
+The picker opens such a PR at its head commit, in a branch `fork-pr-<number>` and a
+folder `<repo>-fork-pr-<number>`, whether it is from a fork or not. If it can't, it
+says why and opens nothing. `git pull` there gets the PR's new commits. A plain `git push`
 fails, so it can't put the branch into your repo by accident. Opening the PR again
 finds the same worktree. If the PR has moved on since, the picker says so and changes
 nothing.
@@ -643,8 +647,11 @@ Once you say yes, or run something there yourself, the above doesn't protect you
 agent reads the fork's `AGENTS.md` or `CLAUDE.md` and can run its code.
 Programs that your shell starts for a folder, such as mise, are not covered either.
 
-`tmux-apex.sh spawn --review-pr` refuses a PR from a fork, as nobody is there to ask.
-A PR from your own fork opens as your own branch if that fork is your `origin`.
+`tmux-apex.sh spawn --review-pr` refuses these PRs, as nobody is there to ask.
+
+A PR from a branch of your `origin` opens in that branch, as a branch of yours, with
+none of the above. If the worktree doesn't have the PR's head commit, for example
+because your branch is older, the picker says so and leaves it as it is.
 
 ### Preset (opt-in)
 
@@ -1572,8 +1579,8 @@ are held although nothing would be lost, and only `--force` takes them: the base
 was merged into the branch after the PR was merged, and the PR was rebased or
 force-pushed from somewhere else.
 
-The commits that a [PR from a fork](#pull-requests-from-a-fork) brought are on no
-branch of the remote. They count as pushed, whether the PR is merged or not, and only
+The commits that a [PR from another repository](#pull-requests-from-another-repository)
+brought are on no branch of `origin`. They count as pushed, whether the PR is merged or not, and only
 commits of your own on top of them hold its worktree.
 
 **Ignored files** go with the worktree too, so one that is only there holds the
