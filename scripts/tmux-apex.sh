@@ -6918,8 +6918,9 @@ _reap_stuck() {
 	fi
 }
 
-# _reap_risk <facts> — one line saying why reaping this member unattended would
-# destroy work, or nothing if it is safe to take.
+# _reap_risk <facts> [<stays>] — one line saying why reaping this member unattended
+# would destroy work, or nothing if it is safe to take. With `true`, the worktree
+# stays for another member, and a submodule in it with it.
 #
 # `reap` removes the worktree and deletes the branch (gwtrm, with
 # TMUX_DELTA_ASSUME_YES=1 suppressing the picker's own confirmation), so
@@ -6929,7 +6930,7 @@ _reap_stuck() {
 # session-scoped, a server crash marks every member dead and one `reap --yes`
 # takes the whole team's uncommitted work at once.
 _reap_risk() {
-	local facts="$1" wt dirty pr_state pr_number
+	local facts="$1" stays="${2:-false}" wt dirty pr_state pr_number
 	wt=$(printf '%s' "$facts" | jq -r '.worktree')
 	dirty=$(printf '%s' "$facts" | jq -r '.dirty')
 	pr_state=$(printf '%s' "$facts" | jq -r '.pr_state // "" | ascii_upcase')
@@ -7084,7 +7085,7 @@ _reap_risk() {
 			|| why+=("ignored file(s) not in the main tree: $(_reap_names 5 "${_ignored_held[@]}")")
 		(( ! ${#_hidden_held} )) \
 			|| why+=("changed file(s) that git status hides: $(_reap_names 5 "${_hidden_held[@]}")")
-		(( ! ${#_submodules} )) \
+		$stays || (( ! ${#_submodules} )) \
 			|| why+=("submodule(s) checked out, and reap does not look for work in them: $(_reap_names 5 "${_submodules[@]}")")
 		(( ! ${#_unread} )) \
 			|| why+=("directories that cannot be read: $(_reap_names 5 "${_unread[@]}")")
@@ -7546,7 +7547,7 @@ _reap_late() {
 # "unclear", or empty for one that is not finished. Both passes of reap go by this.
 _reap_judge() {
 	local manager="$1" s="$2" force="$3" facts alive pr_state pr_unknown risk unclear tree pane
-	local stuck="" running=""
+	local stuck="" running="" stays=false
 	reply=("" "")
 	if unclear=$(_member_unclear "$manager" "$s"); then
 		reply=(unclear "$unclear")
@@ -7581,15 +7582,19 @@ _reap_judge() {
 			reply=(kept "KEPT: the manager is in its worktree ($tree); run reap again once it is not.")
 			return 0
 		fi
+		# A member that is at work in it keeps the worktree, and then nothing has to be
+		# removable. With the PR finished, so are all of its members, and it goes with
+		# the last.
+		[[ $pr_state == (MERGED|CLOSED) ]] || ! _worktree_user "$tree" "$s" >/dev/null || stays=true
 		if [[ -n $tree && -d $tree ]]; then
-			if _reap_leftover "$tree"; then
+			if ! $stays && _reap_leftover "$tree"; then
 				reply=(kept "KEPT: git does not have $tree as a worktree any more, but the folder is there, as after a removal that did not finish. Look through what is left, delete the folder yourself, and run reap again. Its branch was not deleted.")
 				return 0
 			fi
-			stuck=$(_reap_stuck "$tree")
+			$stays || stuck=$(_reap_stuck "$tree")
 			$force || running=$(_reap_still_runs "$tree")
 		fi
-		risk=$(_reap_risk "$facts")
+		risk=$(_reap_risk "$facts" $stays)
 		[[ -z $running ]] \
 			|| risk+="${risk:+, }a process from a closed pane of its worktree still runs (pid $running): run reap again once it has ended"
 		if [[ -n $risk ]] && ! $force; then

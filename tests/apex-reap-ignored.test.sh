@@ -46,10 +46,16 @@ BIN="$TMPROOT/bin"
 mkdir -p "$MEMBERS" "$BIN"
 
 # $TMPROOT/on-kill runs once, when a pane is first closed. While there is a
-# $TMPROOT/closed, there are no panes but the manager's.
+# $TMPROOT/closed, there are no panes but the manager's, and while there is a
+# $TMPROOT/closed-1, the first member has none.
 cat > "$BIN/tmux" <<EOF
 #!/bin/sh
 [ ! -e '$TMPROOT/closed' ] || case "\$*" in *%1*|*%2*|list-panes*) exit 1 ;; esac
+[ ! -e '$TMPROOT/closed-1' ] || case "\$*" in
+	*%1*) exit 1 ;;
+	list-panes*session_name*) echo team:%2; exit ;;
+	list-panes*) echo %2; exit ;;
+esac
 case "\$1" in
 display-message)
 	case "\$*" in *pane_pid*) [ ! -f '$TMPROOT/pane-pid' ] || { cat '$TMPROOT/pane-pid'; exit 0; } ;; esac
@@ -66,9 +72,13 @@ kill-pane) [ ! -f '$TMPROOT/on-kill' ] || { mv '$TMPROOT/on-kill' '$TMPROOT/on-k
 esac
 exit 0
 EOF
-cat > "$BIN/gh" <<'EOF'
+# The PR is merged, or open while there is a $TMPROOT/open.
+cat > "$BIN/gh" <<EOF
 #!/bin/sh
-case "$*" in
+case "\$*" in
+"pr view "*) [ ! -e '$TMPROOT/open' ] || { echo '{"state":"OPEN","closedAt":null}'; exit; } ;;
+esac
+case "\$*" in
 "pr view "*) echo '{"state":"MERGED","closedAt":"2026-02-01T00:00:00Z"}' ;;
 *) exit 1 ;;
 esac
@@ -840,6 +850,42 @@ goes "a submodule that was never checked out"
 worktree
 kept "one checked out late" "submodule(s) checked out" on-kill \
 	"git -C '$WT' -c protocol.file.allow=always submodule --quiet add '$TMPROOT/subrepo' lib/sub; git -C '$WT' commit -qm late"
+
+print "\na worktree that stays for a member at work in it"
+# The first has died, the PR is open, and the second goes on.
+for what in folder submodule leftover; do
+	worktree
+	member %2 "$WT"
+	case $what in
+		folder)    shut ;;
+		submodule) with_submodule ;;
+		leftover)  command rm -f "$WT/.git" ;;
+	esac
+	: > closed-1
+	: > open
+	flags=(--yes)
+	# git says nothing about a folder that is no worktree.
+	[[ $what != leftover ]] || flags+=(--force)
+	out=$(reap $flags)
+	contains "$what: the dead one is reaped" "Reaped team:%1" "$out"
+	contains "$what: and the worktree stays" "Kept the worktree of team:%1: team:%2 is using it." "$out"
+	there "$what: with all that is in it" "$WT/src/code"
+	there "$what: and the record of the other" "$MEMBERS/team:%2.json"
+	command rm -f closed-1 open
+	[[ $what != folder ]] || chmod 755 "$WT/node_modules/pkg/ro"
+done
+if [[ $EUID != 0 ]]; then
+	worktree
+	member %2 "$WT"
+	shut
+	print ": a pane was closed" > on-kill
+	out=$(reap --yes)
+	contains "both are done, so it would go: the first is kept" "team:%1  — KEPT: $stuck" "$out"
+	contains "and the second" "team:%2  — KEPT: $stuck" "$out"
+	there "with their panes" on-kill
+	command rm -f on-kill
+	chmod 755 "$WT/node_modules/pkg/ro"
+fi
 
 print "\nwhich ignore rules name a directory"
 () {

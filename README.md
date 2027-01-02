@@ -1576,6 +1576,9 @@ hold, nor does a hidden change of a file's mode alone.
 - **What such a removal has left.** Look through the folder, delete it yourself and run
   `reap` again, which then removes the record. The branch is still there.
 
+Neither these two nor a submodule matter while another member is still at work in the
+worktree: then it stays, and only the finished member's pane and record go.
+
 `reap --yes` names what it deletes too. It judges each member again right before
 removing it, and keeps one that changed after the list was printed. Without
 `--force` it waits up to 5 seconds after closing the member's pane for what ran
