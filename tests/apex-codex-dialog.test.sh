@@ -296,6 +296,26 @@ for moved in "0 20" "1 35"; do
 	eq "cursor '$moved' for good: not reported as sent" 2 $rc
 	eq "…and no Enter" 0 "$(grep -c Enter "$LOG/keys" || true)"
 done
+# The look itself can fall on such an instant: it finds the cursor hidden, once
+# or from the text on.
+for looks in 1 9; do
+	reset
+	rc=$(
+		# Counted in a file, as a look runs in a subshell.
+		tmux() {
+			if [[ $1 == capture-pane && " $* " == *cursor_y* && -s $LOG/keys ]] \
+				&& (( $(cat "$LOG/hidden" 2>/dev/null | wc -l) < looks )); then
+				print >> "$LOG/hidden"
+				cp "$LOG/cursor" "$LOG/was"; print "0 20" > "$LOG/cursor"
+				command tmux "$@"; mv "$LOG/was" "$LOG/cursor"
+				return 0
+			fi
+			command tmux "$@"
+		}
+		fast )
+	(( looks == 1 )) && want="0 1" || want="2 0"
+	eq "a cursor hidden at $looks look(s) before the Enter" "$want" "$rc $(grep -c Enter "$LOG/keys" || true)"
+done
 reset
 rc=$( tmux() { [[ $1 != if-shell ]] || { screen shaded-trust; }; command tmux "$@" }; fast )
 eq "the trust question in that instant gets no Enter" "2 0" "$rc $(grep -c Enter "$LOG/keys" || true)"

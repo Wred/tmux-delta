@@ -326,10 +326,11 @@ print "the guard on codex's Enter, in tmux itself"
 tmux new-session -d -s G -x 80 -y 10 cat
 PG=$(tmux display-message -p -t G '#{pane_id}')
 wait_cmd $PG cat
-# enter <pane> <column> <row> — _codex_enter's answer, with no second look.
+# enter <pane> <column> <row> — _codex_enter's answer, with every look taken to
+# find the box there.
 enter() {
 	zsh -c 's=$1 at=$2; set --; source "$s" >/dev/null 2>&1
-		codex_at=$at; _pane_refuses() { return 0 }; _codex_enter x; print $?' _ "$SCRIPTS/tmux-apex.sh" "$*"
+		codex_at=$at; _pane_refuses() { return 1 }; _codex_enter x; print $?' _ "$SCRIPTS/tmux-apex.sh" "$*"
 }
 at() { tmux display-message -p -t $PG '#{cursor_x} #{cursor_y}' }
 row() { tmux display-message -p -t $PG '#{cursor_y}' }
