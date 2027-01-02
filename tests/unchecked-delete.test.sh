@@ -143,6 +143,19 @@ for i in {1..100}; do [[ -e $TMPROOT/answered ]] && break; sleep 0.1; done
 [[ -e $TMPROOT/answered && -d $TMPROOT/root ]] && ok "Enter deletes nothing" || bad "Enter deletes nothing" "$(screen)"
 tmux kill-session -t ask
 
+# git status is clean here, and git log fails.
+print "a root repo whose commits on no remote cannot be listed"
+mkrepo "$TMPROOT/refs"; print 1111111111111111111111111111111111111111 > "$TMPROOT/refs/.git/refs/heads/gone"
+rm -f "${TMPROOT:?}/answered"
+tmux new-session -d -s ask -x 200 -y 40 "cd '$TMPROOT' && '$REPO/scripts/tmux-picker.sh' --delete-here ask '$TMPROOT/refs'; : > '$TMPROOT/answered'; sleep 300"
+for i in {1..100}; do [[ $(screen) == *'[y/N]'* ]] && break; sleep 0.1; done
+has "it says so above the question, and why" "Could not check for commits that are not on any remote: bad object" "$(screen)"
+hasnt "and nothing about the changes, which it could check" "$UNSURE" "$(screen)"
+tmux send-keys -t ask: Enter
+for i in {1..100}; do [[ -e $TMPROOT/answered ]] && break; sleep 0.1; done
+[[ -e $TMPROOT/answered && -d $TMPROOT/refs ]] && ok "Enter deletes nothing" || bad "Enter deletes nothing" "$(screen)"
+tmux kill-session -t ask
+
 # ── gwtrm ────────────────────────────────────────────────────────────
 print "gwtrm at a terminal"
 make typed; spoil broken "$TMPROOT/typed-wt"

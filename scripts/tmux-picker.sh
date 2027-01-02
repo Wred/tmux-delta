@@ -945,7 +945,16 @@ _delete_root() {
 		_say_unchecked
 	fi
 	# Commits that exist on no remote vanish with the folder.
-	local unpushed=$(git -C "$root" log --branches --not --remotes --oneline 2>/dev/null)
+	local unpushed log_ok=true
+	unpushed=$(LC_ALL=C git -C "$root" log --branches --not --remotes --oneline 2>&1) || log_ok=false
+	# git can pass over a broken ref with only a warning: its commits are not seen.
+	local -a said=(${(M)${(f)unpushed}:#(warning|error): *})
+	if ! $log_ok || (( ${#said} )); then
+		delta_git_why "$unpushed"
+		print -r -- $'\e[31m'"Could not check for commits that are not on any remote: $DELTA_GIT_WHY"$'\e[0m'
+		$log_ok || unpushed=""
+		unpushed=${(F)${(f)unpushed}:#(warning|error|hint): *}
+	fi
 	if [[ -n $unpushed ]]; then
 		echo "Warning: commits that are not on any remote:"
 		print -r -- "$unpushed" | head -10

@@ -11,6 +11,8 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   for a changed one. `M-d` killed a session without asking when its `.git`
   directory could not be read. `reap`, also with `--force`, leaves a worktree that
   cannot be checked. Reload tmux to get the new `M-d` question.
+- Deleting a root repo says when it could not check for commits that are on no
+  remote, as with a broken branch. It asked as if there were none.
 - **The background logs have a size limit while tmux runs**, not only when the
   plugin loads: `run-shell.log`, `watch.log` and each manager's `run-shell.log`
   move to `.old` at 1 MB. The PR status daemon no longer keeps writing to a moved

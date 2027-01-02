@@ -25,9 +25,27 @@ delta_git_unreadable() {
 	done
 }
 
+# delta_git_why <git's output> — sets DELTA_GIT_WHY to its first `fatal:` line,
+# or its first line: one line, without `#`, which tmux would take for a style.
+delta_git_why() {
+	local why=$1 nl='
+'
+	case $why in *'fatal: '*) why=${why#*fatal: } ;; esac
+	why=${why%%"$nl"*}
+	while :; do
+		case $why in *'#'*) why=${why%%'#'*}?${why#*'#'} ;; *) break ;; esac
+	done
+	# A path in it can hold control characters.
+	if command -v tr >/dev/null 2>&1; then
+		why=$(printf '%s' "$why" | LC_ALL=C tr '[:cntrl:]' ' ')
+	else
+		case $why in *[[:cntrl:]]*) why='git failed' ;; esac
+	fi
+	DELTA_GIT_WHY=$(printf '%.160s' "${why:-git failed}")
+}
+
 # delta_git_changes <dir> — 0: clean. 1: uncommitted changes. 2: no repository.
-# 3: could not check, and DELTA_GIT_WHY says why: one line, without `#`, which
-# tmux would take for a style.
+# 3: could not check, and DELTA_GIT_WHY says why (delta_git_why).
 delta_git_changes() {
 	local out why nl='
 '
@@ -47,18 +65,8 @@ delta_git_changes() {
 		# With the "(": a worktree whose repository is gone says "not a git
 		# repository: <path>", and may well hold work.
 		case $out in *'not a git repository ('*) return 2 ;; esac
-		case $out in *'fatal: '*) why=${out#*fatal: } ;; *) why=$out ;; esac
+		why=$out
 	fi
-	why=${why%%"$nl"*}
-	while :; do
-		case $why in *'#'*) why=${why%%'#'*}?${why#*'#'} ;; *) break ;; esac
-	done
-	# A path in it can hold control characters.
-	if command -v tr >/dev/null 2>&1; then
-		why=$(printf '%s' "$why" | LC_ALL=C tr '[:cntrl:]' ' ')
-	else
-		case $why in *[[:cntrl:]]*) why='git failed' ;; esac
-	fi
-	DELTA_GIT_WHY=$(printf '%.160s' "${why:-git failed}")
+	delta_git_why "$why"
 	return 3
 }
