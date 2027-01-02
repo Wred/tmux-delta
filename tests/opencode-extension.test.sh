@@ -490,28 +490,43 @@ const settled = () => sleep(1500); // longer than a claim, and than a tick
 	b.type("ses_b");
 	await until(() => chatOf("%5") === "ses_a" && chatOf("%6") === "ses_b");
 	await settled();
+	// The lower pane only looks on, so that it would win if it claimed it too.
 	writeFileSync(join(LOG, "slow"), "");
-	b.show("ses_c");
-	a.type("ses_c");
+	a.show("ses_c");
+	b.type("ses_c");
 	await until(() => /prompt ses_c/.test(read("notify")));
 	rmSync(join(LOG, "slow"));
 	await settled();
 	ok("a message goes by the pane it was typed in, not by who shows the conversation", () =>
-		assert.deepEqual([chatOf("%5"), chatOf("%6")], ["ses_c", "ses_b"]));
+		assert.deepEqual([chatOf("%5"), chatOf("%6")], ["ses_a", "ses_c"]));
 	ok("…and only that one relinks", () => assert.equal(count("notify", /ses_c/g), 1));
 	putFor("w:%5", "[apex from:mgr] to a");
 	putFor("v:%6", "[apex from:mgr] to b");
 	await until(() => service.messages.length >= 2);
 	ok("…so each still gets its own", () =>
-		assert.deepEqual(a.sent().sort(), [["ses_b", "[apex from:mgr] to b"], ["ses_c", "[apex from:mgr] to a"]]));
+		assert.deepEqual(a.sent().sort(), [["ses_a", "[apex from:mgr] to a"], ["ses_c", "[apex from:mgr] to b"]]));
 
-	// A draft is not a message, and neither is one that was typed a while ago.
-	b.show("ses_c");
-	b.input = "half a thought";
-	b.key("x");
-	a.type("ses_c");
+	a.show("ses_e");
+	a.input = "half a thought";
+	a.key("x");
+	writeFileSync(join(LOG, "slow"), "");
+	b.type("ses_e");
+	await until(() => /prompt ses_e/.test(read("notify")));
+	rmSync(join(LOG, "slow"));
 	await settled();
-	ok("a draft there does not count as typed", () => assert.equal(chatOf("%6"), "ses_b"));
+	ok("a draft there does not count as typed", () =>
+		assert.deepEqual([chatOf("%5"), chatOf("%6")], ["ses_a", "ses_e"]));
+
+	// Written to from both, at the same moment.
+	writeFileSync(join(LOG, "slow"), "");
+	a.show("ses_d");
+	b.type("ses_d");
+	a.type("ses_d");
+	await until(() => /prompt ses_d/.test(read("notify")));
+	rmSync(join(LOG, "slow"));
+	await settled();
+	ok("of two that write in one at the same moment, the other goes back to its own", () =>
+		assert.deepEqual([chatOf("%5"), chatOf("%6")], ["ses_d", "ses_e"]));
 	a.stop();
 	b.stop();
 }
