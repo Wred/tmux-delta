@@ -70,8 +70,8 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   one whether to trust the folder. apex now waits for a box with a conversation
   behind it, and pastes its text into codex, which its questions do not take for
   an answer. A codex pane in copy mode or another tmux mode is not typed into: tmux
-  would paste without what marks a paste, and keep the Enter. A long message typed into codex now arrives; it could be reported
-  as sent and be lost.
+  would paste without what marks a paste, and keep the Enter. A long message
+  typed into codex now arrives; it could be reported as sent and be lost.
 - **`recover` no longer waits at codex's questions**: whether to trust the folder
   or to open an untrusted one, which directory to resume in, and hooks to review.
   It goes on to the next member and says what is waiting, and `status` shows that
