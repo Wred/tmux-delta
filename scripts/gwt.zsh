@@ -3,9 +3,10 @@
 source "${${(%):-%x}:A:h}/lib/worktree.sh"
 
 # Is there a ref of exactly this name? `show-ref` also finds one that differs in
-# case only, on a file system that ignores case.
+# case only, on a file system that ignores case. grep reads to the end: one that
+# stops early kills git, which `pipe_fail` in the user's shell reads as "no".
 _gwt_has_ref() {
-  git -C "${2:-.}" for-each-ref --format='%(refname)' refs/heads refs/remotes/origin 2>/dev/null | grep -qxF -- "$1"
+  [[ -n $(git -C "${2:-.}" for-each-ref --format='%(refname)' refs/heads refs/remotes/origin 2>/dev/null | grep -xF -- "$1") ]]
 }
 
 # The branch `gwta <name>` uses. Refs are case-sensitive: an existing branch
@@ -137,7 +138,9 @@ gwtrm() {
     elif [[ -n $elsewhere ]]; then
       # The main worktree on its own branch is handled below: nothing is deleted.
       if [[ $elsewhere != "$main_tree" || $(git -C "$main_tree" symbolic-ref --short HEAD 2>/dev/null) != "$branch" ]]; then
-        echo "Error: '$branch' is checked out at $elsewhere. Nothing removed; pass that path to remove it."
+        local hint="pass that path to remove it"
+        [[ $elsewhere != "$main_tree" ]] || hint="that is the main worktree, which stays"
+        echo "Error: '$branch' is checked out at $elsewhere. Nothing removed; $hint."
         return 1
       fi
       dir=""
@@ -212,7 +215,7 @@ gwtrm() {
   elif [[ -n $branch && $branch != "$main_branch" ]]; then
     # update-ref compares and deletes in one step, but unlike `branch -D` does
     # not mind that another worktree has the branch.
-    if git -C "$main_tree" worktree list --porcelain | grep -qxF "branch refs/heads/$branch"; then
+    if [[ -n $(git -C "$main_tree" worktree list --porcelain | grep -xF "branch refs/heads/$branch") ]]; then
       echo "Branch kept: $branch is checked out in another worktree"
     elif git -C "$main_tree" update-ref -d "refs/heads/$branch" "$at" 2>/dev/null; then
       git -C "$main_tree" config --remove-section "branch.$branch" 2>/dev/null

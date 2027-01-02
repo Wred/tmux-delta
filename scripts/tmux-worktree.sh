@@ -22,8 +22,8 @@ while true; do
 		# A tab ends the path in the row, which would then name another folder.
 		[[ $wt_path == *$'\t'* ]] && continue
 		folder=${wt_path:t}
-		# A bare repo has no .git of its own.
-		[[ -n $branch ]] || { [[ -e $wt_path/.git ]] && branch='(detached)' || branch='(bare)' }
+		# Neither a bare repo nor a submodule's main worktree has a .git in it.
+		[[ -n $branch ]] || { [[ -e $wt_path/.git || $(git -C "$wt_path" rev-parse --is-bare-repository 2>/dev/null) != true ]] && branch='(detached)' || branch='(bare)' }
 		session=${${folder}//./_}
 		if tmux has-session -t="$session" 2>/dev/null; then
 			printf '%s\t\033[33m%s  \033[2m%s\033[0m\n' "$wt_path" "$branch" "$folder"

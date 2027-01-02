@@ -324,6 +324,55 @@ eq "a name that is no ref deletes nothing" "kept main " "$(branches "$T/cs")"
 rm -f "${T:?}/bin/git"
 rehash
 
+# ─── pipe_fail in the user's shell ────────────────────────────────────────────
+print "\nwith pipe_fail set, where a reader that stops early would lose the answer"
+mkrepo "$T/pf"
+cd "$T/pf"
+head=$(git rev-parse HEAD)
+{
+	print "create refs/heads/A-Upper $head"
+	for i in {1..3000}; do print "create refs/heads/b-$i $head"; done
+} | git update-ref --stdin
+eq "an existing branch is found among thousands, every time" 0 \
+	"$(zsh -c 'source "$1"; setopt pipe_fail; n=0
+		for i in {1..40}; do [[ $(_gwt_branch A-Upper) == A-Upper ]] || (( ++n )); done
+		print $n' _ "$SCRIPTS/gwt.zsh")"
+
+# One branch in two worktrees, and a git whose list goes on long after the match.
+git worktree add -q -b twice "$T/pf-one"
+git worktree add -q -f "$T/pf-two" twice
+cat >"$T/bin/git" <<EOF
+#!/bin/sh
+'$REAL_GIT' "\$@" || exit
+case "\$*" in *'worktree list --porcelain') seq 200000 ;; esac
+EOF
+chmod +x "$T/bin/git"
+rehash
+TMUX_DELTA_BRANCH_AT=$head zsh -c 'source "$1"; setopt pipe_fail; gwtrm -f "$2"' \
+	_ "$SCRIPTS/gwt.zsh" "$T/pf-one" >/dev/null 2>&1
+"$REAL_GIT" show-ref -q refs/heads/twice && ok "a branch another worktree has is kept" \
+	|| bad "a branch another worktree has is kept" "deleted"
+rm -f "${T:?}/bin/git"
+rehash
+
+# ─── labels and advice ────────────────────────────────────────────────────────
+print "\na submodule, and a main worktree in a rebase"
+mkrepo "$T/sub-src"
+mkrepo "$T/super"
+git -C "$T/super" -c protocol.file.allow=always submodule add -q "$T/sub-src" sub >/dev/null 2>&1
+git -C "$T/super/sub" checkout -q --detach
+cd "$T/super/sub"
+has "a detached submodule is not called bare" "(detached)" "$(picker --list-worktrees)"
+
+mkrepo "$T/mr"
+cd "$T/mr"
+print base >f; git add f; git commit -q -m base
+git checkout -q -b topic; print topic >f; git commit -qam topic
+git checkout -q main; print main >f; git commit -qam main
+git checkout -q topic; git rebase -q main >/dev/null 2>&1
+out=$(zsh -c 'source "$1"; gwtrm -f topic' _ "$SCRIPTS/gwt.zsh" 2>&1)
+has "the main worktree is named as one that stays" "main worktree, which stays" "$out"
+
 print ""
 print "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
