@@ -301,10 +301,6 @@ has "the .envrc above still counts" "FROM_ENVRC=above" "$(direnv exec "$T/above"
 print "\nthe question"
 asked=$(screen app-fork-pr-48)
 has "names a safe way to look" "git diff --no-ext-diff --no-textconv " "$asked"
-# too_wide <screen> — its lines of more than 80 columns, but for the command that the
-# picker typed.
-too_wide() { local line; for line in ${(f)1}; do (( ${#line} <= 80 )) || [[ $line == *tmux-dev-layout* ]] || print -r -- "$line"; done }
-eq "fits in 80 columns" "" "$(too_wide "$asked")"
 tmux send-keys -t "=app-fork-pr-48:" n
 shows app-fork-pr-48 "Not started" && ok "no: nothing is started" || bad "no: nothing is started" "$(screen app-fork-pr-48)"
 eq "there is one pane" 1 "$(tmux list-panes -t "=app-fork-pr-48:" | grep -c .)"
@@ -473,6 +469,9 @@ layout() {
 	tmux kill-session -t "=try:"
 	print -r -- "$did"
 }
+# too_wide — the lines of that with more than 80 columns, but for the command typed.
+# Only there: a pane of 80 columns, as the picker's, wraps them.
+too_wide() { local line; for line in ${(f)"$(<"$T/asked")"}; do (( ${#line} <= 80 )) || [[ $line == *tmux-dev-layout* ]] || print -r -- "$line"; done }
 sure_no="rc=1 rc=1 " of_45="45 rc=0 45 rc=0 " unsure="rc=2 rc=2 "
 O=$T/others
 mkdir -p "$O/none/sub"
@@ -500,6 +499,7 @@ git init -q "$WT45/cloned"; mkdir "$WT45/cloned/sub"
 eq "a repository in it" "$of_45" "$(whose "$WT45/cloned/sub")"
 eq "is asked about" asks "$(layout "$WT45/cloned")"
 has "as of that PR" "PR #45 is from another repository" "$(<"$T/asked")"
+eq "in 80 columns" "" "$(too_wide)"
 has "and gets no unattended agent" "it is the worktree of PR #45" "$(launch "$WT45/cloned" 1)"
 rm -rf "${WT45:?}/cloned"
 
@@ -535,7 +535,7 @@ unsure() {
 cp "$WT45/.git" "$T/dotgit"
 chmod 000 "$WT45/.git"; unsure "its .git cannot be read"; chmod 644 "$WT45/.git"
 has "and says why" "Could not find out whose code" "$(<"$T/asked")"
-eq "in 80 columns too" "" "$(too_wide "$(<"$T/asked")")"
+eq "in 80 columns too" "" "$(too_wide)"
 chmod 000 "$GITDIR45/tmux-delta.config"; unsure "the mark cannot be read"; chmod 644 "$GITDIR45/tmux-delta.config"
 print nonsense >"$WT45/.git"; unsure "its .git says nothing"
 rm -f "${WT45:?}/.git"; ln -s nowhere "$WT45/.git"; unsure "its .git is a link to nothing"
