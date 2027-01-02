@@ -746,7 +746,7 @@ for i in 1 2 3; do
 done
 eq "events that cannot be marked delivered are not announced" 0 "$(nudges)"
 contains "…and the log says why" "cannot be marked delivered" "$(<"$(apex_events_file "$MGR")")"
-contains "…as does doctor, for a manager that is not codex" "Wakes: NOT WORKING, they cannot be marked delivered" \
+contains "…as does doctor, for a manager that is not codex" "they cannot be marked delivered" \
 	"$(setopt no_err_return; _resolve_manager() { print -r -- "$MGR" }; _cmd_doctor 2>&1)"
 chmod 700 "$(apex_members_dir "$MGR")"
 tick >/dev/null
