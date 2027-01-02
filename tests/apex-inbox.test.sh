@@ -32,8 +32,10 @@ contains() { if [[ $3 == *$2* ]]; then ok "$1"; else bad "$1" "expected to conta
 # One member pane %5 in session w, managed by `mgr`. $NATIVE_PID is what the
 # pane's @apex_native_delivery holds; every send-keys is logged to $KEYS_LOG.
 BIN="$TMPROOT/bin"; mkdir -p "$BIN"
+export FAKE_TYPING="${0:A:h}/lib/fake-typing.zsh"
 cat > "$BIN/tmux" <<'STUB'
 #!/usr/bin/env zsh
+source "$FAKE_TYPING"
 case "$1" in
 	list-panes)  print -r -- "w:%5"; print -r -- "%5"; print -r -- "%1" ;;
 	has-session) exit 0 ;;

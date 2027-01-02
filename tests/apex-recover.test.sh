@@ -76,8 +76,10 @@ APEX_ROOT="$XDG_CACHE_HOME/tmux-delta/apex"
 # can assert on what was NOT called (the env-rewrite collision is an absence).
 STUB="$TMPROOT/stub"; mkdir -p "$STUB"
 export STUB
+export FAKE_TYPING="${0:A:h}/lib/fake-typing.zsh"
 cat > "$BIN/tmux" <<'EOF'
 #!/usr/bin/env zsh
+source "$FAKE_TYPING"
 emulate -L zsh
 print -r -- "$*" >> "$STUB/log"
 _key() { print -r -- "${1//[^a-zA-Z0-9]/_}" }
