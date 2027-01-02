@@ -235,7 +235,10 @@ while IFS= read -r session; do
       if [[ "$current_label" != "${expected_prefix}"* ]]; then
         # The option holds `##` for a `#` (delta_tmux_text).
         base_label="${current_label//[#][#]/#}"
-        [[ "$base_label" =~ ^[0-9]+:\ (.*)$ ]] && base_label="${BASH_REMATCH[1]}"
+        # In a variable: a bash 3.2 built from an unregenerated parser reads the
+        # `(` after `=~` as a syntax error.
+        label_re='^[0-9]+: (.*)$'
+        [[ "$base_label" =~ $label_re ]] && base_label="${BASH_REMATCH[1]}"
         if [[ -z "$base_label" ]]; then
           main_tree=$(delta_main_worktree "$pane_path")
           if [[ -n "$main_tree" ]]; then

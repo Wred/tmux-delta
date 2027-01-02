@@ -13,6 +13,9 @@ emulate -L zsh
 setopt extended_glob
 
 ROOT="${0:A:h:h}"
+# Also 3.2 parses a pattern with `(` after `=~`: Apple's does, and so does GNU's
+# when its parser is made from the patched parse.y. The y.tab.c in the 3.2.57
+# tarball is older than that and rejects it.
 SH=${SYSTEM_BASH:-/bin/bash}
 
 typeset -i PASS=0 FAIL=0

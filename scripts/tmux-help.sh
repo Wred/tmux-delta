@@ -15,21 +15,42 @@ _opt() { tmux show-option -gqv "$1" 2>/dev/null; }
 
 # The preset: name, default keys. Keep in step with the _delta_keybind calls in
 # tmux-delta.tmux (tests/help.test.sh checks that every name there is listed).
-declare -A DEFAULT=(
-	[session_prev]=M-y [session_next]=M-o [session_home]=M-g [session_kill]=M-d
-	[session_delete]=M-x
-	[window_new]=C-y [window_prev]=M-u [window_next]=M-i
-	[split_left]=C-h [split_down]=C-j [split_up]=C-k [split_right]=C-l
-	[pane_left]='M-h M-Left' [pane_down]='M-j M-Down' [pane_up]='M-k M-Up' [pane_right]='M-l M-Right'
-	[swap_left]=M-H [swap_down]=M-J [swap_up]=M-K [swap_right]=M-L
-	[move_left]=M-C-h [move_down]=M-C-j [move_up]=M-C-k [move_right]=M-C-l
-	[even_width]=M-m
-	[help]=M-/
-)
+# A case and not `declare -A`: macOS has bash 3.2, which has no associative arrays.
+default_keys() {
+	case $1 in
+		session_prev) printf '%s' M-y ;;
+		session_next) printf '%s' M-o ;;
+		session_home) printf '%s' M-g ;;
+		session_kill) printf '%s' M-d ;;
+		session_delete) printf '%s' M-x ;;
+		window_new) printf '%s' C-y ;;
+		window_prev) printf '%s' M-u ;;
+		window_next) printf '%s' M-i ;;
+		split_left) printf '%s' C-h ;;
+		split_down) printf '%s' C-j ;;
+		split_up) printf '%s' C-k ;;
+		split_right) printf '%s' C-l ;;
+		pane_left) printf '%s' 'M-h M-Left' ;;
+		pane_down) printf '%s' 'M-j M-Down' ;;
+		pane_up) printf '%s' 'M-k M-Up' ;;
+		pane_right) printf '%s' 'M-l M-Right' ;;
+		swap_left) printf '%s' M-H ;;
+		swap_down) printf '%s' M-J ;;
+		swap_up) printf '%s' M-K ;;
+		swap_right) printf '%s' M-L ;;
+		move_left) printf '%s' M-C-h ;;
+		move_down) printf '%s' M-C-j ;;
+		move_up) printf '%s' M-C-k ;;
+		move_right) printf '%s' M-C-l ;;
+		even_width) printf '%s' M-m ;;
+		help) printf '%s' M-/ ;;
+	esac
+}
 
 # key <name> — the keys bound to a preset action, as `a|b`, or "unbound".
 key() {
-	local raw=${DEFAULT[$1]}
+	local raw
+	raw=$(default_keys "$1")
 	if [[ -n $(tmux show-option -gq "@tmux_delta_key_$1" 2>/dev/null) ]]; then
 		raw=$(_opt "@tmux_delta_key_$1")
 	fi
