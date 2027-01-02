@@ -47,6 +47,9 @@ run the download and `bash` commands separately. To pin the installer version,
 replace `main` in the URL with a commit SHA.
 
 From an existing checkout, just run `bash install.sh`.
+The installer ends with a question about [your terminals](#terminal-font). For
+an unattended install that has a terminal nobody types on (such as
+`docker run -t`), run `bash install.sh < /dev/null` so that it does not wait.
 If `curl` is missing, install it first:
 - Ubuntu: `sudo apt-get update && sudo apt-get install -y curl`
 - Arch: `sudo pacman -Syu --needed curl`
@@ -84,15 +87,52 @@ the Mono faces and license in `~/.local/share/fonts/JetBrainsMonoNerdFont`
 (or `$XDG_DATA_HOME/fonts/JetBrainsMonoNerdFont`), and refreshes the font cache.
 The Ubuntu font copy is not managed or updated by apt.
 
-**Select the font:** in your terminal's preferences, choose **JetBrainsMono Nerd
-Font Mono** as the custom font instead of the system default. Terminal
-preferences are not changed automatically. If it is not listed yet, reopen the
-terminal. Boxes containing character codes mean the selected font is missing
-those glyphs. Over SSH, the font must also be installed and selected on the
-machine running the terminal, not just the server.
+**Select the font:** the installer ends by asking which terminals you use and
+offers to set the font in them. See [Terminal font](#terminal-font).
 
 Run `gh auth login` for GitHub features and install your preferred coding agent
 separately. Agent hooks are wired automatically when tmux-delta loads.
+
+## Terminal font
+
+The status bar needs a Nerd Font **in the terminal**, on the computer where the
+terminal runs. [`scripts/configure-terminal-font.sh`](scripts/configure-terminal-font.sh)
+asks which terminals you use and sets **JetBrainsMono Nerd Font Mono** in them.
+The installer runs it at the end; you can also run it alone, at any time:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/Wred/tmux-delta/main/scripts/configure-terminal-font.sh &&
+bash configure-terminal-font.sh
+```
+
+It is one file that runs in bash 3.2 and needs nothing else from this
+repository. The font has to be installed on that computer already; the script
+checks. It changes only the font family, shows the old and new value and waits
+for a yes. A changed file is backed up next to itself and the command that undoes
+the change is printed. A symlinked config stays a symlink, and the file it points
+to is changed. Running it again changes nothing.
+
+Over SSH it changes nothing: copy it to your own computer and run it there. The
+same goes for a run without a terminal to ask on.
+
+| Terminal | What it changes | Prints the line or steps instead |
+|---|---|---|
+| GNOME Terminal | `font` and `use-system-font` of the default profile (`gsettings`); the size stays | when the font has variations or features after its size |
+| Ptyxis | `font-name` and `use-system-font` (`gsettings`); the size stays | the same |
+| Konsole | `Font` in your default profile; the size stays. Restart Konsole | when you have no profile of your own that sets a font |
+| Ghostty | `font-family`; fallback fonts stay. Reload with ctrl+shift+, (cmd+shift+,) | with `config-file`, or when more than one file sets the font |
+| kitty | `font_family` | with `globinclude`, `envinclude`, `geninclude` or continued lines |
+| Alacritty | `family` in the `[font.normal]` table, which is added if there is no such setting | for inline and dotted settings, and for the old YAML config |
+| WezTerm | nothing | always. Its built-in Nerd Font symbols show the icons without a change |
+| VS Code's terminal | `terminal.integrated.fontFamily` in the default profile's user settings; comments stay | when the file cannot be parsed |
+| Terminal.app | the font of the default profile (AppleScript); the size stays. macOS asks once whether the script may control Terminal | when Terminal cannot be scripted |
+| iTerm2 | nothing | always: a script needs iTerm2's Python API, which you would have to enable first |
+| others | nothing | select the font in the terminal's preferences |
+
+Ghostty, kitty and Alacritty configs that start with a byte order mark are not
+edited either. Flatpak installations keep their settings elsewhere and are not
+covered. The macOS parts are tested with stand-ins only, not with the real
+applications.
 
 ## Clean install
 
