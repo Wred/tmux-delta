@@ -15,8 +15,9 @@
 #   stop          Stop              — at the end of an assistant turn
 #   poll          (none)            — any other point, for an agent extension
 #                                     that injects the text itself (pi's
-#                                     turn_end/agent_before_settle, opencode's
-#                                     system transform). Plain text, no relink.
+#                                     turn_end/agent_before_settle, and
+#                                     opencode's once a second). Plain text, no
+#                                     relink.
 #
 # Claude Code and codex call this from hooks. pi and opencode call it from
 # tmux-delta's own extensions (extensions/), which put the printed text into

@@ -28,7 +28,7 @@ A tmux plugin providing a unified session/worktree/issue/PR picker and a dynamic
 - `kubectl` — Kubernetes context pill
 - `direnv` — per-directory KUBECONFIG support (kube pill falls back to global config)
 - `nvim` — dev layout left pane
-- a coding agent — `claude`, `pi`, `codex`, or `opencode` (see Coding agent below; others work via the fallback adapter)
+- a coding agent — `claude`, `pi`, `codex`, or `opencode` 2.x (see Coding agent below; others work via the fallback adapter)
 - Nerd Fonts — icons in status bar
 
 ## Quick install (Ubuntu, macOS, Arch)
@@ -348,17 +348,23 @@ path (any file that calls `agent-tmux-status.sh`) is moved aside to
 `tmux-status.ts.bak` and replaced; any other file there is left alone and
 reported in the log.
 
-**opencode** — `extensions/opencode/tmux-status.js`, symlinked to
-`~/.config/opencode/plugin/tmux-status.js`. Pill: `tool.execute.before` → `set`,
-`permission.asked` → `notify`, `permission.replied` → `set`,
-`session.idle`/`session.error` → `clear`; if a build does not deliver the
-permission events to plugins this degrades to working/idle. Manager: relink on
-`session.created` and `chat.message`, and pings go into the system prompt of the
-next model request (`experimental.chat.system.transform`), which opencode builds
-for every step of a turn. Its `shell.env` hook exports `OPENCODE_SESSION_ID`,
-which opencode itself does not. Apex member: while the pane is a member the
-plugin advertises `@apex_native_delivery` and injects its inbox messages with
-`client.session.promptAsync` (see *In-process delivery* under apex mode).
+**opencode** — the folder `extensions/opencode`, symlinked to
+`~/.config/opencode/plugins/tmux-delta` (or under `$XDG_CONFIG_HOME`).
+**opencode 2.x is needed**; it was checked with 2.7.0. opencode 1.x has another plugin format
+and is not supported: no pill, and no apex delivery. Pill: an open permission
+request or question → `notify`, a running turn → `set`, else `clear`, subagents
+included. Manager and member: relink when a conversation comes up and on every
+message you send, and apex messages go in through opencode's API (see
+*In-process delivery* under apex mode). A link does not mean that opencode loads
+the plugin; `tmux-apex.sh doctor` names the panes in which it has, and those in
+which it has not. opencode takes up a changed plugin while it runs, but one
+that was open before the plugin was linked may have to be restarted.
+
+All opencode panes share one background service. The plugin runs in each pane's TUI
+instead, so it knows its pane, and each pane has one conversation: the first it
+showed, or the last you wrote to there. A pane that shows a conversation which
+another pane already has does not take it over, and gets its messages once you
+start or open one of its own.
 
 **codex** — tmux-delta's entries are merged into `~/.codex/hooks.json` (entries
 running tmux-delta's scripts are replaced, anyone else's are kept). Pill:
@@ -411,7 +417,7 @@ Reports, one line per check (`ok`, `warn`, `MISSING`, `note`), the required
 tools (tmux ≥ 3.6, zsh, fzf, git, jq), `gh` and whether it is logged in, the
 optional ones (kubectl, direnv, your editor), which of claude / pi / codex /
 opencode are installed and whether the one the dev layout will launch is
-(pi also needs Node ≥ 22), and the tmux settings tmux-delta relies on:
+(pi also needs Node ≥ 22, and opencode has to be 2.x), and the tmux settings tmux-delta relies on:
 `detach-on-destroy off`, true colour, `extended-keys`, `mouse` and
 `status-interval` ≤ 5. Each warning says what breaks and how to fix it. Inside
 tmux it reads the effective values from the running server and client; outside
@@ -492,9 +498,9 @@ back to the claude adapter. Adding one is a single file defining
 
 | Neutral input | claude | pi | codex | opencode |
 |---|---|---|---|---|
-| model | `--model` | `--model` (accepts `provider/id`, `:thinking`) | `--model` | `--model` (wants `provider/model`) |
+| model | `--model` | `--model` (accepts `provider/id`, `:thinking`) | `--model` | set on a new conversation (wants `provider/model` or `provider/model#variant`) |
 | prompt | positional | positional | positional | `--prompt` |
-| system prompt | `--append-system-prompt` | `--append-system-prompt` | *none* — prepended to the prompt | *none* — injected as `instructions` via `OPENCODE_CONFIG_CONTENT` |
+| system prompt | `--append-system-prompt` | `--append-system-prompt` | *none* — prepended to the prompt | *none* — set as instructions of a new conversation |
 | agent flags | `--permission-mode <token>`, or verbatim if it starts with `-` | verbatim (`--approve`, `--tools …`) | verbatim (`--sandbox …`, `--ask-for-approval …`) | verbatim (`--auto`) |
 | resume | `--continue` | `--continue` | `resume --last` | `--continue` |
 | resume one conversation (`recover`) | `--resume <id>` | `--session <id>` | `resume <id>` | `--session <id>` |
@@ -506,12 +512,14 @@ A codex member also gets `--no-daemon` when its codex has that option, unless th
 flags contain it or `--remote` (see *Several codex sessions at once* under apex mode).
 
 Neither codex nor opencode has an `--append-system-prompt`, so the
-managed-worker instructions apex mode adds need a workaround. opencode gets a
-real one: `OPENCODE_CONFIG_CONTENT` *merges* into the resolved config rather
-than replacing it, so the instructions go in as a genuine `instructions` entry
-pointing at a file under `~/.cache/tmux-delta/agent-prompts/`. codex has no
-equivalent and falls back to prepending them to the prompt, which is weaker —
-the model can be talked out of a user message. In both cases the file is kept
+managed-worker instructions apex mode adds need a workaround. For opencode, which
+has no `--model` either, the adapter first makes the conversation with `opencode
+api`, with the model and with the instructions as real ones, and then opens it with
+`--session`. If that fails, or opencode does not have the model, the pane says so and
+is flagged instead of starting a worker without them. When opencode is resumed
+without a task, the model is not applied. codex has no
+equivalent and falls back to prepending the instructions to the prompt, which is
+weaker — the model can be talked out of a user message. They are kept
 out of the worktree deliberately: an `AGENTS.md` written there would land in the
 diff the worker commits.
 
@@ -1094,15 +1102,14 @@ not have marked them, so the readers take what it printed: a message can then
 arrive twice, which is better than not at all. The inbox moves
 with the member when its key changes (see [Crash recovery](#crash-recovery)).
 
-**opencode members get the same inbox delivery** (issue #86). While its pane is
-an apex member, the opencode plugin advertises `@apex_native_delivery`, drains
-the inbox with `tmux-apex.sh check --json`, and injects each message with
-`client.session.promptAsync` into the last session with a user message (else the
-latest one created; subagent sessions are skipped). The TUI renders the message
-and `promptAsync` queues it behind a busy turn. An opencode member whose plugin
-does not advertise still gets `opencode run -s <id> -c` as before, which the open
-TUI never redraws. opencode managers are never advertised, so those are still
-typed into.
+**opencode** (2.x) does both parts in its plugin. A member's messages are sent as
+prompts to the conversation of its pane, queued behind a running turn. A
+manager's pings are added to a running turn at its next step, and start one when it
+is idle, by `@apex_wake_mode`. Each has an id that opencode takes only once, so one that
+is sent again because no answer came does not arrive twice. Without the plugin
+nothing is delivered and nothing is typed, as typed text could answer a permission
+dialog: `send` fails and says that the plugin is not loaded, a pair relay counts as
+failed, and a manager's events stay pending, which `doctor` reports.
 
 This deliberately is not `/loop 1s`: a `/loop` tick spends a full manager turn
 whether or not anything happened, which is why that fallback has to be slow.
@@ -1138,7 +1145,7 @@ answer in time, codex may have the message, so it is not typed as well: `send` f
 and says so, and a pair loop stays armed and tells the manager.
 
 A member without in-process delivery (codex when its conversation is closed or not
-known, or a Claude, pi or opencode that does not advertise it) gets `send` typed into its
+known, or a Claude or pi that does not advertise it) gets `send` typed into its
 pane with `send-keys`, so it has to cope with whatever is already in that pane's
 input box:
 
@@ -1312,7 +1319,7 @@ them when launching the agent:
 
 | Variable | Effect |
 |----------|--------|
-| `CODING_AGENT_MODEL` | `--model` |
+| `CODING_AGENT_MODEL` | `--model` (opencode: the model of the new conversation) |
 | `CODING_AGENT_PERMISSION_MODE` | `--permission-mode` |
 | `CODING_AGENT_ROLE` / `CODING_AGENT_APEX_SESSION` | appends a system prompt telling the agent it is managed: report blockers instead of waiting on a human, expect follow-ups, never merge or close |
 
@@ -1324,8 +1331,9 @@ them when launching the agent:
 | `@apex_session` | members | manager's session name |
 | `@apex_member` | members (pane-scoped) | the member's key, `<session>:<pane>`, by which a renamed one is recognised |
 | `@apex_task` | members | `issue:42` or `pr:17` |
-| `@apex_wake_mode` | manager session or global | Claude, pi or codex manager wake mode: `quiet` \| `polite` (default) \| `eager` |
-| `@apex_native_delivery` | agent panes (pane-scoped) | pid of an extension that takes apex delivery in-process (pi; opencode members) |
+| `@apex_wake_mode` | manager session or global | the manager's wake mode: `quiet` \| `polite` (default) \| `eager` |
+| `@apex_native_delivery` | agent panes (pane-scoped) | pid of an extension that takes apex delivery in-process (pi, opencode) |
+| `@opencode_session` | opencode panes (pane-scoped) | the conversation that this pane has, which no other pane's plugin takes over |
 | `@agent_pane` | any dev-layout session | pane id of the coding-agent split |
 | `@agent_present` | agent panes (pane-scoped) | `1` once a hook has fired there |
 | `@agent_working` / `@agent_needs_attention` | agent panes + session aggregate | `1` |
@@ -1373,7 +1381,7 @@ can get the key that another dead one still has. That one is then kept as
 id of the conversation it is in, for every supported agent. The member's own
 hooks report it, read from the agent's session variable
 (`CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID`, `CODEX_THREAD_ID`, or
-`OPENCODE_SESSION_ID`, which tmux-delta's opencode plugin exports; see
+`OPENCODE_SESSION_ID`; see
 `scripts/lib/agent-session.sh`). Those variables leak into child processes, so
 the nearest agent among the caller's ancestors decides which one is read. A
 member that starts a new conversation is re-recorded on its next event.
@@ -1384,8 +1392,8 @@ instead. For Claude Code that is the transcript under
 under `~/.pi/agent/sessions/--<mangled-worktree>--/`, both matched by `cwd` plus
 the opening task prompt (a worker and its reviewer share a worktree, so the prompt
 is the only thing that tells them apart — hence the single copy of that text in
-`scripts/lib/agent-prompts.sh`). codex and opencode fall back to the newest
-conversation in the worktree. A skill command is stored expanded rather than
+`scripts/lib/agent-prompts.sh`). codex falls back to the newest
+conversation in the worktree, and opencode has no fallback. A skill command is stored expanded rather than
 verbatim, so a reviewer's opening prompt is folded back before matching: claude's
 `/delta-review 17` from its `<command-name>`/`<command-args>` form, pi's
 `/skill:delta-review 17` from the `<skill name="delta-review" …>` block it

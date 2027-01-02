@@ -299,6 +299,9 @@ names the sandbox, run the command outside it. Otherwise give the human the `cod
 options yourself to get around it. A claude, pi or
 opencode member's messages go to its inbox instead of its pane and are injected
 from there; `tmux-apex.sh check --peek <member>` shows what it has not read yet.
+If `send` says that an opencode there has not loaded tmux-delta's plugin, the message was
+not delivered: right after a start, send it again a little later, otherwise run
+`tmux-apex.sh doctor`, which says what to do.
 
 `tmux-apex.sh watch` returns as soon as the poller is up, so it is safe to run
 in a tool call. Never run `watch --daemon` yourself — that is the blocking loop
@@ -473,7 +476,8 @@ claude permission mode — `--approve` or `--tools read,bash,edit` for pi,
 `--ask-for-approval {on-request|never}` for codex, `--auto` for opencode.
 (Older docs/examples may say `--full-auto` for codex — that flag doesn't exist
 in current codex-cli; use the sandbox/approval pair above instead.) opencode
-also wants its model as `provider/model`. Passing a claude token to a
+has to be 2.x, and wants its model as `provider/model` or `provider/model#variant`; one
+that `opencode models` does not list leaves a dead, flagged pane that says so. Passing a claude token to a
 non-claude agent is refused, so a mistake here is an error, not a silently
 broken worker.
 

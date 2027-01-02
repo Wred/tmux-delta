@@ -347,6 +347,50 @@ do
 	fi
 done
 
+# opencode's plugin can be linked and still not load (#104). The plugin itself is the
+# proof: the live pid it sets on its pane.
+oc_root="$TMPROOT/oc"; mkdir -p "$oc_root/bin" "$oc_root/home/.config/opencode/plugins"
+ln -s "${SCRIPTS:h}/extensions/opencode" "$oc_root/home/.config/opencode/plugins/tmux-delta"
+print -r -- '#!/bin/sh
+echo "${OC_VERSION:-opencode v2.7.0}"' > "$oc_root/bin/opencode"
+# $OC_PANES: what list-panes prints, one "<pane> <command> <pid>" per pane.
+cat > "$oc_root/bin/tmux" <<'STUB'
+#!/usr/bin/env zsh
+[[ "$1 $*" == list-panes*apex_native_delivery* ]] && for p in "${(@s:,:)OC_PANES}"; do f=(${=p}); print -r -- "$f[1]"$'\t'"$f[2]"$'\t'"${f[3]:-}"; done
+exit 0
+STUB
+chmod +x "$oc_root/bin/"*
+# oc_doctor [<name=value>...] — the line about the plugin and what follows it.
+oc_doctor() { env PATH="$oc_root/bin:$PATH" HOME="$oc_root/home" XDG_CONFIG_HOME= APEX_REPO="$all_wired" "$@" "$SCRIPTS/tmux-apex.sh" doctor 2>&1 | grep -A3 '^opencode plugin' || true }
+contains "a loaded opencode plugin" "opencode plugin: loaded in %3." "$(oc_doctor OC_PANES="%1 zsh,%3 opencode $$")"
+out=$(oc_doctor OC_PANES="%3 opencode $$,%4 opencode,%5 opencode 999999999")
+contains "one that is linked but not loaded, or that has died" "NOT LOADED in %4, %5" "$out"
+contains "…next to one that is" "loaded in %3." "$out"
+contains "with no opencode running it says that it cannot tell" "Whether it loads can only be told" "$(oc_doctor OC_PANES="%1 zsh")"
+contains "one that is not linked" "opencode plugin: NOT linked" "$(oc_doctor HOME="$TMPROOT/nohome" OC_PANES="%1 zsh")"
+# An opencode manager: whether pings reach it is what the exit status says.
+cat > "$oc_root/bin/tmux" <<'STUB'
+#!/usr/bin/env zsh
+case "$*" in
+	*"#S"*) print mgr ;;
+	*@apex_role*) print manager ;;
+	*@agent_pane*) print %3 ;;
+	*@apex_native_delivery*) [[ $1 == list-panes ]] && print "%3"$'\t'opencode$'\t'"$OC_PID" || print -r -- "$OC_PID" ;;
+esac
+exit 0
+STUB
+ln -s "$(command -v zsh)" "$oc_root/opencode"
+# Its caller is called opencode, so that is the managing agent.
+oc_manager() { local rc=0; PATH="$oc_root/bin:$PATH" HOME="$oc_root/home" XDG_CONFIG_HOME= TMUX=fake TMUX_PANE=%3 "$oc_root/opencode" -c '"$0" doctor; exit $?' "$SCRIPTS/tmux-apex.sh" 2>&1 || rc=$?; print "rc=$rc" }
+out=$(OC_PID=$$ oc_manager)
+contains "an opencode manager with the plugin loaded is wired" "all hooks wired (opencode integration)" "$out"
+contains "…and doctor passes" "rc=0" "$out"
+out=$(OC_PID= oc_manager)
+contains "one where it is only linked is not" "is linked, but the opencode in %3 has not loaded it" "$out"
+contains "…and doctor fails" "rc=1" "$out"
+contains "one on 1.x is told that it is not supported" "supports opencode 2.x only, and this is 1.18.3" "$(OC_VERSION=1.18.3 OC_PID= oc_manager)"
+contains "opencode 1.x is not supported" "opencode 1.18.3 is NOT SUPPORTED, tmux-delta needs 2.x" "$(oc_doctor OC_VERSION=1.18.3 OC_PANES="%3 opencode")"
+
 # The fix hint must not hand out a worktree path: both hooks and the plugin
 # marketplace are global config and would break silently once the worktree is
 # removed. Give doctor a HOME with a plugin install in it and check it prefers

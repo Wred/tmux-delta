@@ -39,12 +39,15 @@ export PATH="$BIN:/usr/bin:/bin:/opt/homebrew/bin"
 run() { bash "$INSTALL" "$@" 2>&1 }
 
 PI_EXT="$HOME/.pi/agent/extensions/tmux-status.ts"
-OC_EXT="$HOME/.config/opencode/plugin/tmux-status.js"
+OC_EXT="$HOME/.config/opencode/plugins/tmux-delta"
+# Where it was for opencode 1.x.
+OC_OLD="$HOME/.config/opencode/plugin/tmux-status.js"
 
 # A hand-copied tmux-delta pi extension, and a moved clone's opencode link.
-mkdir -p "${PI_EXT:h}" "${OC_EXT:h}"
+mkdir -p "${PI_EXT:h}" "${OC_EXT:h}" "${OC_OLD:h}"
 print -r -- 'execFile(join(homedir(), ".local/scripts/agent-tmux-status.sh"), ["notify"])' > "$PI_EXT"
-ln -s "/old/clone/tmux-delta/extensions/opencode/tmux-status.js" "$OC_EXT"
+ln -s "/old/clone/tmux-delta/extensions/opencode" "$OC_EXT"
+ln -s "/old/clone/tmux-delta/extensions/opencode/tmux-status.js" "$OC_OLD"
 # codex hooks: someone else's, plus one of ours from a moved clone.
 CX_HOOKS="$HOME/.codex/hooks.json"; mkdir -p "${CX_HOOKS:h}"
 jq -n '{hooks: {Stop: [
@@ -56,6 +59,7 @@ print "dry run"
 out=$(run --dry-run)
 [[ -f $PI_EXT && ! -L $PI_EXT ]] && ok "a dry run changes nothing" \
 	|| bad "a dry run changes nothing" "$(ls -la "${PI_EXT:h}")"
+[[ -L $OC_OLD ]] && ok "…and removes nothing" || bad "…and removes nothing" "$(ls -la "${OC_OLD:h}")"
 [[ ! -e $HOME/.claude/skills/delta-review && ! -e $HOME/.agents/skills/delta-review ]] \
 	&& ok "…not even a skill link" || bad "…not even a skill link" "$(ls -laR "$HOME")"
 for d in .claude .agents; do
@@ -73,7 +77,10 @@ eq "and for pi, codex and opencode" "$REPO/skills/delta-review" "$(readlink "$HO
 eq "an old tmux-delta copy is replaced by the link" "$REPO/extensions/pi/tmux-status.ts" "$(readlink "$PI_EXT")"
 [[ -f $PI_EXT.bak && $(<"$PI_EXT.bak") == *agent-tmux-status.sh* ]] \
 	&& ok "and kept as a backup" || bad "and kept as a backup" "$(ls -la "${PI_EXT:h}")"
-eq "a moved clone's link is repointed" "$REPO/extensions/opencode/tmux-status.js" "$(readlink "$OC_EXT")"
+eq "a moved clone's link is repointed" "$REPO/extensions/opencode" "$(readlink "$OC_EXT")"
+[[ -f $OC_EXT/$(jq -r '.exports["./tui"]' "$OC_EXT/package.json") ]] \
+	&& ok "opencode finds the plugin through its package.json" || bad "opencode finds the plugin through its package.json" "$(ls -la "$OC_EXT/")"
+[[ ! -L $OC_OLD ]] && ok "the link for opencode 1.x is removed" || bad "the link for opencode 1.x is removed" "$(ls -la "${OC_OLD:h}")"
 cx_cmds() { jq -r --arg e "$1" '.hooks[$e][]?.hooks[]?.command' "$CX_HOOKS" }
 eq "codex gets the prompt-time ping delivery" "$REPO/scripts/apex-manager-notify.sh prompt json" "$(cx_cmds UserPromptSubmit)"
 eq "and the blocked signal" "$REPO/scripts/agent-tmux-status.sh notify" "$(cx_cmds PermissionRequest)"
@@ -94,6 +101,15 @@ out=$(run)
 [[ ! -L $PI_EXT && $(<"$PI_EXT") == *"somebody else"* ]] \
 	&& ok "a file that isn't tmux-delta's is left alone" || bad "a file that isn't tmux-delta's is left alone" "$(ls -la "$PI_EXT")"
 [[ $out == *"isn't ours"* ]] && ok "and the installer says so" || bad "and the installer says so" "$out"
+
+for old in "$TMPROOT/their/extensions/opencode/tmux-status.js" "$TMPROOT/their.js"; do
+	mkdir -p "${old:h}"; print -r -- '// theirs' > "$old"; ln -sfn "$old" "$OC_OLD"
+	run >/dev/null
+	eq "someone else's 1.x plugin stays (${old#$TMPROOT/})" "$old" "$(readlink "$OC_OLD")"
+done
+rm "$OC_OLD"
+XDG_CONFIG_HOME="$TMPROOT/xdg" run >/dev/null
+eq "XDG_CONFIG_HOME is followed, as by opencode" "$REPO/extensions/opencode" "$(readlink "$TMPROOT/xdg/opencode/plugins/tmux-delta")"
 
 # A link at the same repo-relative path is only ours if it points into a
 # tmux-delta checkout (or at nothing): skills/<name> is also the usual dotfiles

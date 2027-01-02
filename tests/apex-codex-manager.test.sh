@@ -418,6 +418,10 @@ eq "with none recorded it is typed, not sent to the newest" "0 1" "$(sent) $(gre
 eq "…and the event stays pending" 2 "$(pinged)"
 reset; record '{"session":"mgr","agent":"opencode","agent_session":"s"}'; screen idle; tick >/dev/null
 eq "another agent's manager is not sent to codex" 0 "$(sent)"
+# It has no live plugin here, and in opencode's permission dialog Enter allows the command.
+eq "an opencode manager without its plugin is not typed into" 0 "$(grep -c typed: "$LOG/keys")"
+eq "…the event stays pending" 2 "$(pinged)"
+contains "…and doctor can say why" "has not loaded tmux-delta's plugin" "$(_apex_watch_state $MGR blocked_why)"
 
 print "\nwhich conversation a message for a member goes to"
 # talk <conversation> <root> <seconds> — a codex conversation in /src/wt, last used

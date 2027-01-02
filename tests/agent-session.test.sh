@@ -195,6 +195,38 @@ eq "with nothing published, the session store is scanned" scanned-id "${REC[agen
 _record_agent_session mgr m
 eq "once" 1 "$(scans)"
 
+# ─── which opencode conversation `recover` resumes ───────────────────
+
+print "\n_agent_session_exists, opencode"
+# The real ones: the stub above stands in for the lookup.
+for f in _agent_session_for _agent_session_exists _opencode_too_old; do
+	eval "$(sed -n "/^$f()/,/^}/p" "$SCRIPTS/tmux-apex.sh")"
+done
+# opencode answers $OC_SAYS and ends with $OC_RC.
+mkdir -p "$TMPROOT/oc"
+cat > "$TMPROOT/oc/opencode" <<'STUB'
+#!/bin/sh
+[ "$1" = --version ] && { echo "${OC_VERSION:-opencode v2.7.0}"; exit 0; }
+echo "$*" >> "$OC_ASKED"
+printf '%s\n' "$OC_SAYS"
+exit "${OC_RC:-0}"
+STUB
+chmod +x "$TMPROOT/oc/opencode"
+export OC_ASKED="$TMPROOT/oc/asked"
+exists() { ( PATH="$TMPROOT/oc:$PATH"; _agent_session_exists opencode "$WT" ses_1 </dev/null && print yes || print no ) }
+export OC_SAYS='{"data":{"id":"ses_1"}}' OC_RC=0
+eq "one that opencode has can be resumed" yes "$(exists)"
+eq "…which it was asked by id" "api get /api/session/ses_1" "$(<"$OC_ASKED")"
+OC_SAYS='{"_tag":"SessionNotFoundError"}' OC_RC=1
+eq "one that it does not have cannot" no "$(exists)"
+# Taken for gone, the task would be started a second time.
+OC_SAYS='' OC_RC=1
+eq "one that it could not be asked about is not taken for gone" yes "$(exists)"
+: > "$OC_ASKED"
+eq "nor is one of opencode 1.x" yes "$(OC_VERSION=1.18.3 exists)"
+eq "…which is not asked" "" "$(<"$OC_ASKED")"
+eq "none is guessed, as a worker and its reviewer share the folder" "" "$(_agent_session_for opencode "$WT" 1 "" || true)"
+
 print ""
 print -- "$PASS passed, $FAIL failed"
 (( FAIL == 0 ))
