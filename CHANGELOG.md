@@ -5,6 +5,10 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **The picker leaves out folders with a tab or a newline in their name.** Such a
+  name cut a row short, so delete and open could act on the folder beside it that
+  has the shorter name. Neither these folders nor their sessions are listed now,
+  in Sessions, Directories and Worktrees.
 - **Removing or opening a worktree no longer touches another folder's session.**
   Sessions went by the folder's name alone, so two folders with one name (or
   `app:0` and `app`, `a.b` and `a_b`) shared a session. The session's path is now

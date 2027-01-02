@@ -25,6 +25,19 @@ _run_status_refresh() {
 	tmux run-shell -b -t "$1" "$(delta_quiet "${XDG_CACHE_HOME:-$HOME/.cache}/tmux-delta/run-shell.log" "$2" "$(delta_tmux_literal "$(delta_sh_quote "$SCRIPTS/$2")")")"
 }
 
+# ─── Folders in rows ─────────────────────────────────────────────────
+
+# A row is one line and its key ends at a tab. A folder with either in its name
+# cannot be in one: cut short, it could name another folder. So no list has it.
+_NOT_IN_A_ROW=$'*[\t\n]*'
+_fits_row() { [[ $1 != ${~_NOT_IN_A_ROW} ]] }
+
+# `<name>:<path>` for each session, and an empty line for one whose path does not
+# fit a row. tmux has to tell: in its list a newline has already cut the path.
+_session_rows() {
+	LC_ALL=C.UTF-8 tmux list-sessions -F "#{?#{m:$_NOT_IN_A_ROW,#{session_path}},,#{session_name}:#{session_path}}" 2>/dev/null
+}
+
 # ─── Directory history ───────────────────────────────────────────────
 
 _HIST_FILE="${XDG_CACHE_HOME:-$HOME/.cache}/tmux/sessionizer-history"
@@ -32,6 +45,8 @@ mkdir -p "${_HIST_FILE:h}"
 
 _record_dir_history() {
 	local path="$1"
+	# A newline would leave a line that names another folder.
+	_fits_row "$path" || return 0
 	local -a lines=("$path")
 	if [[ -f $_HIST_FILE ]]; then
 		while IFS= read -r line; do
@@ -75,16 +90,17 @@ _gh_check_auth() {
 # ─── List generators (called by fzf reload) ─────────────────────────
 
 _list_sessions() {
-	local active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
-	LC_ALL=C.UTF-8 tmux list-sessions -F '#{session_name}:#{session_path}' 2>/dev/null \
+	local active_paths=$(_session_rows | cut -d: -f2-)
+	_session_rows \
 		| while IFS= read -r line; do
+			[[ -n $line ]] || continue
 			# Not `read` into two: it would drop a ':' that ends the path.
 			local session_name=${line%%:*} session_path=${line#*:}
 			printf 'session:%s:%s\t\033[33m%s\033[0m\n' "$session_name" "$session_path" "${session_path:h:t}/${session_path:t}"
 		done
 	if [[ -f $_HIST_FILE ]]; then
 		while IFS= read -r dir; do
-			[[ -d $dir ]] || continue
+			_fits_row "$dir" && [[ -d $dir ]] || continue
 			print -r -- "$active_paths" | grep -qxF "$dir" && continue
 			local label="${dir:h:t}/${dir:t}"
 			printf 'dir:%s\t%s\n' "$dir" "$label"
@@ -95,9 +111,10 @@ _list_sessions() {
 _list_dirs() {
 	local directories=${TMUX_SESSIONIZER_SEARCH_DIRS:-"$HOME/work"}
 	local extra_dirs=${TMUX_SESSIONIZER_EXTRA_DIRS:-""}
-	local active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
-	{ find $directories -mindepth 2 -maxdepth 2 -type d; printf '%s\n' ${=extra_dirs}; } \
-		| while IFS= read -r dir; do
+	local active_paths=$(_session_rows | cut -d: -f2-)
+	{ find $directories -mindepth 2 -maxdepth 2 -type d -print0; printf '%s\0' ${=extra_dirs}; } \
+		| while IFS= read -r -d '' dir; do
+			_fits_row "$dir" || continue
 			local label="${dir:h:t}/${dir:t}"
 			if print -r -- "$active_paths" | grep -qxF "$dir" 2>/dev/null; then
 				printf 'dir:%s\t\033[33m%s\033[0m\n' "$dir" "$label"
@@ -108,12 +125,12 @@ _list_dirs() {
 }
 
 _list_worktrees() {
-	local active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
+	local active_paths=$(_session_rows | cut -d: -f2-)
 	delta_worktrees | while IFS= read -r line; do
 		local branch=${line%%$'\t'*}
 		local wt_path=${line#*$'\t'}
-		# A tab ends the path in the row, which would then name another folder.
-		[[ $wt_path == *$'\t'* ]] && continue
+		# delta_worktrees has already left out a path with a newline.
+		_fits_row "$wt_path" || continue
 		local folder=${wt_path:t}
 		# Neither a bare repo nor a submodule's main worktree has a .git in it.
 		[[ -n $branch ]] || { [[ -e $wt_path/.git || $(git -C "$wt_path" rev-parse --is-bare-repository 2>/dev/null) != true ]] && branch='(detached)' || branch='(bare)' }
