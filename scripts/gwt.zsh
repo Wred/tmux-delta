@@ -260,7 +260,16 @@ gwtrm() {
         return 1
       fi
     else
-      if ! git -C "$main_tree" worktree remove "$dir"; then
+      # git refuses a clean one too while a submodule is checked out in it, unless
+      # forced. Only `reap --force` asks for that: nothing here looks into one. Then
+      # git does not look at the rest either, so only if that was just seen to be clean.
+      local -a how=()
+      if [[ -n ${TMUX_DELTA_WITH_SUBMODULES:-} ]] \
+          && dirty=$(git -C "$dir" -c status.showUntrackedFiles=normal status --porcelain 2>/dev/null) \
+          && [[ -z $dirty ]]; then
+        how=(--force)
+      fi
+      if ! git -C "$main_tree" worktree remove "${how[@]}" "$dir"; then
         print -r -- "Error: failed to remove worktree '$dir'."
         return 1
       fi

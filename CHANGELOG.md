@@ -50,6 +50,21 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   nothing arrived, and its letters acted on the mode. It is now refused with the
   reason, and the mode is left as it is. The watcher nudges a manager later. A
   paired review that meets one stops as stuck until `pair-resume`.
+- **`reap` no longer removes a worktree where a process of the closed pane still
+  runs.** It waited for one, but a second `reap` right after did not know of it. That
+  one now holds the member until the process has ended, also when the first was
+  stopped half way.
+- **`reap` no longer starts a removal that git cannot finish.** With a read-only folder
+  in the worktree, or one that a container made as root, git deleted a part, forgot the
+  worktree and left the folder, and every later `reap` only said `could not read git
+  state`. Such a folder is now named before anything is closed. For a folder that git no
+  longer has as a worktree, `reap` says so, and to look through it before deleting it.
+- **`reap` holds a worktree with a submodule checked out**, which it offered and then
+  could not remove. `reap --force` now removes it.
+- On Linux, `reap` no longer takes a process in a sandbox for one of the member's pane
+  because their terminals have the same number. A file marked `skip-worktree` or
+  `assume-unchanged`, with CRLF line endings in the repository too, no longer counts as
+  changed.
 - A message of some 16,000 characters or more to an agent other than codex was not
   typed at all. It now arrives.
 - With opencode, a command no longer gets another pane's `TMUX_PANE` when a second
