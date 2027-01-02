@@ -235,13 +235,27 @@ tmux set-option -t main @session_label '#(>value-label)'
 for o in branch repo pr_number pr_title pr_author; do
 	tmux set-option -g @git_${o}_cache "#(>value-$o)"
 done
-tmux set-option -g @kube_context_cache '#(>value-context)'
+# The kube pill as catppuccin builds it, with the text tmux-delta gives it, and
+# its value from the script that reads it.
+tmux set-option -g @catppuccin_flavor mocha
+eval "$(sed -n '/^tmux set-option -gF @catppuccin_kube_text/,+1p' "$REPO/tmux-delta.tmux")"
+tmux set-option -g @catppuccin_flavor ''
+tmux set-option -g @catppuccin_status_kube '#{E:@catppuccin_kube_text}'
+context='#[fg=red]#(>value-context)#{pid}'
+print -r -- "#!/bin/sh
+case \"\$*\" in *current-context) printf '%s\\n' '$context' ;; esac" > "$TMPROOT/bin/kubectl"
+chmod +x "$TMPROOT/bin/kubectl"
+rehash
+TMUX="$SOCK,$(tmux display-message -p '#{pid}'),0" "$REPO/scripts/tmux-kube-status-refresh.sh" >/dev/null 2>&1
 # The control: a job written into the format itself does run.
 tmux set-option -ag status-right '#(>control)'
 tmux refresh-client -t "$client" -S
 sleep 2.5
 [[ -n $(made control) ]] && ok "the control job ran" || bad "the control job ran" "the status line was not drawn"
 eq "no value ran" "" "$(made 'value-*')"
+screen=$("$REAL_TMUX" -S "$OUTER" capture-pane -p)
+[[ $screen == *"$context:default"* ]] && ok "the kube context is drawn, and as it is" \
+	|| bad "the kube context is drawn, and as it is" "$(print -r -- "$screen" | head -n 3)"
 
 # ── key bindings ─────────────────────────────────────────────────────
 print "session_kill (M-d) in a folder whose name holds a newline"

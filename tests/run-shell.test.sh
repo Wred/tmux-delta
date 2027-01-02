@@ -63,6 +63,9 @@ shown() {
 	done
 }
 
+source "$REPO/scripts/lib/tmux-literal.sh"
+source "$REPO/scripts/lib/run-shell.sh"
+
 # wait_for <pattern> <file>
 wait_for() { local i; for i in {1..100}; do grep -q -- "$1" "$2" 2>/dev/null && return 0; sleep 0.1; done; return 1 }
 
@@ -103,6 +106,30 @@ wait_for "watch: running (pid $(cat "$DIR/watch.pid"))" "$DIR/watch.log"
 wait_for "watch: stopped" "$DIR/watch.log" && ok "the log says so" || bad "the log says so" "$(cat "$DIR/watch.log")"
 eq "once" 1 "$(grep -c 'watch: stopped' "$DIR/watch.log")"
 contains "and it is the last line --status quotes" "watch: stopped" "$("$APEX" watch --status m 2>&1 | tail -n 1)"
+
+# ── a watcher whose manager leaves apex mode ─────────────────────────
+print "watcher whose manager leaves apex mode"
+APEX_WATCH_INTERVAL=0.2 "$APEX" watch m >/dev/null 2>&1
+watcher=$(cat "$DIR/watch.pid")
+tmux set-option -t m -u @apex_role
+for i in {1..50}; do kill -0 $watcher 2>/dev/null || break; sleep 0.1; done
+[[ ! -e $DIR/watch.pid ]] && ok "it takes its pid file with it" || bad "it takes its pid file with it" "$(cat "$DIR/watch.pid")"
+tmux set-option -t m @apex_role manager
+# But not another watcher's.
+APEX_WATCH_INTERVAL=0.2 "$APEX" watch m >/dev/null 2>&1
+watcher=$(cat "$DIR/watch.pid")
+print 1 > "$DIR/watch.pid"
+tmux set-option -t m -u @apex_role
+for i in {1..50}; do kill -0 $watcher 2>/dev/null || break; sleep 0.1; done
+eq "another's pid file stays" 1 "$(cat "$DIR/watch.pid" 2>&1)"
+rm -f "${DIR:?}/watch.pid"
+tmux set-option -t m @apex_role manager
+# And one that is hung up on.
+APEX_WATCH_INTERVAL=0.2 "$APEX" watch m >/dev/null 2>&1
+watcher=$(cat "$DIR/watch.pid")
+kill -HUP $watcher
+for i in {1..50}; do kill -0 $watcher 2>/dev/null || break; sleep 0.1; done
+[[ ! -e $DIR/watch.pid ]] && ok "nor after a hangup" || bad "nor after a hangup" "$(cat "$DIR/watch.pid")"
 
 # ── a watcher that cannot start ──────────────────────────────────────
 print "watcher that cannot start"
@@ -156,14 +183,85 @@ sleep 0.5
 eq "no pane is in view mode" "" "$(shown)"
 
 # A log that cannot be written must not stop the command.
-source "$REPO/scripts/lib/tmux-literal.sh"
-source "$REPO/scripts/lib/run-shell.sh"
 : > "$TMPROOT/file"
 tmux run-shell -b "$(delta_quiet "$TMPROOT/file/log" x "touch ${(q)TMPROOT}/ran; false")"
 sleep 0.5
 [[ -e $TMPROOT/ran ]] && ok "an unwritable log does not stop the command" \
 	|| bad "an unwritable log does not stop the command" "not run"
 eq "nor open view mode" "" "$(shown)"
+
+# ── a log that grows ─────────────────────────────────────────────────
+print "the size limit"
+BIG="$TMPROOT/big dir/run.log"
+mkdir -p "${BIG:h}"
+fill() { head -c 1100000 /dev/zero | tr '\0' x > "$BIG"; print >> "$BIG" }
+size() { wc -c < "$1" | tr -d ' ' }
+# quietly <command> — one write, as run-shell would make it.
+quietly() { sh -c "$(delta_quiet "$BIG" x "$1")" }
+fill; quietly 'echo after'
+eq "a log over the limit is moved aside at the next write" after "$(cat "$BIG")"
+(( $(size "$BIG.old") > 1000000 )) && ok "and kept as .old" || bad "and kept as .old" "$(size "$BIG.old")"
+quietly 'echo again'
+eq "a log under it is left alone" $'after\nagain' "$(cat "$BIG")"
+# One that runs across a rotation, as a watcher does.
+quietly "head -c 1100000 /dev/zero >> $(delta_sh_quote "$BIG"); $(delta_quiet "$BIG" y true); false"
+has_line() { grep -q -- "$1" "$BIG" }
+has_line "x failed with status 1" && ok "a failure after a rotation is in the log of now" \
+	|| bad "a failure after a rotation is in the log of now" "$(tail -c 200 "$BIG")"
+
+# Writers at once, round after round: none waits, no line of a round is lost.
+lost=0
+for round in {1..15}; do
+	rm -f "${BIG:?}" "${BIG:?}.old"; fill
+	for w in {1..8}; do quietly "echo line-$w" & done
+	wait
+	(( $(cat "$BIG" "$BIG.old" | grep -c '^line-') == 8 )) || (( lost++ ))
+	(( $(size "$BIG.old") > 1000000 )) || (( lost++ ))
+done
+eq "8 writers, 15 times: every line and the old log are there" 0 $lost
+[[ ! -e $BIG.lock ]] && ok "and no lock is left" || bad "and no lock is left" "$BIG.lock"
+
+mkdir "$BIG.lock"; fill; quietly 'echo locked'
+(( $(size "$BIG") > 1000000 )) && grep -q '^locked' "$BIG" && ok "a held lock is not waited for" \
+	|| bad "a held lock is not waited for" "$(size "$BIG")"
+touch -t 200001010000 "$BIG.lock"
+quietly true; quietly 'echo freed'
+eq "one a minute old is taken for left behind" freed "$(cat "$BIG")"
+
+# ── the PR daemon ────────────────────────────────────────────────────
+print "the PR daemon and a rotation"
+D="$TMPROOT/daemon"
+mkdir -p "$D/scripts/lib" "$D/bin" "$D/home"
+cp "$REPO/scripts/tmux-pr-status-bg.sh" "$D/scripts/"
+cp "$REPO/scripts/lib/run-shell.sh" "$REPO/scripts/lib/tmux-literal.sh" "$D/scripts/lib/"
+print -r -- '#!/bin/sh
+echo refreshed' > "$D/scripts/tmux-pr-status-refresh.sh"
+# Its 60 seconds.
+print -r -- "#!/bin/sh
+exec $(whence -p sleep) 0.2" > "$D/bin/sleep"
+chmod +x "$D/scripts"/*.sh "$D/bin/sleep"
+LOG="$D/cache/tmux-delta/run-shell.log"
+HOME="$D/home" XDG_CACHE_HOME="$D/cache" PATH="$D/bin:$PATH" \
+	sh -c "$(delta_quiet "$LOG" tmux-pr-status-bg.sh "$(delta_sh_quote "$D/scripts/tmux-pr-status-bg.sh")")" &
+wrapper=$!
+wait_for refreshed "$LOG" && ok "what the refresh says is logged" || bad "what the refresh says is logged" "$(cat "$LOG" 2>&1)"
+daemon=$(cat "$D/home/.cache/tmux-pr-status/.daemon.pid")
+if [[ -d /proc/$daemon/fd ]]; then
+	sleep 0.5
+	eq "the daemon holds no log open between refreshes" "" "$(ls -l /proc/$daemon/fd | grep -F "$LOG" | grep -v -- '-> .*sleep' )"
+fi
+# Twice, so that the file it was started with is gone.
+for i in 1 2; do
+	head -c 1100000 /dev/zero >> "$LOG"
+	for j in {1..50}; do (( $(size "$LOG") < 1000000 )) && break; sleep 0.1; done
+done
+wait_for refreshed "$LOG" && ok "after two rotations it writes to the log of now" \
+	|| bad "after two rotations it writes to the log of now" "$(size "$LOG")"
+kill -9 $daemon
+wait $wrapper
+has_line_in() { grep -q -- "$1" "$2" }
+has_line_in "tmux-pr-status-bg.sh failed with status 137" "$LOG" && ok "and its failure line is there" \
+	|| bad "and its failure line is there" "$(tail -n 3 "$LOG")"
 
 # ── a home folder that needs quoting ─────────────────────────────────
 # printf %q writes such a path as $'…' in the C locale, which dash does not

@@ -1,6 +1,7 @@
 # Git worktree helper functions
 
 source "${${(%):-%x}:A:h}/lib/worktree.sh"
+source "${${(%):-%x}:A:h}/lib/git-changes.sh"
 
 # Is there a ref of exactly this name? `show-ref` also finds one that differs in
 # case only, on a file system that ignores case. grep reads to the end: one that
@@ -220,6 +221,9 @@ gwtrm() {
     print -r -- "Worktree removed: $dir"
   elif [[ -d $dir ]]; then
     if [[ $force != true ]]; then
+      local checked=0
+      delta_git_changes "$dir" || checked=$?
+      (( checked < 2 )) || print -r -- "Could not check for uncommitted changes: ${DELTA_GIT_WHY:-no repository found}"
       if [[ -n $kept ]]; then
         print -r -- "This will remove worktree '$dir'. Branch '$branch' stays: it is $kept."
       else

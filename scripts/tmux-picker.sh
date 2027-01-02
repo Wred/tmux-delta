@@ -800,6 +800,8 @@ _delete_session() {
 			# symlink that fits a row can lead to one.
 			wt_root=$(git -C "$session_path" rev-parse --show-toplevel 2>/dev/null && print -n x)
 			wt_root=${wt_root%$'\n'x}
+			# git answers for the repository around a .git it cannot read.
+			! delta_git_unreadable "$session_path" >/dev/null || wt_root=""
 			local check_path=${wt_root:-$session_path}
 			if [[ $check_path == *$'\n'* ]]; then
 				print -r -- "Not deleting ${(qqqq)check_path}: a folder with a newline in its name could be taken for another. Delete it by hand."
@@ -817,6 +819,12 @@ _delete_session() {
 			elif [[ -n $wt_root && $wt_root == $main_tree ]]; then
 				_delete_root "$wt_root" "$session_name"
 			else
+				# A folder that is gone holds nothing to check.
+				if [[ -d $session_path ]]; then
+					local checked=0
+					delta_git_changes "$session_path" || checked=$?
+					(( checked != 3 )) || _say_unchecked
+				fi
 				if ! _confirm "Kill session '$session_name'?"; then
 					echo "Aborted."
 					sleep 0.5
@@ -877,6 +885,11 @@ _refused() {
 	return 1
 }
 
+# What is said before a question when delta_git_changes could not tell.
+_say_unchecked() {
+	print -r -- $'\e[31m'"Could not check for uncommitted changes: ${DELTA_GIT_WHY:-no repository found}"$'\e[0m'
+}
+
 # _say_stays <session id> <folder> — it has the name or was named, but is not
 # for the folder that was removed.
 _say_stays() {
@@ -922,11 +935,14 @@ _delete_root() {
 		echo "Refusing to delete root repo '${root:t}' without a human to confirm."
 		return 1
 	fi
-	local dirty=$(git -C "$root" status --porcelain 2>/dev/null)
-	if [[ -n $dirty ]]; then
+	local checked=0
+	delta_git_changes "$root" || checked=$?
+	if (( checked == 1 )); then
 		echo "Warning: repo has uncommitted changes:"
 		git -C "$root" status --short
 		echo
+	elif (( checked )); then
+		_say_unchecked
 	fi
 	# Commits that exist on no remote vanish with the folder.
 	local unpushed=$(git -C "$root" log --branches --not --remotes --oneline 2>/dev/null)
@@ -1009,13 +1025,22 @@ _delete_wt() {
 	# gwtrm -f no longer prompts a second time for a dirty worktree, so the
 	# uncommitted-changes warning it used to give a human belongs here, in the
 	# one confirmation this path still shows.
-	local dirty=$(git -C "$wt_path" status --porcelain 2>/dev/null)
-	if [[ -n $dirty ]]; then
+	local checked=0
+	[[ ! -d $wt_path ]] || delta_git_changes "$wt_path" || checked=$?
+	if (( checked == 1 )); then
 		echo "Warning: worktree has uncommitted changes:"
 		git -C "$wt_path" status --short
 		echo
+	elif (( checked )); then
+		_say_unchecked
+		# The yes below is nobody's (`reap`), so it is not one to this.
+		if [[ -n ${TMUX_DELTA_ASSUME_YES:-} ]]; then
+			print -r -- "Not removing $wt_path: remove it by hand."
+			return 1
+		fi
 	fi
 	local ask="Remove worktree '${wt_path:t}' and delete branch '$branch'?" kept=""
+	[[ -n $branch ]] || ask="Remove worktree '${wt_path:t}'?"
 	[[ -z $branch ]] || kept=$(_gwt_keeps "$branch" "$main_tree") || kept=""
 	[[ -z $kept ]] || ask="Remove worktree '${wt_path:t}'? Branch '$branch' stays: it is $kept."
 	if ! _confirm "$ask"; then

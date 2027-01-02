@@ -5,6 +5,18 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **A question before a delete says when it could not check for uncommitted
+  changes, and why.** With a broken index, a `.git` that cannot be read or no git,
+  `M-x`, `ctrl-x`, `M-d` and `gwtrm` asked as for a clean worktree, or, `M-d`, as
+  for a changed one. `M-d` killed a session without asking when its `.git`
+  directory could not be read. `reap`, also with `--force`, leaves a worktree that
+  cannot be checked. Reload tmux to get the new `M-d` question.
+- **The background logs have a size limit while tmux runs**, not only when the
+  plugin loads: `run-shell.log`, `watch.log` and each manager's `run-shell.log`
+  move to `.old` at 1 MB. The PR status daemon no longer keeps writing to a moved
+  log.
+- A watcher that ends because its manager left apex mode, or on a hangup, removes
+  its `watch.pid`.
 - **The picker leaves out folders with a control character in their name**, such
   as a tab, a newline or an escape sequence. Such a name was cut or changed in its
   row, so delete and open could act on the folder beside it that the rest names.
