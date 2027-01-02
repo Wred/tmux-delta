@@ -21,6 +21,10 @@
 #   merge        may apex merge a PR an independent reviewer signed off on?
 #   self_review  may it also merge on the strength of its own reading?
 #
+# and, from issue #138, a third one about what happens after a merge:
+#
+#   auto_reap    may apex reap finished work without being asked?
+#
 # The second is gated separately on the repo owner's decision, and the reasoning
 # is worth keeping: the skill can only ever *prefer* that apex spawn a reviewer,
 # and a preference is advice an agent can talk itself out of, where a gate cannot.
@@ -37,8 +41,14 @@
 # Storage is one file shared by every manager session:
 #
 #   $APEX_ROOT/authority.json
-#   {"grants": {"<repo-key>": {"merge":true, "self_review":false,
+#   {"grants": {"<repo-key>": {"merge":true, "self_review":false, "auto_reap":true,
 #                              "at":1234, "by":"session", "path":"/…"}}}
+#
+# An answer stored before auto_reap existed has no such field. Auto-reap counts
+# as on there, as apex behaved then, and as not confirmed (see
+# apex_authority_confirmed). A record made since then without an answer on it
+# holds `null`, which is not on: `--revoke` needs no terminal, and must not be a
+# way for an agent to turn reaping on.
 #
 # Shared rather than per-manager-session because the point is to be answered once
 # per repo, not once per session: session names get recycled, killed and
@@ -98,7 +108,7 @@ apex_authority_normalise() {
 }
 
 # apex_authority_get <repo-key> [axis] — `yes` or `no`, never anything else.
-# axis defaults to `merge`; the other is `self_review`.
+# axis defaults to `merge`; the others are `self_review` and `auto_reap`.
 #
 # Every failure path prints `no`. A missing file, a file we cannot parse, a repo
 # nobody has answered for, and a value that is not literally JSON `true` all mean
@@ -117,7 +127,14 @@ apex_authority_get() {
 	# `== true` and not `tostring`/truthiness: jq's equality is type-strict, so
 	# the *string* "true", the number 1 and a future shaped grant all compare
 	# false here. A truthiness test would read every one of them as permission.
-	if [[ $axis == self_review ]]; then
+	if [[ $axis == auto_reap ]]; then
+		# Absent, beside an answer on merging, is the older answer. A value that
+		# is there and is not `true`, `null` included, is no.
+		v=$(jq -r --arg k "$key" \
+			'.grants[$k] // {}
+			 | if has("auto_reap") then .auto_reap == true else (.merge | type) == "boolean" end
+			 | if . then "yes" else "no" end' "$f" 2>/dev/null) || v=no
+	elif [[ $axis == self_review ]]; then
 		v=$(jq -r --arg k "$key" \
 			'if (.grants[$k].merge == true) and (.grants[$k].self_review == true)
 			 then "yes" else "no" end' "$f" 2>/dev/null) || v=no
@@ -148,6 +165,17 @@ apex_authority_answered() {
 	[[ -n $1 && -r $f ]] || return 1
 	v=$(jq -r --arg k "$1" '.grants[$k].merge | type' "$f" 2>/dev/null) || return 1
 	[[ $v == boolean ]]
+}
+
+# apex_authority_confirmed <repo-key> — true when a person's answer covers every
+# setting, auto-reap included.
+apex_authority_confirmed() {
+	setopt localoptions no_err_return
+	local f
+	f=$(APEX_AUTHORITY_FILE)
+	[[ -n $1 && -r $f ]] || return 1
+	jq -e --arg k "$1" '.grants[$k] | (.merge | type) == "boolean" and (.auto_reap | type) == "boolean"' \
+		"$f" >/dev/null 2>&1
 }
 
 # _apex_authority_read — the current store, or `{"grants":{}}` if there is none.
@@ -199,6 +227,11 @@ _apex_authority_read() {
 }
 
 # apex_authority_set <repo-key> <merge yes|no> [session] [path] [self_review yes|no]
+#                    [auto_reap yes|no] [only-unanswered]
+#
+# With `only-unanswered`, nothing is written and 2 is returned when the repo has
+# an answer by the time the lock is held: two questions open at once must not
+# overwrite each other.
 #
 # Read-modify-write of a file shared by every manager on the machine, so it takes
 # a lock the same way member records do; two managers initialising at once would
@@ -220,7 +253,9 @@ apex_authority_set() {
 	# local empties PATH for the rest of the function and every external command
 	# in here stops resolving ("command not found: mkdir").
 	local key="$1" ans="$2" session="${3:-}" repo_path="${4:-}" self="${5:-}"
+	local reap="${6:-}" only="${7:-}"
 	local f lock cur merged rc=0 held=false
+	[[ -z $reap || $reap == yes || $reap == no ]] || return 1
 	[[ -n $key ]] || return 1
 	[[ $ans == yes || $ans == no ]] || return 1
 	[[ -z $self || $self == yes || $self == no ]] || return 1
@@ -240,15 +275,22 @@ apex_authority_set() {
 	fi
 
 	cur=$(_apex_authority_read "$f")
+	if [[ $only == only-unanswered ]] && print -r -- "$cur" \
+		| jq -e --arg k "$key" '(.grants[$k].merge | type) == "boolean"' >/dev/null 2>&1; then
+		$held && apex_lock_release "$lock"
+		return 2
+	fi
 	# An axis the caller did not speak to keeps whatever it already said, so
 	# `--grant` does not quietly reopen a self-review question already answered.
 	merged=$(printf '%s' "$cur" | jq -c \
 		--arg k "$key" --argjson m "$([[ $ans == yes ]] && print true || print false)" \
-		--arg self "$self" \
+		--arg self "$self" --arg reap "$reap" \
 		--arg by "$session" --arg p "$repo_path" --argjson at "$(date +%s)" \
 		'.grants[$k] = ((.grants[$k] // {})
+		                | (if (.merge | type) == "boolean" then . else {auto_reap: null} + . end)
 		                + {merge:$m, at:$at, by:$by, path:$p}
-		                + (if $self == "" then {} else {self_review: ($self == "yes")} end))
+		                + (if $self == "" then {} else {self_review: ($self == "yes")} end)
+		                + (if $reap == "" then {} else {auto_reap: ($reap == "yes")} end))
 		 | .grants[$k].self_review = (.grants[$k].self_review == true and $m == true)') \
 		|| merged=""
 	if [[ -n $merged ]]; then
@@ -284,4 +326,20 @@ apex_authority_describe() {
 			print -r -- "merge: NOT granted — report PRs ready-and-ineligible, the human merges"
 			;;
 	esac
+}
+
+# apex_auto_reap_describe <yes|no|unknown> <confirmed true|false>
+apex_auto_reap_describe() {
+	case "$1:$2" in
+		yes:true) print -r -- "auto-reap: ON after a merge" ;;
+		yes:*)    print -r -- "auto-reap: ON after a merge (not confirmed: the stored answer says nothing about it)" ;;
+		no:true)  print -r -- "auto-reap: OFF — reap only when the user asks" ;;
+		*)        print -r -- "auto-reap: not set — ask the user before reaping" ;;
+	esac
+}
+
+# apex_confirmed_describe <confirmed true|false>
+apex_confirmed_describe() {
+	if [[ $1 == true ]]; then print -r -- "confirmed: yes"
+	else print -r -- "confirmed: no — not every setting has been answered by a person"; fi
 }

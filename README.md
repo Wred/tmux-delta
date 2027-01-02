@@ -643,7 +643,7 @@ drive it yourself:
 
 ```zsh
 tmux-apex.sh init                    # this session is now the manager
-tmux-apex.sh authority               # may apex merge in this repo? (default: no)
+tmux-apex.sh authority               # what may apex do unasked here? (until answered: nothing)
 tmux-apex.sh authority --self-review yes  # ...on its own review too (needs --grant)
 tmux-apex.sh profiles                # list available {agent,model,agent-flags} presets
 tmux-apex.sh spawn --issue 42 --profile standard
@@ -672,21 +672,54 @@ naming, the already-has-an-open-PR check, session labelling and the dev layout
 are exactly the same as a manual `C-g` spawn. It defaults to not switching
 clients, so the manager keeps focus; pass `--switch` to jump to the new session.
 
-**The manager may not close anything, and may not merge unless you have said it
-may — per repo.** It spawns, instructs, kills and reaps; when work is done it
-reports "ready to merge" and stops. That boundary lives in the skill.
+**The manager may not merge unless you have said it may — per repo.** It spawns,
+instructs and kills; without your answer it reports "ready to merge" and stops.
+That boundary lives in the skill.
 
-Merge authority is a separate, deliberately fail-closed switch, because it is
+#### The repo's settings
+
+The first time apex mode is turned on in a repo, you are shown what applies there
+and asked whether that is right:
+
+| Setting | Preselected |
+|---|---|
+| Auto-merge PRs an independent reviewer signed off on | on |
+| Merge on apex's own review, with no second agent | off |
+| Auto-reap finished work after a merge | on |
+
+The overview also says which agent workers get and what it does without asking;
+those come from `CODING_AGENT`, [spawn profiles](#spawn-profiles) and spawn
+flags, and are not stored. Change the defaults if, for example, **the repo is in
+production**.
+
+Type `1`, `2` or `3` to change a setting and `yes` to accept and save (each
+followed by Enter). Preselected is not granted: until you type `yes`, nothing is
+merged and apex asks before reaping. `q`, closing the popup or detaching saves
+nothing, and you are asked again the next time apex mode is turned on.
+
+- From an agent (`/delta-apex`), the overview opens in a tmux popup on your
+  client. `init` does not wait for it. With no client attached, nothing is asked.
+  Keys that arrive in the first second are dropped, as you may be typing.
+- From a shell, `init` asks right there.
+- `tmux-apex.sh authority --ask`, in a shell, asks again about an answered repo.
+
+An answer stored before auto-reap was a setting is kept and not asked again.
+Auto-reap counts as on there and shows as not confirmed. An answer given since
+with `--grant`, `--revoke` or `init --merge` says nothing about auto-reap, so
+apex asks before reaping until you set it.
+
+Merging is deliberately fail-closed, because it is
 the one decision no mechanical check can stand in for: the criteria in the skill
 can tell you CI is green and the diff is in scope, but not that a teammate
-expected to review it first. So it defaults to **not granted** in every repo,
-and stays that way until you say otherwise:
+expected to review it first. So it is **not granted** in any repo until you say
+otherwise:
 
 ```zsh
 tmux-apex.sh authority                 # what is in force here, and how it was decided
 tmux-apex.sh authority --grant         # yes, apex may merge reviewer-approved PRs here
 tmux-apex.sh authority --revoke        # no (also the default, and what silence means)
 tmux-apex.sh authority --self-review yes   # ...and on its own review, with no second agent
+tmux-apex.sh authority --auto-reap no      # reap only when you ask
 tmux-apex.sh init --merge yes|no [--self-review yes|no]   # answer it at init time
 ```
 
@@ -700,11 +733,9 @@ it only reviewed itself as ready-and-ineligible. Self-review authorises nothing
 on its own and is refused unless merging is granted; revoking merge clears it,
 so a stale yes cannot come back to life the next time someone re-grants merging.
 
-`init` asks both questions once, interactively, only when there is a terminal on
-the other end — it also runs from Claude Code hooks and on session recreation,
-and a prompt that hangs an unattended start would be worse than not having the
-feature. An unasked repo simply has no authority. `status` and `doctor` both
-report what is in force, so an agent cannot quietly forget it lacks the grant.
+An unasked repo simply has no authority. `status` and `doctor` show what is in
+force and whether you confirmed it, so an agent cannot quietly forget it lacks
+the grant.
 
 Granting requires a terminal at both ends; revoking works from anywhere. The
 asymmetry is the point: the grant is yours to give, and an agent invoking the
@@ -712,8 +743,8 @@ script from a tool call is not you, while nothing should make taking authority
 away harder than giving it. Set `APEX_AUTHORITY_UNATTENDED_GRANT=1` when a
 provisioning script is carrying your decision. It is a speed bump against an
 agent granting itself authority in passing, not a security boundary — an agent
-that sets that variable has bypassed it, and claiming otherwise would be the
-more dangerous claim.
+that sets that variable, or sends keys to the popup with `tmux send-keys`, has
+bypassed it, and claiming otherwise would be the more dangerous claim.
 
 The answer is stored once per repo in
 `${XDG_CACHE_HOME:-~/.cache}/tmux-delta/apex/authority.json`, keyed on the

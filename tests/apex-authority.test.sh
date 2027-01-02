@@ -400,46 +400,68 @@ eq "a piped stdin is not interactive"  1 "$(print x | APEX_ASSUME_NONINTERACTIVE
 eq "the explicit override is not interactive"  1 \
 	"$(APEX_ASSUME_NONINTERACTIVE=1 rc _apex_interactive)"
 
-# The prompt itself: anything that is not an affirmative is a no, including the
-# bare newline, unrecognised words, and EOF from a terminal that went away.
+# The question itself: only `yes` stores anything. A bare newline, an
+# unrecognised word and EOF from a terminal that went away leave the repo
+# unanswered, which grants nothing (issue #138).
 ask() {
 	rm -f "$AUTH_FILE"
-	print -r -- "$1" | _apex_ask_merge_authority "$KEY" sess "$REPO" >/dev/null 2>&1
-	apex_authority_get "$KEY"
+	printf '%s\n' "$@" | apex_confirm_ask "$KEY" sess "$REPO" pi >/dev/null 2>&1 || true
+	print -r -- "$(apex_authority_get "$KEY")/$(apex_authority_get "$KEY" self_review)/$(apex_authority_get "$KEY" auto_reap)"
 }
-eq "y grants"        yes "$(ask y)"
-eq "yes grants"      yes "$(ask yes)"
-eq "n declines"      no  "$(ask n)"
-eq "an empty answer declines"  no "$(ask '')"
-eq "an unrecognised answer declines" no "$(ask 'sure, whatever')"
-eq "a shaped answer this version cannot honour declines" no "$(ask reviewed)"
+eq "yes accepts the defaults"            yes/no/yes "$(ask yes)"
+eq "1 turns merging off"                 no/no/yes  "$(ask 1 yes)"
+eq "2 turns own review on"               yes/yes/yes "$(ask 2 yes)"
+eq "…and not without merging"            no/no/yes  "$(ask 1 2 yes)"
+eq "…which takes it along when dropped"  no/no/yes  "$(ask 2 1 yes)"
+eq "3 turns auto-reap off"               yes/no/no  "$(ask 3 yes)"
+eq "y is not enough"                     no/no/no   "$(ask y)"
+eq "…and is not an answer"               1          "$(rc apex_authority_answered "$KEY")"
+for reply in '' n q 'sure, whatever'; do
+	eq "'$reply' then EOF stores nothing" no/no/no "$(ask "$reply")"
+	eq "…and leaves no answer"            1        "$(rc apex_authority_answered "$KEY")"
+done
+rm -f "$AUTH_FILE"
+apex_confirm_ask "$KEY" sess "$REPO" pi >/dev/null 2>&1 < /dev/null || true
+eq "EOF stores nothing"                  1          "$(rc apex_authority_answered "$KEY")"
 
-# The second question is only put once the first is yes — ungranted, it would be
-# asking a human to rule on a hypothetical — and it is a no unless answered.
-ask2() {
-	rm -f "$AUTH_FILE"
-	printf '%s\n' "$1" "$2" | _apex_ask_merge_authority "$KEY" sess "$REPO" >/dev/null 2>&1
-	apex_authority_get "$KEY" self_review
-}
-eq "yes then yes grants self-review"  yes "$(ask2 y y)"
-eq "yes then no does not"             no  "$(ask2 y n)"
-eq "yes then silence does not"        no  "$(ask2 y '')"
-out=$(printf 'n\ny\n' | _apex_ask_merge_authority "$KEY" sess "$REPO" 2>&1)
-eq "declining merge means self-review is never asked" 1 \
-	"$(rc grep -qF "own review" <<< "$out")"
+# Asked again about an answered repo, what is stored is preselected.
+apex_authority_set "$KEY" no sess /p no no
+print yes | apex_confirm_ask "$KEY" sess "$REPO" pi >/dev/null 2>&1
+eq "the current answer is preselected"   no/false \
+	"$(apex_authority_get "$KEY")/$(jq -r --arg k "$KEY" '.grants[$k].auto_reap' "$AUTH_FILE")"
+
+# Two questions open at once: the second answer does not overwrite the first.
+rm -f "$AUTH_FILE"
+apex_authority_set "$KEY" no sess /p no no
+print yes | apex_confirm_ask "$KEY" sess "$REPO" pi only-unanswered >/dev/null 2>&1 || true
+eq "an answer given elsewhere stands"    no "$(apex_authority_get "$KEY")"
+
+# The third setting, read back.
+rm -f "$AUTH_FILE"
+eq "unanswered: auto-reap is not on"     no "$(apex_authority_get "$KEY" auto_reap)"
+print -r -- '{"grants":{"'"$KEY"'":{"merge":false}}}' > "$AUTH_FILE"
+eq "an older answer without it: on"      yes "$(apex_authority_get "$KEY" auto_reap)"
+eq "…and not confirmed"                  1 "$(rc apex_authority_confirmed "$KEY")"
+apex_authority_set "$KEY" yes sess /p
+eq "…which a later write leaves as it is" yes "$(apex_authority_get "$KEY" auto_reap)"
+
+# --revoke needs no terminal. It must not turn reaping on in a repo nobody was
+# asked about.
+rm -f "$AUTH_FILE"
+apex authority --revoke >/dev/null
+eq "revoking an unanswered repo leaves auto-reap off" false "$(j "$(apex authority --json)" .auto_reap)"
+apex authority --revoke >/dev/null
+eq "…and a second time too"              false "$(j "$(apex authority --json)" .auto_reap)"
+contains "…to be asked about"            "ask the user before reaping" "$(apex authority)"
+print -r -- '{"grants":{"'"$KEY"'":{"merge":true,"auto_reap":"true"}}}' > "$AUTH_FILE"
+eq "a non-boolean auto_reap is no"       no "$(apex_authority_get "$KEY" auto_reap)"
 
 rm -f "$AUTH_FILE"
-_apex_ask_merge_authority "$KEY" sess "$REPO" >/dev/null 2>&1 < /dev/null || true
-eq "EOF declines"  no "$(apex_authority_get "$KEY")"
-eq "…and is recorded as a decision, not left unanswered" 0 \
-	"$(rc apex_authority_answered "$KEY")"
-
-# Whichever way it went, the answer is logged where the human can see who
-# decided what.
+apex_confirm_ask "$KEY" sess "$REPO" pi >/dev/null 2>&1 <<< yes
 ev=$(grep -F '"event":"merge-authority"' "$APEX_ROOT/sess/events.jsonl" 2>/dev/null | tail -1)
 contains "the answer is journalled"  '"source":"prompt"' "$ev"
 eq "…with the repo it applies to"  "$KEY" "$(print -r -- "$ev" | jq -r .repo_key)"
-eq "…as a boolean, matching the store"  false "$(print -r -- "$ev" | jq -r .merge)"
+eq "…as a boolean, matching the store"  true "$(print -r -- "$ev" | jq -r .auto_reap)"
 
 # ─── 6. reporting ────────────────────────────────────────────────────
 

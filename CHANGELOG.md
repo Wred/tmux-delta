@@ -5,6 +5,12 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **Turning apex mode on in a repo for the first time now shows its settings and
+  asks you to accept them**, in a tmux popup when an agent turns it on.
+  Auto-merge and auto-reap are preselected, and count only once you type `yes`;
+  merging on apex's own review stays off. Stored answers are kept.
+- New setting `authority --auto-reap yes|no`. In a repo nobody has answered for,
+  apex now asks before reaping after a merge.
 - With `/tmp` full, a relinked pane no longer gets an empty role, a shared codex
   is no longer taken for the caller's own, `spawn --profile` no longer refuses a
   known profile or drops its model and flags, and `recover` still finds a pi
