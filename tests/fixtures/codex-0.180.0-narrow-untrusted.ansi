@@ -1,0 +1,31 @@
+[48;5;234m
+[1m  Folder access[0m[48;5;234m
+  [2m~/src/repo       [0m[48;5;234m
+
+  Config, hooks, and exec policies
+  from untrusted folders stay
+  disabled. Trusted project folders
+  can still contribute settings.
+  Skills still load, and tools
+  follow your permission settings.
+  Opening will not change saved
+  trust.
+
+[1m[38;5;232m[48;5;75m› 1. Open restricted
+[0m[48;5;234m  2. Back to Agent Command Center
+
+  [1menter[0;2m[48;5;234m continue · [0;1m[48;5;234mesc[0;2m[48;5;234m back[0m[48;5;234m
+
+[49m
+
+
+
+
+
+
+
+
+
+
+
+0 28
