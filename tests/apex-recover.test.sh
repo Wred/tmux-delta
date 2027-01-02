@@ -580,6 +580,24 @@ eq "the recover event records that it resumed" true "$(print -r -- "$ev" | jq -r
 eq "the recover event names the pane it replaced" "repo-fix-issue-42:%7" \
 	"$(print -r -- "$ev" | jq -r '.previous_session')"
 
+# Nobody is there to ask, and the code there is a stranger's.
+FORK_WT="$TMPROOT/wt/repo-fork-pr-5"
+mkdir -p "$FORK_WT" "$TMPROOT/fork-gitdir"
+print -r -- "gitdir: $TMPROOT/fork-gitdir" > "$FORK_WT/.git"
+git config -f "$TMPROOT/fork-gitdir/tmux-delta.config" tmux-delta.forkPr 5
+member "repo-fork-pr-5:%8" "$(jq -nc --arg wt "$FORK_WT" \
+	'{role:"worker", worktree:$wt, issue:"5", review_pr:"", agent:"claude"}')"
+before=$(grep -c '' "$STUB/panes")
+for yes in "" --yes; do
+	rc=0
+	out=$(apex recover $yes "repo-fork-pr-5:%8" 2>&1) || rc=$?
+	contains "recover $yes refuses the worktree of a PR from another repository" "it is the worktree of PR #5" "$out"
+	eq "…and fails" 1 "$rc"
+done
+eq "…and makes no session" "" "$(grep -x repo-fork-pr-5 "$STUB/sessions" || true)"
+eq "…and no pane" "$before" "$(grep -c '' "$STUB/panes")"
+rm -f "$APEX_ROOT/$MANAGER/members/repo-fork-pr-5:%8.json"
+
 # Running it again must not stack a second pane on the same task.
 before=$(grep -c '' "$STUB/panes")
 out=$(apex recover --yes 2>&1)

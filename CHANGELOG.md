@@ -104,12 +104,16 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   `fork-pr-<number>`, or the picker says why not and opens nothing. Worktrees that were
   made for such a PR before are left as they are; remove them yourself. The same goes
   for a PR from a branch of `upstream`, if your `origin` is your own fork.
-- When a PR's branch is opened and the worktree doesn't have the PR's head commit, the
-  picker says so. Your branch can be older, or the PR's can be deleted on GitHub.
+- **A PR of your own repo opens at its head commit too, if you don't have its branch.**
+  A branch that was pushed after your last fetch gave you a new one from the default
+  branch, and one with newer commits an old state. Now it is fetched first, and if that
+  fails, nothing is opened. A branch or worktree that you have already is left as it is,
+  and the picker says so if it doesn't have the PR's head commit.
 - **Security: nothing of a fork runs because you open its PR.** Git hooks, filters and
   `.envrc` are off in that worktree, and the editor and the agent start only after you
-  say yes there. Claude Code, codex and opencode can run what a folder brings without
-  asking. See "Pull requests from another repository" in the README.
+  say yes there. apex starts no agent in it at all. Claude Code, codex and opencode can run what a folder brings without
+  asking. See "Pull requests from another repository" in the README, also for what is
+  not covered.
 - **The picker goes by a PR's number, not its branch.** One whose branch is named like
   a number, or like another PR's branch, was taken for the other one. The mark for an
   open session had the same problem.

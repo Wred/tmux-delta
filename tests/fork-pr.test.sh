@@ -52,13 +52,15 @@ exec '$REAL_TMUX' -S '$T/sock' "\$@"
 EOF
 # `pr view` and `pr list`, from \$T/prs. With no number it goes by what the branch
 # tracks, as the real one does for refs/pull/<n>/head.
-export FP=$T
+export FP=$T GH_REFUSE=$ROOT_DIR/tests/lib/gh-refuse
 cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env zsh
+"$GH_REFUSE" "$@" || exit 1
 case "$1 $2" in
 	'auth status') exit 0 ;;
 	# A repo that was renamed is found by its old name too.
 	'repo view') [[ $3 != github.com/acme/was ]] || print acme/app; exit ;;
+	'issue view') print -r -- "{\"title\":\"thing\",\"url\":\"https://github.com/acme/app/issues/$3\"}"; exit ;;
 	'pr list') pick='map(select(.state == "OPEN"))' ;;
 	'pr view')
 		n=$3
@@ -77,8 +79,10 @@ print -r -- "$out"
 EOF
 # `exec` and `deny` of direnv 2.33 and later, or with direnv/old there, of 2.32: that
 # one remembers no `deny`, and runs nothing where a file is not allowed. direnv/whitelist
-# has every file loaded that is not denied, and direnv/dotenv has .env read too. Like
-# the real one, `deny` of a file it does not read takes one of a folder above.
+# has every file loaded that is not denied, in subfolders too, and direnv/dotenv has
+# .env read as well. Like the real one, `deny` goes by what a link leads to, and takes
+# a file of a folder above where there is none, and `exec` goes by the link itself.
+# Where it is run is in direnv/log.
 cat >"$T/bin/direnv" <<'EOF'
 #!/usr/bin/env zsh
 up() {
@@ -92,8 +96,10 @@ up() {
 }
 key() { print -r -- "$FP/direnv/deny${1//\//%}" }
 case $1 in
-	deny) rc=$(up "${2:h}"); [[ -n $rc ]] || exit 1; [[ -e $FP/direnv/old ]] || : >"$(key "$rc")" ;;
+	status) rc=$(up "$PWD"); print -r -- "${rc:+Found RC path $rc}" ;;
+	deny) at=${2:A}; [[ -d $at ]] || at=${at:h}; rc=$(up "$at"); [[ -n $rc ]] || exit 1; [[ -e $FP/direnv/old ]] || : >"$(key "$rc")" ;;
 	exec)
+		print -r -- "$2" >>"$FP/direnv/log"
 		rc=$(up "$2"); shift 2
 		if [[ -n $rc && ! -e $(key "$rc") ]]; then
 			[[ -e $FP/direnv/whitelist || $rc == $FP/above/.envrc ]] \
@@ -150,6 +156,14 @@ chmod +x "$FORK/.githooks/"* "$FORK/tools/"*
 print -r -- ": >'$T/hit-envrc'; FROM_ENVRC=fork" | tee "$FORK/.envrc" >"$FORK/.env"
 print -l '*.txt filter=mine' '*.bin filter=lfs' >"$FORK/.gitattributes"
 print text >"$FORK/a.txt"
+# In subfolders, one of them behind a link, and one that git takes for a repo.
+mkdir -p "$FORK/pkg/deep" "$FORK/env-only" "$FORK/looks-like-git/objects" "$FORK/looks-like-git/refs"
+cp "$FORK/.envrc" "$FORK/pkg/.envrc"; cp "$FORK/.envrc" "$FORK/looks-like-git/.envrc"
+cp "$FORK/.env" "$FORK/pkg/deep/.env"; cp "$FORK/.env" "$FORK/env-only/.env"
+ln -s pkg "$FORK/to-pkg"
+print 'ref: refs/heads/main' >"$FORK/looks-like-git/HEAD"
+print -l '[core]' 'bare = true' >"$FORK/looks-like-git/config"
+touch "$FORK/looks-like-git/objects/x" "$FORK/looks-like-git/refs/x"
 # What the filter below makes of it if LFS is told not to fetch, from a server that
 # the fork can name.
 print 'skip=1' >"$FORK/b.bin"
@@ -213,6 +227,9 @@ shows() {
 	return 1
 }
 await() { local i; for i in {1..150}; do [[ -s $1 ]] && return 0; sleep 0.1; done; return 1 }
+# visit <folder in the worktree>... — what the hook of direnv does in a shell there. It
+# goes by the real path.
+visit() { local d; for d; do direnv exec "${WT:?}/${d:A}" true; done }
 # all_there — the worktrees, branches, sessions and what is set up in the repo.
 all_there() { git worktree list; git for-each-ref; sessions; cat .git/config; ls -A "${REPO:h}" }
 
@@ -243,6 +260,26 @@ tmux run-shell -t "=app-fork-pr-48:" "'$SCRIPTS/tmux-git-status-refresh.sh'; '$S
 touch "$WT/a.txt"
 git -C "$WT" status >/dev/null
 nothing_ran "git status and the pills in it"
+# pill <session> — the kube pill, for the folder of the pane that is shown there.
+pill() { TMUX_PANE=$(tmux display-message -p -t "=$1:" '#{pane_id}') "$SCRIPTS/tmux-kube-status-refresh.sh" </dev/null }
+for name in . pkg to-pkg looks-like-git; do
+	tmux new-window -t "=app-fork-pr-48:" -n look "cd ${(qq)WT}/$name && exec sleep 60"
+	for i in {1..50}; do [[ $(tmux display-message -p -t "=app-fork-pr-48:" '#{pane_current_path}') == ${WT:A}/${name:#.}* ]] && break; sleep 0.1; done
+	: >"$T/direnv/log"
+	pill app-fork-pr-48
+	eq "the kube pill does not run direnv in $name" "" "$(<"$T/direnv/log")"
+	tmux kill-window -t "=app-fork-pr-48:look"
+done
+tmux new-window -t "=base:" -n look "cd ${(qq)T}/above && exec sleep 60"
+for i in {1..50}; do [[ $(tmux display-message -p -t "=base:" '#{pane_current_path}') == $T/above ]] && break; sleep 0.1; done
+pill base
+has "but does in any other folder" "$T/above" "$(<"$T/direnv/log")"
+tmux kill-window -t "=base:look"
+nothing_ran "the kube pill"
+for name in pkg pkg/deep env-only looks-like-git to-pkg; do
+	(cd "$WT/$name" && direnv exec "${PWD:A}" true)
+	nothing_ran "a shell in $name"
+done
 eq "no agent and no editor is started" "no" "$([[ -e $T/claude || -e $T/nvim ]] && print yes || print no)"
 eq "the pill is for the PR" "48" "$(tmux show-option -gqv @git_pr_number_cache)"
 has "its row is marked" $'pr:48\t\e[33m' "$(picker --list-prs)"
@@ -251,19 +288,42 @@ lacks "that of the PR with the same branch name is not" $'pr:47\t\e[33m' "$(pick
 has "the .envrc above still counts" "FROM_ENVRC=above" "$(direnv exec "$T/above" env)"
 
 print "\nthe question"
+asked=$(screen app-fork-pr-48)
+has "names a safe way to look" "git diff --no-ext-diff --no-textconv " "$asked"
+eq "fits in 80 columns" "" "${(F)${(M)${(f)asked}:#?(#c81,)}:#*tmux-dev-layout*}"
 tmux send-keys -t "=app-fork-pr-48:" n
 shows app-fork-pr-48 "Not started" && ok "no: nothing is started" || bad "no: nothing is started" "$(screen app-fork-pr-48)"
 eq "there is one pane" 1 "$(tmux list-panes -t "=app-fork-pr-48:" | grep -c .)"
 nothing_ran "no"
+# again <session> [<command first>] — run the dev layout there again.
+again() {
+	local i
+	tmux send-keys -t "=$1:" clear Enter
+	for i in {1..50}; do [[ $(screen "$1") == *'[y/N]'* ]] || break; sleep 0.1; done
+	tmux send-keys -t "=$1:" "${2:-}$SCRIPTS/tmux-dev-layout.sh${3:-}" Enter
+}
+# Typed while it was not there yet.
+for typed in y $'y\n'; do
+	rm -f "${T:?}/claude"
+	again app-fork-pr-48 "sleep 1; "
+	sleep 0.4
+	tmux send-keys -t "=app-fork-pr-48:" -l "$typed"
+	shows app-fork-pr-48 "[y/N]"; sleep 0.5
+	eq "a ${(V)typed} typed before it is no answer" 1 "$(tmux list-panes -t "=app-fork-pr-48:" | grep -c .)"
+	tmux send-keys -t "=app-fork-pr-48:" n
+	shows app-fork-pr-48 "Not started"
+done
 # say_yes <session> — have it ask again there, and say yes.
 say_yes() {
 	rm -f "${T:?}/claude" "${T:?}/nvim"
-	tmux send-keys -t "=$1:" "clear; $SCRIPTS/tmux-dev-layout.sh" Enter
-	shows "$1" "[y/N]" && tmux send-keys -t "=$1:" y
+	: >"$T/direnv/log"
+	again "$1"
+	shows "$1" "[y/N]" && sleep 0.2 && tmux send-keys -t "=$1:" y
 	await "$T/claude"; await "$T/nvim"
 }
 say_yes app-fork-pr-48
-eq "yes: the agent starts there, without its .envrc" "$WT"$'\nenv=' "$(head -n 2 "$T/claude" 2>&1)"
+eq "yes: direnv is not run there" "" "$(grep -F -- "$WT" "$T/direnv/log")"
+eq "the agent starts there, without its .envrc" "$WT"$'\nenv=' "$(head -n 2 "$T/claude" 2>&1)"
 eq "and so does the editor" "$WT"$'\nenv=' "$(head -n 2 "$T/nvim" 2>&1)"
 nothing_ran "yes"
 
@@ -296,6 +356,13 @@ git -C "$WT" pull -q --ff-only 2>/dev/null
 eq "the command it names gets the new commits" "$(head_of 48)" "$(git -C "$WT" rev-parse HEAD)"
 lacks "and then it says nothing" "moved on" "$(enter 48)"
 nothing_ran "opening it again"
+mkdir "$FORK/later"; cp "$FORK/.envrc" "$FORK/later/.envrc"
+git -C "$FORK" add later; git -C "$FORK" commit -q -m later
+on_github 48 theirs; pr 48 patch stranger/app
+git -C "$WT" pull -q --ff-only 2>/dev/null
+enter 48 >/dev/null
+(cd "$WT/later" && direnv exec "$PWD" true)
+nothing_ran "opened again, what a pull has brought"
 tmux kill-session -t "=app-fork-pr-48:"
 rm -f "${T:?}/claude"
 print -r -- $'select\nwt:'"$WT" >"$T/fzf-out"
@@ -329,6 +396,38 @@ eq "the number of another PR" "$(head_of 45)" "$(git -C "$REPO-fork-pr-45" rev-p
 enter 44 >/dev/null
 eq "the default branch, in a fork that is gone" "$(head_of 44)" "$(git -C "$REPO-fork-pr-44" rev-parse HEAD 2>&1)"
 nothing_ran "opening those"
+
+print "\nan agent of apex, which nobody is asked about"
+WT45=$REPO-fork-pr-45
+for name in thing-issue-9 of-origin; do
+	git -C "$WT45" checkout -q -b $name
+	how=(--spawn-issue 9 autonomous)
+	[[ $name != of-origin ]] || { on_github 24 main; pr 24 of-origin acme/app; how=(--spawn-pr-review 24) }
+	before=$(tmux list-panes -a | grep -c .)
+	out=$(picker $how no-switch CODING_AGENT_APEX_SESSION=m CODING_AGENT=claude); rc=$?
+	has "$how[1]: with its session open it says why" "it is the worktree of PR #45" "$out"
+	eq "and fails" 1 $rc
+	eq "and adds no pane" "$before" "$(tmux list-panes -a | grep -c .)"
+	eq "nor sets the environment" "" "$(tmux show-environment -t "=app-fork-pr-45:" | grep APEX)"
+	tmux rename-session -t "=app-fork-pr-45:" aside
+	before=$(all_there)
+	has "without one too" "it is the worktree of PR #45" "$(picker $how no-switch CODING_AGENT_APEX_SESSION=m)"
+	eq "and makes none" "$before" "$(all_there)"
+	tmux rename-session -t "=aside:" app-fork-pr-45
+done
+git -C "$WT45" checkout -q fork-pr-45
+git branch -q -D thing-issue-9 of-origin
+launch() { zsh -c 'source "$1/lib/agent-launch.sh"; delta_agent_launch_cmd claude "" "" "" "" "$2" x "" "$3"' _ "$SCRIPTS" "$@" 2>&1 }
+has "the command of an unattended start is refused" "it is the worktree of PR #45" "$(launch "$WT45/pkg" 1)"
+lacks "not that of an attended one" "worktree of PR" "$(launch "$WT45" "")"
+lacks "nor of one in another worktree" "worktree of PR" "$(launch "$REPO" 1)"
+# The dev layout, in a session that apex made.
+tmux set-environment -t "=app-fork-pr-44:" CODING_AGENT_APEX_SESSION m
+shows app-fork-pr-44 "[y/N]"; tmux send-keys -t "=app-fork-pr-44:" n; shows app-fork-pr-44 "Not started"
+again app-fork-pr-44 "" "; echo en''ded"
+shows app-fork-pr-44 "ended"
+eq "the dev layout starts none there" 1 "$(tmux list-panes -t "=app-fork-pr-44:" | grep -c .)"
+lacks "and asks nobody" "[y/N]" "$(screen app-fork-pr-44)"
 # The user's own .envrc can run files from the folder it is in.
 on_github 43 main; pr 43 x stranger/app
 enter 43 >/dev/null
@@ -364,6 +463,11 @@ refused() {
 	has "$1: it says why" "$2" "$out"
 	eq "$1: nothing is opened or left behind" "$before" "$(all_there)"
 }
+git -C "$FORK" checkout -q -b many main
+for i in {1..101}; do mkdir "$FORK/$i"; : >"$FORK/$i/.envrc"; done
+git -C "$FORK" add -A; git -C "$FORK" commit -qm many
+on_github 30 many; pr 30 x stranger/app
+refused "more .envrc files than are blocked one by one" "no more than 100" 30
 on_github 30 theirs; pr 30 x stranger/app
 : >"$T/direnv/whitelist"
 refused "a direnv that cannot block an .envrc" "Your direnv.toml whitelists this folder" 30
@@ -425,6 +529,8 @@ eq "another's comes from upstream" "$(head_of 45)" "$(git -C "$T/own/app-fork-pr
 # In upstream itself, which is not another repo for the PR, but is for origin.
 git -C "$FORK" checkout -q -b in-upstream main
 git -C "$FORK" commit -q --allow-empty -m "in upstream"
+on_github 28 in-upstream; pr 28 patch me/app
+has "one's own that has moved on: it names the remote with the PR" "git pull --ff-only upstream refs/pull/28/head" "$(enter 28)"
 on_github 27 in-upstream; pr 27 feat acme/app
 tmux kill-session -t "=app-feat:"
 on_github 26 in-upstream; pr 26 only-upstream acme/app
@@ -457,9 +563,43 @@ has "one that is behind says so" "$has_not_head${$(head_of 47)[1,12]}, is not in
 eq "and stays" "$(git rev-parse main)" "$(git -C "$PATCH" rev-parse HEAD)"
 git -C "$PATCH" pull -q --ff-only origin refs/pull/47/head 2>/dev/null
 eq "the command it names gets it" "$(head_of 47)" "$(git -C "$PATCH" rev-parse HEAD)"
-on_github 25 in-upstream; pr 25 deleted acme/app
-has "and so does one whose branch is gone from GitHub" "PR #25's head commit, " "$(enter 25)"
-has "also to apex" "PR #25's head commit, " "$("$SCRIPTS/tmux-picker.sh" --spawn-pr-review 25 no-switch 2>&1 >/dev/null </dev/null)"
+git -C "$PATCH" reset -q --hard HEAD~
+has "also to apex" "$has_not_head" "$("$SCRIPTS/tmux-picker.sh" --spawn-pr-review 47 no-switch 2>&1 >/dev/null </dev/null)"
+git worktree remove --force "$PATCH"; tmux kill-session -t "=was-patch:"
+has "and with a branch of that name, but no worktree" "$has_not_head" "$(enter 47)"
+
+print "\none whose branch is not here yet"
+# opened <number> <branch> <upstream, or nothing>
+opened() {
+	local dir=$T/renamed/was-${2:l} out
+	out=$(enter $1)
+	eq "it is at the PR's head commit" "$(head_of $1)" "$(git -C "$dir" rev-parse HEAD 2>&1)"
+	eq "in its branch" "$2" "$(git -C "$dir" branch --show-current 2>&1)"
+	eq "which tracks ${3:-nothing}" "$3" "$(git config "branch.$2.remote" && git config "branch.$2.merge")"
+	lacks "and nothing is said about it" "head commit" "$out"
+}
+git -C "$FORK" checkout -q in-upstream
+git -C "$FORK" push -q "$HUB" in-upstream:Pushed-Later in-upstream:moves
+on_github 25 in-upstream; pr 25 Pushed-Later acme/app
+print "  (pushed since the clone)"
+opened 25 Pushed-Later $'origin\nrefs/heads/Pushed-Later'
+git fetch -q origin
+git -C "$FORK" commit -q --allow-empty -m newer
+git -C "$FORK" push -q "$HUB" in-upstream:moves
+on_github 23 in-upstream; pr 23 moves acme/app
+print "  (fetched before, and newer now)"
+opened 23 moves $'origin\nrefs/heads/moves'
+on_github 22 in-upstream; pr 22 deleted acme/app
+print "  (deleted on GitHub)"
+opened 22 deleted ""
+git -C "$HUB" update-ref -d refs/pull/22/head
+git -C "$FORK" commit -q --allow-empty -m "not to be had"
+pr 21 gone acme/app ".headRefOid = \"$(git -C "$FORK" rev-parse HEAD)\""
+REPO=$T/renamed/was refused "a head commit that cannot be had" "the head of PR #21" 21
+git remote set-url origin "$T/hub/acme/was.git/nowhere"
+pr 21 gone acme/app ".headRefOid = \"$(git rev-parse main)\" | .headRepository.name = \"nowhere\" | .headRepositoryOwner.login = \"was.git\""
+REPO=$T/renamed/was refused "an origin that does not answer" "could not fetch 'gone'" 21
+git remote set-url origin "$T/hub/acme/was.git"
 cd "$REPO"
 
 # ─── and away with it ─────────────────────────────────────────────────────────

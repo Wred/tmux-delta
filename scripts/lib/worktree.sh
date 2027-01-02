@@ -88,3 +88,30 @@ delta_worktree_of_branch() {
 	done < <(delta_worktrees "${2:-.}")
 	return 1
 }
+
+# delta_fork_pr <dir> — the number of the PR from another repo that the worktree with
+# this folder was made for, by delta_fork_worktree (lib/fork-pr.sh). Fails for any
+# other folder. Goes by the worktree's own `.git`, which no commit can hold: git would
+# go by a folder in the PR that looks like a repository.
+delta_fork_pr() {
+	local dir="" gitdir=""
+	dir=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+	while [ ! -e "$dir/.git" ]; do
+		[ -n "$dir" ] || return 1
+		dir=${dir%/*}
+	done
+	[ -f "$dir/.git" ] || return 1
+	IFS= read -r gitdir <"$dir/.git" || [ -n "$gitdir" ] || return 1
+	gitdir=${gitdir#gitdir: }
+	case $gitdir in /*) ;; *) gitdir=$dir/$gitdir ;; esac
+	git config -f "$gitdir/tmux-delta.config" --get tmux-delta.forkPr 2>/dev/null
+}
+
+# delta_unattended_ok <worktree> — may an agent start there with nobody to ask? Not
+# where a stranger's code is: it can run what the folder brings as soon as it starts.
+delta_unattended_ok() {
+	local pr=""
+	pr=$(delta_fork_pr "$1") || return 0
+	printf '%s\n' "No agent is started unattended in $1: it is the worktree of PR #$pr, and the code is from another repository." >&2
+	return 1
+}

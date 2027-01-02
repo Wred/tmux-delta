@@ -740,7 +740,7 @@ _add_agent_pane() {
 	# CODING_AGENT_APEX_SESSION is the load-bearing one. The gate is kept for
 	# defence in depth, so a future non-apex caller cannot silently inherit the
 	# marker and turn prompt suggestions off in a pane a human types into (#45).
-	inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$worktree" "$adapter" "" "${_APEX_SPAWN:+1}")
+	inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$worktree" "$adapter" "" "${_APEX_SPAWN:+1}") || return 1
 
 	local pane
 	pane=$(tmux split-window -t "$session" -h -p $DELTA_AGENT_PANE_PCT_EXTRA \
@@ -1144,6 +1144,32 @@ _create_branch() {
 	_open_session "$selected"
 }
 
+# _make_pr_branch <branch> <number> <head> <remote> — make this branch of origin here,
+# at the PR's head commit. It tracks origin's, if that has not been deleted. Fails,
+# having said why and with no branch made.
+_make_pr_branch() {
+	local branch=$1 number=$2 head=$3 remote=$4 why tracks=true
+	local -a get=(git fetch -q --no-tags --no-recurse-submodules)
+	if ! why=$($get origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" 2>&1); then
+		git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null 2>&1
+		if (( $? != 2 )); then
+			print -ru2 -- "$why"
+			print -ru2 -- "Error: could not fetch '$branch', the branch of PR #$number, from origin. Nothing opened."
+			return 1
+		fi
+		tracks=false
+	fi
+	# The branch can have been deleted, or rewritten since GitHub was asked.
+	git cat-file -e "$head^{commit}" 2>/dev/null || $get "$remote" "refs/pull/$number/head"
+	if ! git cat-file -e "$head^{commit}" 2>/dev/null; then
+		print -ru2 -- "Error: could not get commit ${head[1,12]}, the head of PR #$number, from '$remote'. Nothing opened."
+		return 1
+	fi
+	git branch --no-track "$branch" "$head" || return 1
+	# Not with --track, which fails if remote.origin.fetch leaves this branch out.
+	! $tracks || { git config "branch.$branch.remote" origin && git config "branch.$branch.merge" "refs/heads/$branch" }
+}
+
 # _pr_worktree <number> — the worktree of this PR, made if there is none, in $_pr_wt.
 # Fails, having said why. A branch of origin is opened by its name, and what is there
 # already under that name is kept. So it can be at other code, and then that is said.
@@ -1160,16 +1186,17 @@ _pr_worktree() {
 	fi
 	local head=$pr[1] url=$pr[2] from=${pr[3]:l} branch=$pr[4]
 
+	# gh can take its PRs from another remote than origin.
+	local remote=origin name repo=$(_repo_of_url "${url%/pull/*}")
+	for name in ${(f)"$(git remote 2>/dev/null)"}; do
+		[[ $(_repo_of_url "$(git remote get-url "$name" 2>/dev/null)") != "$repo" ]] || { remote=$name; break }
+	done
+
 	if [[ $from != "$(_origin_repo "$url")" ]]; then
 		if [[ -n $_APEX_SPAWN ]]; then
 			print -ru2 -- "Error: PR #$number is from another repository than origin. No agent is started in one unattended."
 			return 1
 		fi
-		# gh can take its PRs from another remote than origin.
-		local remote=origin name repo=$(_repo_of_url "${url%/pull/*}")
-		for name in ${(f)"$(git remote 2>/dev/null)"}; do
-			[[ $(_repo_of_url "$(git remote get-url "$name" 2>/dev/null)") != "$repo" ]] || { remote=$name; break }
-		done
 		delta_fork_worktree "$number" "$head" "$remote" || return 1
 		_pr_wt=$delta_fork_wt
 		[[ -z $delta_fork_note ]] || { print -r -- "$delta_fork_note"; _pause }
@@ -1177,16 +1204,21 @@ _pr_worktree() {
 	fi
 
 	if ! _pr_wt=$(delta_worktree_of_branch "$branch"); then
-		# Before gwta: afterwards the name may resolve differently.
-		local made=$(_gwt_branch "$branch")
+		local made=false
+		# gwta refuses such a name.
+		if [[ $branch != -* ]] && ! _gwt_has_ref "refs/heads/$branch"; then
+			_make_pr_branch "$branch" "$number" "$head" "$remote" || return 1
+			made=true
+		fi
 		gwta "$branch"
-		if ! _pr_wt=$(delta_worktree_of_branch "$made"); then
-			echo "Error: Failed to find newly created worktree"
+		if ! _pr_wt=$(delta_worktree_of_branch "$branch"); then
+			! $made || git branch -q -D -- "$branch"
+			print -ru2 -- "Error: could not make a worktree for PR #$number. Nothing opened."
 			return 1
 		fi
 	fi
 	if ! git -C "$_pr_wt" merge-base --is-ancestor "$head" HEAD 2>/dev/null; then
-		print -ru2 -- "PR #$number's head commit, ${head[1,12]}, is not in this worktree, which is at $(git -C "$_pr_wt" rev-parse --short=12 HEAD). It is left as it is. To get the PR's commits, run in it: git pull --ff-only origin refs/pull/$number/head"
+		print -ru2 -- "PR #$number's head commit, ${head[1,12]}, is not in this worktree, which is at $(git -C "$_pr_wt" rev-parse --short=12 HEAD). It is left as it is. To get the PR's commits, run in it: git pull --ff-only ${(q)remote} refs/pull/$number/head"
 		_pause
 	fi
 	return 0
@@ -1202,6 +1234,7 @@ _open_pr_review() {
 	local do_switch="${2:-yes}"
 	_pr_worktree "$pr_number" || { _refused; return 1 }
 	local selected=$_pr_wt
+	[[ -z $_APEX_SPAWN ]] || delta_unattended_ok "$selected" || return 1
 
 	local tmux_running=$(pgrep tmux)
 	# One call says whether the session is new: a second start at the same time
@@ -1355,6 +1388,7 @@ _open_issue() {
 		selected="$existing"
 		is_new_worktree=0
 		print -r -- "Reusing existing worktree: $selected"
+		[[ -z $_APEX_SPAWN ]] || delta_unattended_ok "$selected" || return 1
 	else
 		# Before creating a new branch, check if this issue already has an open PR
 		local linked_pr_data

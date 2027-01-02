@@ -14,20 +14,14 @@
 # config includes that file for this worktree only. It also says what the worktree
 # is, whatever branch is checked out there later:
 #
-#   tmux-delta.forkPr       the PR's number
-#   tmux-delta.forkHead     the commit it was made at
-#   tmux-delta.forkRemote   the remote that has the PR, as refs/pull/<number>/head
+#   tmux-delta.forkPr       the PR's number, for delta_fork_pr (lib/worktree.sh)
 #   tmux-delta.forkInclude  the key in the repo's config, for gwtrm to remove
 #
-# delta_fork_worktree needs gwt.zsh. delta_fork_pr needs nothing.
+# Needs gwt.zsh.
 
-# delta_fork_pr <dir> — the number of the PR from a fork that the worktree was made
-# for. Fails for any other folder.
-delta_fork_pr() { git -C "$1" config --get tmux-delta.forkPr 2>/dev/null }
-
-# _delta_fork_guard <main tree> <worktree> <number> <head> <remote> — write that
-# file and include it. Fails when git does not go by it: a config.worktree, which git
-# copies into a new worktree, comes after it.
+# _delta_fork_guard <main tree> <worktree> <number> — write that file and include it.
+# Fails when git does not go by it: a config.worktree, which git copies into a new
+# worktree, comes after it.
 _delta_fork_guard() {
 	local main=$1 dir=$2 gitdir cfg include key
 	local -a filters
@@ -38,8 +32,6 @@ _delta_fork_guard() {
 	git config -f "$cfg" core.hooksPath /dev/null \
 		&& git config -f "$cfg" core.fsmonitor false \
 		&& git config -f "$cfg" tmux-delta.forkPr "$3" \
-		&& git config -f "$cfg" tmux-delta.forkHead "$4" \
-		&& git config -f "$cfg" tmux-delta.forkRemote "$5" \
 		&& git config -f "$cfg" tmux-delta.forkInclude "$include" || return 1
 	# A filter's command runs in the worktree, for the files that the PR's
 	# .gitattributes names. Git LFS is a program of its own, and stays.
@@ -60,22 +52,56 @@ _delta_direnv_loads() {
 	[[ $(direnv exec "$1" sh -c 'echo "probe=${TMUX_DELTA_PROBE:-}"' 2>/dev/null) == *probe=1* ]]
 }
 
-# _delta_fork_no_direnv <worktree> — have direnv load nothing from it. `direnv deny`
-# goes by the path and comes before a whitelist, so it is done while the worktree is
-# still empty, with a file of our own. Fails when direnv loads that one all the same,
-# as it does before 2.33 where a whitelist has the folder.
+# Is direnv set to read .env files too? `status` runs nothing.
+_delta_direnv_reads_env() {
+	local dir found
+	dir=$(mktemp -d "${TMPDIR:-/tmp}/tmux-delta.XXXXXX") || return 1
+	: >"$dir/.env"
+	found=$(cd -q "$dir" && direnv status 2>/dev/null)
+	rm -rf -- "${dir:?}"
+	[[ $found == *"RC path "*"${dir:t}/.env"* ]]
+}
+
+# _delta_fork_no_direnv <worktree> [new] — have direnv load nothing from it: `deny`
+# goes by the path of each file, and comes before a whitelist, which counts for all
+# that is below a folder. Done for the files in the index. With `new` none is written
+# yet: then a file of our own takes its place for a moment, also at the top where the
+# PR may have none. Fails, having said why, when direnv loads that one all the same, as
+# it does before 2.33 where a whitelist has the folder. Also when there are very many:
+# a PR must not make this slow.
+#
+# `deny` gets the folder. With a file that is a link, it would go by what that leads to.
 _delta_fork_no_direnv() {
-	local dir=$1 f rc=0
+	local dir=$1 new=${2:-} file name rc=0
+	# As `<folder>/<name>`, and `./<name>` at the top.
+	local -a names=(.envrc)
+	local -aU files=()
 	(( $+commands[direnv] )) || return 0
-	for f in .envrc .env; do
-		print 'export TMUX_DELTA_PROBE=1' >"$dir/$f"
-		# direnv reads .env only if it is set to. If not, this would block the .envrc
-		# of a folder above.
-		if [[ $f == .envrc ]] || _delta_direnv_loads "$dir"; then
-			direnv deny "$dir/$f" 2>/dev/null
+	# If direnv does not read .env, `deny` would take the .envrc of a folder above.
+	! _delta_direnv_reads_env || names+=(.env)
+	for name in $names; do
+		[[ -z $new ]] || files+=("./$name")
+		# In capitals it is the same file on some systems, and none for direnv on others.
+		for file in ${(0)"$(git -C "$dir" ls-files -z -- ":(icase,glob)**/$name")"}; do
+			files+=("${file:h}/$name")
+		done
+	done
+	if (( ${#files} > 100 )); then
+		print -r -- "It has ${#files} files for direnv, and no more than 100 are blocked one by one."
+		return 1
+	fi
+	for file in $files; do
+		if [[ -n $new ]]; then
+			# git refuses such a path too, but only when it writes the files.
+			[[ /${file:l}/ != */(..|.git)/* ]] || return 1
+			mkdir -p -- "$dir/${file:h}" && print 'export TMUX_DELTA_PROBE=1' >"$dir/$file" || return 1
+		elif [[ ! -f $dir/$file ]]; then
+			continue
 		fi
-		! _delta_direnv_loads "$dir" || rc=1
-		rm -f -- "$dir/$f"
+		direnv deny "$dir/${file:h}" 2>/dev/null
+		[[ -n $new ]] || continue
+		[[ $file != ./* ]] || ! _delta_direnv_loads "$dir" || rc=1
+		rm -f -- "$dir/$file"
 	done
 	(( ! rc )) || print -r -- "Your direnv.toml whitelists this folder, and this direnv loads an .envrc there even after \`direnv deny\`. Version 2.33 and later do not."
 	return $rc
@@ -134,8 +160,9 @@ delta_fork_worktree() {
 			&& git -C "$main" config "branch.$branch.remote" "$remote" \
 			&& git -C "$main" config "branch.$branch.merge" "$ref" \
 			&& git -C "$main" config "branch.$branch.pushRemote" "/dev/null/PR-$number-is-from-another-repository" \
-			&& _delta_fork_guard "$main" "$dir" "$number" "$head" "$remote" \
-			&& _delta_fork_no_direnv "$dir" \
+			&& _delta_fork_guard "$main" "$dir" "$number" \
+			&& git -C "$dir" read-tree HEAD \
+			&& _delta_fork_no_direnv "$dir" new \
 			&& GIT_LFS_SKIP_SMUDGE=1 git -C "$dir" reset -q --hard --no-recurse-submodules }; then
 			include=$(git -C "$dir" config tmux-delta.forkInclude 2>/dev/null)
 			git -C "$main" worktree remove --force "$dir" 2>/dev/null
@@ -147,6 +174,9 @@ delta_fork_worktree() {
 		fi
 		at=$dir
 		print -r -- "Worktree created at: $at"
+	elif ! _delta_fork_no_direnv "$at"; then
+		print -r -- "Error: could not keep direnv from loading files of PR #$number in $at. Nothing opened."
+		return 1
 	fi
 
 	delta_fork_wt=$at

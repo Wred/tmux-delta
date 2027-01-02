@@ -72,17 +72,26 @@ source "${SELF:h}/lib/tmux-literal.sh"
 # written by a stranger, and some of it can run when they start: claude takes hooks,
 # codex MCP servers and opencode plugins from the folder, without asking if the main
 # repository is trusted. So ask, and start nothing where nobody is there to answer.
-source "${SELF:h}/lib/fork-pr.sh"
+source "${SELF:h}/lib/worktree.sh"
 local fork_pr
 if fork_pr=$(delta_fork_pr "$PWD"); then
 	print "
-PR #$fork_pr is from another repository than your origin, such as a fork: somebody else
-wrote what is in this folder. None of it has run yet. Git hooks and .envrc are off here. But a coding agent, and some editors, can
-run hooks, plugins or MCP servers from the folder as soon as they start, and the agent
-may not ask you first. Look at the changes before you say yes."
+PR #$fork_pr is from another repository than your origin, such as a fork:
+somebody else wrote what is in this folder. Git hooks and .envrc are off here.
+But a coding agent, and some editors, can run hooks, plugins or MCP servers
+from it as soon as they start, and the agent may not ask you first.
+
+Look at the changes first, on the PR's page or with
+  git diff --no-ext-diff --no-textconv <base branch>...
+With the two options, git runs no command for diffs that your git config has:
+one of those can run a file from here.
+"
+	# What was typed before the question is no answer to it.
+	while read -t 0 -k 1 -s; do :; done
 	if [[ -n $apex_session ]] || ! read -q "?Start the editor and the agent here? [y/N] "; then
 		print -r -- "
-Not started. To be asked again, run: ${(q)SELF}"
+Not started. To be asked again, run:
+  ${(q)SELF}"
 		exit 0
 	fi
 	print
@@ -99,9 +108,8 @@ managed_prompt=$(delta_managed_prompt "$agent_role" "$apex_session")
 # from the worktree's .envrc is the source of truth.
 local project_dir=$PWD
 local -a in_env=(direnv exec "$project_dir")
-# The .envrc of a fork is blocked, until the user allows it. Some versions of direnv
-# then start nothing at all, and the pane would close with no word.
-[[ -z $fork_pr ]] || $in_env true 2>/dev/null || in_env=()
+# Not for the folder of such a PR, as in the kube pill.
+[[ -z $fork_pr ]] || in_env=()
 
 # The agent the pane will run. The pane resolves CODING_AGENT only after
 # `direnv exec` has loaded the worktree's .envrc and `zsh -ic` its rc files; the
@@ -136,7 +144,7 @@ local inner
 # panes apex spawned and stays unset for a human's own `o`pen (#45): #35 set it
 # only on the recover path, so every *spawned* worker and monitor was launched
 # without it.
-inner=$(delta_agent_launch_cmd '${CODING_AGENT:-'${DELTA_DEFAULT_AGENT}'}' "$agent_model" "$agent_perm" "$managed_prompt" "$prompt" "$project_dir" "$adapter" "" "${apex_session:+1}")
+inner=$(delta_agent_launch_cmd '${CODING_AGENT:-'${DELTA_DEFAULT_AGENT}'}' "$agent_model" "$agent_perm" "$managed_prompt" "$prompt" "$project_dir" "$adapter" "" "${apex_session:+1}") || exit 1
 
 # -P -F publishes the agent pane id so other sessions (and tmux-apex.sh) can
 # address this agent with send-keys.

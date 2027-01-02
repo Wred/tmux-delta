@@ -634,24 +634,38 @@ Somebody else wrote what is in that folder, so nothing of it runs because you op
   With a relative `core.hooksPath`, as husky sets it, or a relative filter command,
   git would run the fork's files, even on `git status`. Git LFS stays on, but its
   files are pointers until you run `git lfs pull`.
-- **direnv doesn't load its `.envrc`**, also where your `direnv.toml` whitelists the
-  folder. `direnv allow` there turns it on. Your main worktree's `.envrc` is not
-  copied. A direnv before 2.33 can't block a whitelisted folder, so the PR is then not
-  opened.
+- **direnv doesn't load its `.envrc` and `.env` files**, in subfolders too, also where
+  your `direnv.toml` whitelists the folder. Each of them is blocked with `direnv deny`,
+  and `direnv allow` turns one on, until you open the PR again. tmux-delta itself
+  never runs direnv there. Your main worktree's `.envrc` is not copied. The PR is not
+  opened if it has more than 100 such files, or if your direnv is older than 2.33 and
+  the folder is whitelisted, as such a direnv can't block them.
 - **The editor and the agent start only after you say yes** in the new session. With a
   main repository that you trust, Claude Code runs hooks and codex starts MCP servers
   from the fork without asking, and opencode loads its plugins and MCP servers in any
-  folder. Look at the changes first.
+  folder.
+- **apex starts no agent there**, as nobody is asked: `tmux-apex.sh spawn` and
+  `recover` refuse such a PR and such a worktree, whatever branch is checked out in it.
 
-Once you say yes, or run something there yourself, the above doesn't protect you: an
-agent reads the fork's `AGENTS.md` or `CLAUDE.md` and can run its code.
-Programs that your shell starts for a folder, such as mise, are not covered either.
+Look at the changes before you say yes, on the PR's page or with
+`git diff --no-ext-diff --no-textconv <base branch>...`.
 
-`tmux-apex.sh spawn --review-pr` refuses these PRs, as nobody is there to ask.
+What is not covered:
+
+- **Commands for diffs in your git config are not off**: `diff.external`, and
+  `diff.<name>.command` and `textconv`. With a relative path, a plain `git diff` or
+  `git log -p` can run the fork's file. The two options above prevent that.
+- **Files for direnv that come later.** In a whitelisted folder, an `.envrc` that `git
+  pull` brings loads until you open the PR again. After `git worktree move`, all of them
+  do, as `direnv deny` goes by the path.
+- **What you run there yourself**, and all that happens after your yes: an agent reads
+  the fork's `AGENTS.md` or `CLAUDE.md` and can run its code.
+- **Other programs that your shell starts for a folder**, such as mise.
 
 A PR from a branch of your `origin` opens in that branch, as a branch of yours, with
-none of the above. If the worktree doesn't have the PR's head commit, for example
-because your branch is older, the picker says so and leaves it as it is.
+none of the above. If you don't have the branch yet, it is fetched and made at the PR's
+head commit, and if that fails, nothing is opened. A branch or a worktree that you have
+already is left as it is. If it doesn't have the PR's head commit, the picker says so.
 
 ### Preset (opt-in)
 
@@ -1578,10 +1592,6 @@ Once a PR is merged, its commits up to the PR's head count as merged. Two cases
 are held although nothing would be lost, and only `--force` takes them: the base
 was merged into the branch after the PR was merged, and the PR was rebased or
 force-pushed from somewhere else.
-
-The commits that a [PR from another repository](#pull-requests-from-another-repository)
-brought are on no branch of `origin`. They count as pushed, whether the PR is merged or not, and only
-commits of your own on top of them hold its worktree.
 
 **Ignored files** go with the worktree too, so one that is only there holds the
 member, and the `HOLD:` line names it. These do not hold, and the dry run names

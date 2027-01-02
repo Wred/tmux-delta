@@ -67,7 +67,6 @@ source "${SCRIPTS}/lib/apex-profiles.sh"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/agent-default.sh"
 source "${SCRIPTS}/lib/session-mark.sh"
-source "${SCRIPTS}/lib/fork-pr.sh"
 source "${SCRIPTS}/lib/agent-session.sh"
 source "${SCRIPTS}/lib/claude-box.sh"
 source "${SCRIPTS}/lib/claude-waiting.sh"
@@ -6903,23 +6902,6 @@ _reap_risk() {
 	else
 		pushed=(--remotes)
 	fi
-	# What a PR from a fork brought is on no branch of a remote, and would be held
-	# forever. GitHub keeps it as the PR's head. The commit the worktree was made at
-	# came from there too, also when the PR has been rewritten since.
-	local fork_pr="" fork_remote=""
-	if fork_pr=$(delta_fork_pr "$wt"); then
-		pushed=(--remotes)
-		local made_at=""
-		made_at=$(git -C "$wt" config tmux-delta.forkHead 2>/dev/null) || made_at=""
-		! git -C "$wt" cat-file -e "${made_at}^{commit}" 2>/dev/null || pushed+=("$made_at")
-		fork_remote=$(git -C "$wt" config tmux-delta.forkRemote 2>/dev/null) || fork_remote=origin
-		remote_sha=$(GIT_TERMINAL_PROMPT=0 git -C "$wt" ls-remote "$fork_remote" "refs/pull/$fork_pr/head" 2>/dev/null | cut -f1) || remote_sha=""
-		if [[ -n $remote_sha ]]; then
-			git -C "$wt" cat-file -e "${remote_sha}^{commit}" 2>/dev/null \
-				|| GIT_TERMINAL_PROMPT=0 git -C "$wt" fetch -q --no-tags --no-recurse-submodules "$fork_remote" "refs/pull/$fork_pr/head" 2>/dev/null || true
-			! git -C "$wt" cat-file -e "${remote_sha}^{commit}" 2>/dev/null || pushed+=("$remote_sha")
-		fi
-	fi
 	unpushed=$(git -C "$wt" rev-list --count HEAD --not $pushed 2>/dev/null) || unpushed=""
 
 	# A squash merge rewrites the commits, so after one the branch's own commits
@@ -7892,6 +7874,7 @@ _cmd_recover() {
 	source "${SCRIPTS}/lib/agent-launch.sh"
 
 	local -a plan=()
+	local -i refused=0
 	# Declared here, not in the loops: a bare `local` for a name that already
 	# is one prints its value.
 	local s exited wt role mode model perm agent profile issue pr sid task session note recorded p dup
@@ -7929,6 +7912,11 @@ _cmd_recover() {
 
 		if [[ -z $wt || ! -d $wt ]]; then
 			print -r -- "  $s  — SKIP: worktree gone (${wt:-<unrecorded>}); nothing to recover into"
+			continue
+		fi
+		if ! note=$(delta_unattended_ok "$wt" 2>&1); then
+			print -ru2 -- "  $s  — SKIP: $note"
+			refused=1
 			continue
 		fi
 
@@ -7989,12 +7977,12 @@ _cmd_recover() {
 
 	if (( ${#plan} == 0 )); then
 		print "Nothing to recover."
-		return
+		return $refused
 	fi
 
 	if ! $yes; then
 		print "\n${#plan} dead member(s) recoverable. Re-run with --yes to recreate their panes."
-		return
+		return $refused
 	fi
 
 	local row system prompt inner pane born
@@ -8036,7 +8024,7 @@ _cmd_recover() {
 		local adapter="${SCRIPTS}/lib/agent-adapter.sh"
 		system=$(delta_managed_prompt "$role" "$manager")
 		prompt=$(delta_task_prompt "$issue" "$pr" "$mode" "$agent")
-		inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$wt" "$adapter" "$sid" 1)
+		inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$wt" "$adapter" "$sid" 1) || { refused=1; continue }
 		pane=$(tmux split-window -t "$(delta_tmux_arg "$session")" -h -p $pct -c "$(delta_tmux_literal "$wt")" -P -F '#{pane_id}' \
 			direnv exec "$(delta_tmux_arg "$wt")" zsh -ic "$inner" 2>/dev/null)
 		if [[ -z $pane ]]; then
@@ -8093,6 +8081,7 @@ _cmd_recover() {
 	done
 
 	tmux refresh-client -S 2>/dev/null
+	return $refused
 }
 
 _cmd_profiles() {

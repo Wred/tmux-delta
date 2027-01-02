@@ -73,8 +73,9 @@ case "\$1" in switch-client | attach-session) exit 0 ;; esac
 [ "\$1" != set-option ] || [ ! -f '$T/set-log' ] || printf '%s\n' "\$*" >>'$T/set-log'
 exec '$REAL_TMUX' -S '$T/sock' "\$@"
 EOF
-# Answers with a file from gh/. One pull request is found as the real gh does it:
-# `pr view` takes digits for a number, and leaves out forks when it goes by a branch.
+# Answers with a file from gh/, and puts what it was asked in gh.log. One pull
+# request is found as the real gh does it: `pr view` takes digits for a number, and
+# leaves out forks when it goes by a branch.
 export ON_GH=$T/gh GH_REFUSE=${SCRIPTS:h}/tests/lib/gh-refuse
 cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env zsh
@@ -172,7 +173,11 @@ controls() {
 }
 mkrepo() { git init -q -b main "$1" && git -C "$1" commit -q --allow-empty -m i }
 mkrepo "$REPO"
+# The head of each PR there is the one commit that there is.
+git clone -q --bare "$REPO" "$T/o/r" 2>/dev/null
 git -C "$REPO" remote add origin "$T/o/r"
+HEAD_SHA=$(git -C "$REPO" rev-parse main)
+for n in {41..53} 171; do git -C "$T/o/r" update-ref "refs/pull/$n/head" main; done
 git check-ref-format "refs/heads/$BRANCH" && ok "git takes the branch name used here" \
 	|| bad "git takes the branch name used here" "$BRANCH"
 
@@ -187,8 +192,8 @@ jq -n --arg t "$TITLE" --arg b "$BRANCH" --arg a "$AUTHOR" '
 jq '.[0] + {url:"https://x/o/r/issues/7"}' "$T/gh/issues" >"$T/gh/issue"
 jq '.[0] + {url:"https://x/41", state:"OPEN"}' "$T/gh/prs" >"$T/gh/pr"
 C1_BRANCH="seq${C1}31m"
-jq --arg c1 "$C1_BRANCH" '
-	def rest: {url:"https://x/o/r/pull/\(.number)", isCrossRepository:false, state:"OPEN", headRefOid:("0" * 40)};
+jq --arg c1 "$C1_BRANCH" --arg head "$HEAD_SHA" '
+	def rest: {url:"https://x/o/r/pull/\(.number)", isCrossRepository:false, state:"OPEN", headRefOid:$head};
 	def pr(n; b): {number:n, headRefName:b, title:"t", headRepository:{name:"r"}, headRepositoryOwner:{login:"o"}} | . + rest;
 	map(. + rest)
 	+ [pr(43; $c1), pr(44; "-x"), pr(45; "171"), pr(171; "other"), pr(46; "twice"), pr(47; "twice"), pr(49; "semi;"),
@@ -571,6 +576,21 @@ asked="$(tmux capture-pane -p -J -t mgr:asked)$(<"$T/out")"
 has "with the branch name" "Open the existing PR branch (seq 31m) instead?" "$asked"
 tmux send-keys -t mgr:asked n
 await 100 && ok "and goes on after n" || bad "and goes on after n" "still running"
+
+# Another PR has the number that this one's branch is named like.
+linked '[pr(45; "171")]'
+print -r -- $'autonomous\nissue:22' >"$T/fzf-out"
+for s in ${(M)${(f)"$(tmux list-sessions -F '#{session_name}')"}:#*-issue-22}; do tmux kill-session -t "=$s"; done
+git -C "$REPO" worktree remove --force "${$(git -C "$REPO" worktree list --porcelain | sed -n 's/^worktree \(.*-issue-22\)$/\1/p')}"
+git -C "$REPO" branch -q -D "$(git -C "$REPO" branch --list --format='%(refname:short)' '*-issue-22')"
+in_terminal
+shown "instead?"
+tmux send-keys -t mgr:asked y
+await 100 && ok "and ends after y" || bad "and ends after y" "still running"
+opened=(${(M)${(f)"$(tmux list-sessions -F '#{session_name}')"}:#*-(171|other|issue-22)})
+eq "y opens that PR, by its number" "${REPO:t}-171" "${(F)opened}"
+eq "and makes no branch for the issue" "" "$(git -C "$REPO" branch --list '*-issue-22')"
+tmux kill-session -t "=${REPO:t}-171:"
 
 linked '[]'
 : >"$T/gh/linked-fails"
