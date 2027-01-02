@@ -3726,7 +3726,7 @@ _send_native() {
 	_NATIVE_INBOX=""
 	case "$agent" in
 		claude|pi)
-			_send_inbox "$manager" "$target" "$from" "$text" || return $?
+			_send_inbox "$manager" "$target" "$from" "$text" "$agent" || return $?
 			_NATIVE_INBOX=1
 			;;
 		codex)
@@ -3742,7 +3742,7 @@ _send_native() {
 			;;
 		opencode)
 			rc=0
-			_send_inbox "$manager" "$target" "$from" "$text" || rc=$?
+			_send_inbox "$manager" "$target" "$from" "$text" "$agent" || rc=$?
 			if (( rc == 0 )); then _NATIVE_INBOX=1; return 0; fi
 			(( rc == 2 )) && return 2
 			APEX_SEND_BLOCKED=$_OPENCODE_UNLOADED
@@ -3752,12 +3752,12 @@ _send_native() {
 	esac
 }
 
-# _send_inbox <manager> <member> <from> <text> — store in the member's inbox
+# _send_inbox <manager> <member> <from> <text> <agent> — store in the member's inbox
 # when its pane advertises in-process delivery. 1: it does not (caller falls
 # back); 2: it does but the store failed.
 _send_inbox() {
 	[[ -n $1 && -n $2 ]] || return 1
-	_pane_native_delivery "$(_agent_pane "$2")" || return 1
+	_pane_native_delivery "$(_agent_pane "$2")" "$5" || return 1
 	_inbox_put "$1" "$2" "$3" "$4" || return 2
 }
 
@@ -5835,6 +5835,9 @@ _cmd_event() {
 	# _record_agent_session. Cheap after the first success, and it has to happen
 	# here rather than at registration because the id does not exist yet then.
 	_record_agent_session "$manager" "$session"
+	# The human went on in another conversation and nothing else changed (opencode's
+	# plugin): the line above is all of it.
+	[[ $verb != conversation ]] || return 0
 
 	if [[ $verb == injected ]]; then
 		[[ ${2:-} == <1-> ]] || return 0
@@ -8753,8 +8756,6 @@ _apex_watch_tick() {
 	fi
 
 	local rc=0
-	local agent
-	agent=$(jq -r '.agent // empty' "$(apex_file "$manager")" 2>/dev/null) || agent=""
 	_send_to_pane "$pane" \
 		"[apex] a member just changed state — the pending events are attached to this message; review them and act." \
 		"$agent" || rc=$?
@@ -9388,7 +9389,7 @@ _cmd_doctor() {
 			else
 				watch_line+=$'\n'"Wakes: through 'codex queue', nothing is typed into $mpane (mode ${mwake:-polite}, conversation $wpid)."
 			fi
-		elif _pane_native_delivery "$mpane"; then
+		elif _pane_native_delivery "$mpane" "$wagent"; then
 			wpid=$(_claude_waiter "$mpane") && wpid="waiter pid $wpid" \
 				|| wpid="no waiter right now; the next turn starts one"
 			watch_line+=$'\n'"Wakes: in-process, nothing is typed into $mpane (mode ${mwake:-polite}, $wpid)."

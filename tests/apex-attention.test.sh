@@ -338,6 +338,17 @@ eq "…each naming the member" true "$(jq -s 'map(select(.event != "agent-sessio
 eq "…and recent_events in status --json shows them" true \
 	"$(printf '%s' "$json" | jq '[.recent_events[].event] | index("inbox_injected") != null')"
 
+# opencode's plugin tells of another conversation without another report (issue #190):
+# a second `set` would take a seq, and with it wake the manager for an escalated pair.
+member working 5 5 5 opencode
+apex_member_merge "$MGR" 'w:%1' '{"agent_session_id":"ses_a","pinged_seq":4,"pair_message":"stuck"}'
+before=$(jq -cS 'del(.agent_session_id)' "$(apex_member_file "$MGR" 'w:%1')")
+: > "$EVENTS"
+DELTA_AGENT_SESSION_ID=ses_b _cmd_event conversation
+eq "the conversation on record is the new one" ses_b "$(apex_member_get "$MGR" 'w:%1' agent_session_id)"
+eq "…and nothing else of the record changed" "$before" "$(jq -cS 'del(.agent_session_id)' "$(apex_member_file "$MGR" 'w:%1')")"
+eq "…nor is there another event" agent-session "$(jq -rs 'map(.event) | join(",")' "$EVENTS")"
+
 # A non-pi member is read off the pane exactly as before, whatever its record says.
 member attention 5 5 5 claude
 apex_member_merge "$MGR" 'w:%1' '{"dialog":{"kind":"confirm","title":"x","since":1}}'

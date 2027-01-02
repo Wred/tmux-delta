@@ -56,6 +56,12 @@ STUB
 cat > "$T/scripts/tmux-apex.sh" <<'STUB'
 #!/usr/bin/env zsh
 print -r -- "$*" >> "$LOG/apex"
+# As the real one: an event puts the conversation it is about on the member's record.
+rec="$XDG_CACHE_HOME/tmux-delta/apex/mgr/members/w:%5.json"
+if [[ $1 == event && -e $rec ]]; then
+	[[ $2 != conversation ]] || print -r -- "$DELTA_AGENT_SESSION_ID" >> "$LOG/told"
+	print -r -- "{\"agent_session_id\":\"$DELTA_AGENT_SESSION_ID\"}" > "$rec"
+fi
 [[ $1 == pending ]] && cat "$LOG/pending" 2>/dev/null
 [[ $1 == check ]] || exit 0
 in="$LOG/inbox.$3"
@@ -898,8 +904,9 @@ for (const [name, delete_] of [
 console.log("gone on from a running turn (issue #190)");
 const last = () => reports().at(-1);
 // A pane whose turn in ses_a runs, and that the human has gone on from to ses_b.
-async function movedOn({ hook = true } = {}) {
-	const x = await start(MEMBER, { hook });
+async function movedOn({ hook = true, service } = {}) {
+	const x = await start(MEMBER, { hook, service });
+	record("members/w:%5.json", { agent_session_id: "ses_a" });
 	x.show("ses_a");
 	await until(() => chatOf("%5") === "ses_a");
 	x.run("ses_a");
@@ -953,13 +960,28 @@ async function movedOn({ hook = true } = {}) {
 	x.stop();
 }
 {
-	const x = await movedOn();
+	const service = new Service();
+	const x = await movedOn({ service });
 	await settled();
-	setPane("%4", { session_name: "v", "@apex_role": "worker", "@apex_session": "mgr" });
-	record("members/v:%4.json", { agent_session_id: "ses_a" });
-	await until(() => last().startsWith("clear"), 12_000);
-	ok("a left conversation that another pane has taken counts there, not here", () => assert.match(last(), /^clear/));
+	await settled();
+	const onRecord = () => JSON.parse(readFileSync(join(root, "members/w:%5.json"), "utf8")).agent_session_id;
+	ok("the record names the conversation the human is in, while the left one runs", () => {
+		assert.equal(onRecord(), "ses_b");
+		assert.match(last(), /^set/);
+	});
+	ok("…which apex is told once, and not as another report", () => {
+		assert.equal(read("told"), "ses_b\n");
+		assert.equal(reports().length, 1);
+	});
+	const other = await start(OTHER, { service, pane: "%6" });
+	other.status.ses_a = "running";
+	other.show("ses_a");
+	await until(() => chatOf("%6") === "ses_a");
+	ok("…so another pane can take the left one", () => assert.equal(chatOf("%6"), "ses_a"));
+	await until(() => reports().some((r) => r === "clear ses_b"), 12_000);
+	ok("…and it counts there, not here", () => assert.ok(reports().includes("clear ses_b"), reports().join()));
 	x.stop();
+	other.stop();
 }
 {
 	// Without the input hook the pane cannot tell which is its own then.

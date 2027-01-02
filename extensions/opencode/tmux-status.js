@@ -140,6 +140,7 @@ function setup(ctx) {
 	//   chat    this pane's conversation
 	//   tried   those it has tried to take because it showed them
 	//   pill    what was last reported
+	//   told    the conversation that apex was last told of, for a member
 	//   lost    it gave up its conversation, or that was deleted: what was reported for it is over
 	//   left    conversations it went on from while a turn of theirs was running
 	//   outbox  messages that apex has marked as delivered and opencode has not taken
@@ -303,9 +304,19 @@ function setup(ctx) {
 		if (painting || stopped) return;
 		painting = true;
 		try {
-			for (let next = wanted(); next && next !== state.pill && !stopped; next = wanted()) {
-				state.pill = next;
-				await run(STATUS, [next], state.chat);
+			while (!stopped) {
+				const next = wanted();
+				// A member's report also puts its conversation on record, which has to be the
+				// one the human is in, also where the state stays the same.
+				const chat = self.member && !claiming ? state.chat : undefined;
+				if (next && next !== state.pill) {
+					state.pill = next;
+					state.told = chat;
+					await run(STATUS, [next], state.chat);
+				} else if (chat && chat !== state.told) {
+					state.told = chat;
+					await run(APEX, ["event", "conversation"], chat);
+				} else break;
 			}
 		} catch {
 		} finally {

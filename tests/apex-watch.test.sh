@@ -465,6 +465,8 @@ out=$(tick)
 contains "a pending member nudges the manager" "nudged $MGR for: w:%7#3" "$out"
 contains "the nudge is typed into the pane" "[apex] a member just changed state" "$(keys)"
 contains "and submitted" "Enter" "$(keys)"
+# A second `local` of a variable prints it in zsh.
+lacks "…and the tick prints nothing else" "agent=" "$out"
 
 # The nudge deliberately carries no event detail — the manager's own
 # UserPromptSubmit hook attaches the real `pending` output as context, so

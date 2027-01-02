@@ -136,6 +136,11 @@ eq "…and is never typed" "" "$(keys)"
 
 # ── send to an opencode member ───────────────────────────────────────
 print "\nsend to an opencode member"
+# The id a loaded opencode plugin names is that of an opencode process (issue #190).
+ln -s "$(whence -p zsh)" "$TMPROOT/opencode"
+"$TMPROOT/opencode" -fc 'zmodload zsh/zselect; zselect -t 30000; true' &
+oc_pid=$!
+export NATIVE_PID=$oc_pid
 # Something in the background may still be about to log.
 run_log() { sleep 0.3; cat "$RUN_LOG" }
 
@@ -167,6 +172,14 @@ rc=0; NATIVE_PID= _pair_relay "$MGR" "$M" "PAIRED REVIEW round 1" >/dev/null 2>&
 (( rc )) && ok "…and a pair relay does not count as delivered" || bad "…and a pair relay does not count as delivered" "rc=0"
 contains "…with the same reason" "has not loaded tmux-delta's plugin" "$_PAIR_RELAY_WHY"
 
+# An id that is another process's by now, where tmux calls the pane something else:
+# the member's record says that it is opencode's.
+reset opencode
+rc=0; out=$(unsetopt err_return; NATIVE_PID=$$ PANE_CMD=node _cmd_send "$M" "hello" 2>&1) || rc=$?
+(( rc )) && ok "send does not take a reused process id for a plugin" || bad "send does not take a reused process id for a plugin" "$out"
+contains "…and says that it is not loaded" "has not loaded tmux-delta's plugin" "$out"
+[[ ! -e $INBOX ]] && ok "…and stores nothing that nobody would read" || bad "…and stores nothing that nobody would read" "inbox exists"
+
 reset opencode
 rc=0; NATIVE_PID= PANE_CMD=zsh _deliver "$M" mgr "hello" 2>/dev/null || rc=$?
 eq "one whose opencode has exited is reported as that" 3 "$rc"
@@ -190,6 +203,10 @@ rc=0; _deliver "$M" mgr "hello" 2>/dev/null || rc=$?
 chmod 700 "${INBOX:h}"
 eq "a failed store is a failed delivery" 4 "$rc"
 eq "…and nothing is typed" "" "$(keys)"
+
+# Ended here: a later `wait` would sit until it is gone.
+kill $oc_pid
+export NATIVE_PID=$$
 
 # ── check ────────────────────────────────────────────────────────────
 print "\ncheck"
