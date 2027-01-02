@@ -44,6 +44,7 @@ esac
 # Nothing run-shell starts may print into a pane: see scripts/lib/run-shell.sh.
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-delta"
 RUN_SHELL_LOG="${CACHE_DIR}/run-shell.log"
+source "${SCRIPTS}/lib/tmux-literal.sh"
 source "${SCRIPTS}/lib/run-shell.sh"
 # Every hook can add to it, so keep it from growing for ever.
 if [[ -f "$RUN_SHELL_LOG" ]] && (( $(wc -c <"$RUN_SHELL_LOG") > 1000000 )); then
@@ -53,7 +54,7 @@ fi
 # quiet <script> [args] — the run-shell command for one of scripts/. The args
 # are sh, as written.
 quiet() {
-  delta_quiet "$RUN_SHELL_LOG" "$1" "$(printf %q "${SCRIPTS}/$1")${2:+ $2}"
+  delta_quiet "$RUN_SHELL_LOG" "$1" "$(delta_tmux_literal "$(printf %q "${SCRIPTS}/$1")")${2:+ $2}"
 }
 
 hook_cmd="run-shell -b '$(quiet tmux-kube-status-refresh.sh)'; \
@@ -126,7 +127,7 @@ if [[ "$(tmux show-option -gqv @tmux_delta_keys 2>/dev/null)" == on ]]; then
   cwd="-c '#{pane_current_path}'"
   _delta_keybind session_prev M-y "switch-client -p"
   _delta_keybind session_next M-o "switch-client -n"
-  _delta_keybind session_home M-g "new-session -A -c '$HOME' -s home"
+  _delta_keybind session_home M-g "new-session -A -c '$(delta_tmux_literal "$HOME")' -s home"
   # Ask first when the active pane's worktree has uncommitted changes.
   # The shell asks tmux for the path itself: written into the command by a
   # format, even #{q:}, a folder name with a newline would run as a second line.
@@ -390,4 +391,4 @@ tmux run-shell -b "$(quiet tmux-pr-status-bg.sh)"
 # run-shell's tty-less background execution.
 mkdir -p "$CACHE_DIR"
 tmux run-shell -b "$(delta_quiet "$RUN_SHELL_LOG" install-agent-hooks.sh \
-  "zsh -c 'source ~/.zshrc >/dev/null 2>&1; \"${SCRIPTS}/install-agent-hooks.sh\"' >'${CACHE_DIR}/install-agent-hooks.log' 2>&1")"
+  "$(delta_tmux_literal "zsh -c 'source ~/.zshrc >/dev/null 2>&1; \"${SCRIPTS}/install-agent-hooks.sh\"' >'${CACHE_DIR}/install-agent-hooks.log' 2>&1")")"

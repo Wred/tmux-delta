@@ -71,6 +71,7 @@ source "${SCRIPTS}/lib/agent-session.sh"
 source "${SCRIPTS}/lib/claude-box.sh"
 source "${SCRIPTS}/lib/claude-waiting.sh"
 source "${SCRIPTS}/lib/codex-pane.sh"
+source "${SCRIPTS}/lib/tmux-literal.sh"
 source "${SCRIPTS}/lib/run-shell.sh"
 
 APEX_QUIET_SECS=${APEX_QUIET_SECS:-30}
@@ -7743,7 +7744,7 @@ _cmd_recover() {
 		system=$(delta_managed_prompt "$role" "$manager")
 		prompt=$(delta_task_prompt "$issue" "$pr" "$mode" "$agent")
 		inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$wt" "$adapter" "$sid" 1)
-		pane=$(tmux split-window -t "$session" -h -p $pct -c "$wt" -P -F '#{pane_id}' \
+		pane=$(tmux split-window -t "$session" -h -p $pct -c "$(delta_tmux_literal "$wt")" -P -F '#{pane_id}' \
 			"direnv exec ${(q)wt} zsh -ic ${(q)inner}" 2>/dev/null)
 		if [[ -z $pane ]]; then
 			print -u2 "recover: could not create an agent pane in '$session'"
@@ -8568,16 +8569,17 @@ _apex_watch_start() {
 	# run-shell executes in the *tmux server's* environment, not the caller's,
 	# so the knobs have to travel on the command line or the daemon silently
 	# ignores every one of them and the documented tunables are inert.
-	tmux run-shell -b "$(delta_quiet "$(_apex_watch_logfile "$manager")" watch \
+	tmux run-shell -b "$(delta_quiet "$(_apex_watch_logfile "$manager")" watch "$(delta_tmux_literal \
 "APEX_WATCH_INTERVAL=${(q)APEX_WATCH_INTERVAL} \
 APEX_WATCH_BOX_GRACE=${(q)APEX_WATCH_BOX_GRACE} \
 APEX_WATCH_RENUDGE=${(q)APEX_WATCH_RENUDGE} \
 APEX_POLITE_STALE=${(q)APEX_POLITE_STALE} \
-${(q)SELF} watch --daemon ${(q)manager}")" 2>/dev/null
+${(q)SELF} watch --daemon ${(q)manager}")")" 2>/dev/null
 }
 
 # _apex_quiet <manager> <label> <command> — delta_quiet for the apex timers.
-_apex_quiet() { delta_quiet "$(apex_dir "$1")/run-shell.log" "$2" "$3"; }
+# The command names sessions, so none of it is a format.
+_apex_quiet() { delta_quiet "$(apex_dir "$1")/run-shell.log" "$2" "$(delta_tmux_literal "$3")"; }
 
 # What the watcher printed when it started or stopped: tmux has nowhere to show
 # it (see lib/run-shell.sh), so `watch --status` and `doctor` quote its end.

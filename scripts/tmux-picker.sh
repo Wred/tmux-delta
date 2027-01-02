@@ -22,7 +22,7 @@ source "${SCRIPTS}/lib/run-shell.sh"
 
 # _run_status_refresh <session> <script> — through run-shell, in that session.
 _run_status_refresh() {
-	tmux run-shell -b -t "$1" "$(delta_quiet "${XDG_CACHE_HOME:-$HOME/.cache}/tmux-delta/run-shell.log" "$2" "${(q)SCRIPTS}/$2")"
+	tmux run-shell -b -t "$1" "$(delta_quiet "${XDG_CACHE_HOME:-$HOME/.cache}/tmux-delta/run-shell.log" "$2" "$(delta_tmux_literal "${(q)SCRIPTS}/$2")")"
 }
 
 # ─── Directory history ───────────────────────────────────────────────
@@ -710,7 +710,7 @@ _add_agent_pane() {
 
 	local pane
 	pane=$(tmux split-window -t "$session" -h -p $DELTA_AGENT_PANE_PCT_EXTRA \
-		-c "$worktree" -P -F '#{pane_id}' \
+		-c "$(delta_tmux_literal "$worktree")" -P -F '#{pane_id}' \
 		"direnv exec ${(q)worktree} zsh -ic ${(q)inner}")
 	if [[ -z $pane ]]; then
 		echo "Error: failed to create agent pane in session '$session'"

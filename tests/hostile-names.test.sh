@@ -1,6 +1,7 @@
 #!/usr/bin/env zsh
 # A branch, folder or session name, a label or a PR title can come from somebody
-# else. Nothing tmux-delta.tmux sets up may run what is written in one. All of it
+# else. Neither tmux-delta.tmux nor the way from a branch to its session may run
+# what is written in one. All of it
 # against a real tmux server with a real client, as only tmux decides what is
 # expanded and parsed. Running a name here only creates an empty file.
 #
@@ -70,29 +71,124 @@ press() { tmux send-keys -K -c "$client" "$1" }
 alive() { tmux has-session -t "$1" 2>/dev/null }
 gone()  { ! alive "$1" }
 
-# ── from a branch name to a switch ───────────────────────────────────
-print "a branch name, as far as the switch to its session"
+# ── from a branch name to everything that shows it ───────────────────
+# tmux itself runs #(…) in what new-session -s and the -c of a split are given,
+# and replaces #S, #{…} and ##.
+
+# What the agent, the editor and gh are here.
+print -r -- '#!/bin/sh
+shift 2
+exec "$@"' > "$TMPROOT/bin/direnv"
+print -r -- '#!/bin/sh
+exec sleep 300' > "$TMPROOT/bin/claude"
+print -r -- '#!/bin/sh
+exit 1' > "$TMPROOT/bin/gh"
+chmod +x "$TMPROOT/bin"/{direnv,claude,gh}
+rehash
+
+# The picker's own way from a folder to a session.
+open_session() {
+	TMUX="$SOCK,$(tmux display-message -p '#{pid}'),0" zsh -c '
+		REPO=$1 SCRIPTS=$2
+		source "$REPO/scripts/lib/session-mark.sh"
+		[[ ! -f $REPO/scripts/lib/run-shell.sh ]] || source "$REPO/scripts/lib/run-shell.sh"
+		for f in _record_dir_history _set_session_label _run_status_refresh _open_session; do
+			eval "$(sed -n "/^$f() {/,/^}/p" "$REPO/scripts/tmux-picker.sh")"
+		done
+		_HIST_FILE=$3
+		_open_session "$4"
+	' zsh "$REPO" "$PLUGIN/scripts" "$TMPROOT/history" "$1" >/dev/null 2>&1
+}
+# opened <dir> — the session the picker made for it, under the folder's name.
+opened() {
+	local want=${${1:t}//./_}
+	open_session "$1"
+	eq "the session has the folder's name" "$want" "$(tmux list-sessions -F '#{session_name}' | grep -xF -- "$want")"
+	eq "and is in that folder" "${1:A}" "$(tmux list-sessions -F '#{session_name}	#{session_path}' | awk -F '\t' -v n="$want" '$1 == n { print $2 }')"
+}
+
+print "a branch name, through the picker"
 git init -q -b main "$TMPROOT/wt/repo"
 git -C "$TMPROOT/wt/repo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m x
-# git takes it, and a branch name cannot hold a space: hence the bare redirect.
-branch='x$(>from-branch)'
+# git takes it, and a branch name cannot hold a space: hence the bare redirects.
+# Lower case: gwta makes a new branch so.
+branch='x#(>from-branch)$(>from-branch)#h#{pid}%h'
 (cd "$TMPROOT/wt/repo" && source "$REPO/scripts/gwt.zsh" && gwta "$branch" >/dev/null 2>&1)
 dir="$TMPROOT/wt/repo-$branch"
 [[ -d $dir ]] && ok "gwta makes a folder of it" || bad "gwta makes a folder of it" "$(ls "$TMPROOT/wt")"
-# The name and the session as the picker makes them.
-name=$(basename "$dir" | tr . _)
-sid=$(tmux new-session -d -P -F '#{session_id}' -s "$name" -c "$dir" 'sleep 300')
-eq "the session has the name" "$name" "$(tmux display-message -p -t "$sid" '#{session_name}')"
-eq "nothing ran yet" "" "$(made from-branch)"
-go "$sid"
+opened "$dir"
+name=${${dir:t}//./_}
 sleep 1
-eq "switching there runs nothing" "" "$(made from-branch)"
+eq "creating and switching run nothing" "" "$(made 'from-*')"
+
+print "the dev layout and apex"
+tmux new-session -d -s m 'sleep 300'
+tmux set-option -t m @apex_role manager
+pane=$(tmux list-panes -a -F '#{session_name}	#{pane_id}' | awk -F '\t' -v n="$name" '$1 == n { print $2; exit }')
+tmux set-environment -t "$name" CODING_AGENT_APEX_SESSION m
+tmux set-environment -t "$name" CODING_AGENT_ISSUE 1
+# The pane the picker typed the layout into may still be starting its shell.
+tmux respawn-pane -k -t "$pane" 'sleep 300'
+(cd "$dir" && TMUX="$SOCK,$(tmux display-message -p '#{pid}'),0" TMUX_PANE=$pane DEV_EDITOR=true \
+	"$REPO/scripts/tmux-dev-layout.sh" >/dev/null 2>&1)
+agent=$(tmux show-option -t "$name" -qv @agent_pane)
+eq "the agent pane is in that folder" "${dir:A}" "$(tmux display-message -p -t "$agent" '#{pane_current_path}')"
+eq "apex has it as a member, by that name" "$name:$agent" "$(tmux show-option -p -t "$agent" -qv @apex_member)"
+# A finished turn arms a timer, whose run-shell command names the session.
+TMUX="$SOCK,$(tmux display-message -p '#{pid}'),0" TMUX_PANE=$agent APEX_QUIET_SECS=1 \
+	"$REPO/scripts/tmux-apex.sh" event clear >/dev/null 2>&1
+settled() { grep -rqs '"settled_seq"' "$XDG_CACHE_HOME/tmux-delta/apex/m/members" }
+wait_until settled && ok "the timer reaches that member" \
+	|| bad "the timer reaches that member" "$(cat "$XDG_CACHE_HOME/tmux-delta/apex/m/run-shell.log" 2>&1)"
+
+print "the pills and the picker's list"
+export TMUX="$SOCK,$(tmux display-message -p '#{pid}'),0"
+for s in agent-icons-refresh.sh tmux-git-status-refresh.sh tmux-pr-status-refresh.sh; do
+	"$REPO/scripts/$s" >/dev/null 2>&1
+done
+[[ $("$REPO/scripts/tmux-picker.sh" --list-sessions 2>/dev/null) == *"session:$name:"* ]] \
+	&& ok "the picker lists it" || bad "the picker lists it" "not listed"
+unset TMUX
+sid=$(tmux list-sessions -F '#{session_name}	#{session_id}' | awk -F '\t' -v n="$name" '$1 == n { print $2 }')
+go main
+go "$sid"
+sleep 2
+eq "none of it ran" "" "$(made 'from-*')"
+
+print "a folder name with what a branch cannot hold"
+folder="$TMPROOT/wt/f#(>from-folder)#[x]##[y]##%d#,#}"
+mkdir -p "$folder"
+opened "$folder"
+mkdir -p "$TMPROOT/wt/issue#12"
+opened "$TMPROOT/wt/issue#12"
+go main
+sleep 1
+eq "nothing ran" "" "$(made 'from-*')"
+
+# ── the helper, against tmux ─────────────────────────────────────────
+print "delta_tmux_literal"
+if [[ -f $REPO/scripts/lib/tmux-literal.sh ]]; then
+	source "$REPO/scripts/lib/tmux-literal.sh"
+	# set -F and new-session -s expand the same way.
+	for text in 'a#b' '#' '##' '###' 'x#' '#S#h' '##S' '#{pid}' '#(>from-literal)' '##(>from-literal)' \
+		'#[x]' '##[x]' '#[fg=red]#S#(>from-literal)' '###[' '%H%%' '#,#}' 'plain name' '\#(' 'a{b}'; do
+		tmux set-option -gF @literal "$(delta_tmux_literal "$text")"
+		eq "${(qqq)text} arrives as it is" "$text" "$(tmux show-option -gqv @literal)"
+	done
+	sleep 0.5
+	eq "and runs nothing" "" "$(made from-literal)"
+else
+	bad "delta_tmux_literal exists" "no scripts/lib/tmux-literal.sh"
+fi
+
+# A new call that hands tmux a folder or a name has to go through it.
+eq "every -c and -s with a variable is escaped" "" "$(cd "$REPO" && grep -nE '(new-session|new-window|split-window|rename-session)[^|]* -[cs] "\$|^[[:space:]]*-c "\$' scripts/*.sh scripts/lib/*.sh | grep -v delta_tmux_literal)"
 
 # ── the status line ──────────────────────────────────────────────────
 print "names, labels and titles in the status line"
 # ## in -s gives a literal #.
 tmux new-session -d -s '##(>value-session)' 'sleep 300'
-tmux set-option -t "$sid" @session_label '#(>value-label)'
+tmux set-option -t main @session_label '#(>value-label)'
 for o in branch repo pr_number pr_title pr_author; do
 	tmux set-option -g @git_${o}_cache "#(>value-$o)"
 done

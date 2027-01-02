@@ -72,7 +72,7 @@ for s in ${(u)${(f)"$(grep -o '[A-Za-z0-9_-]*\.sh' "$REPO/tmux-delta.tmux")"}}; 
 done
 # Sourced by the plugin itself, so the real one.
 mkdir -p "$TMPROOT/plugin/scripts/lib"
-cp "$REPO/scripts/lib/run-shell.sh" "$TMPROOT/plugin/scripts/lib/"
+cp "$REPO/scripts/lib/run-shell.sh" "$REPO/scripts/lib/tmux-literal.sh" "$TMPROOT/plugin/scripts/lib/"
 
 # Each server gets its own socket file: starting one right after kill-server
 # races the old server's exit, which unlinks the socket path the new one just

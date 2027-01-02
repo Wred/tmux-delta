@@ -111,7 +111,7 @@ print "tmux-delta.tmux, with every script printing and failing"
 PLUGIN="$TMPROOT/plugin"
 mkdir -p "$PLUGIN/scripts/lib"
 cp "$REPO/tmux-delta.tmux" "$PLUGIN/"
-cp "$REPO/scripts/lib/run-shell.sh" "$PLUGIN/scripts/lib/"
+cp "$REPO/scripts/lib/run-shell.sh" "$REPO/scripts/lib/tmux-literal.sh" "$PLUGIN/scripts/lib/"
 for s in agent-icons-refresh tmux-pr-status-bg install-agent-hooks \
 	tmux-kube-status-refresh tmux-git-status-refresh tmux-pr-status-refresh; do
 	print -r -- "#!/bin/sh
@@ -147,6 +147,7 @@ sleep 0.5
 eq "no pane is in view mode" "" "$(shown)"
 
 # A log that cannot be written must not stop the command.
+source "$REPO/scripts/lib/tmux-literal.sh"
 source "$REPO/scripts/lib/run-shell.sh"
 : > "$TMPROOT/file"
 tmux run-shell -b "$(delta_quiet "$TMPROOT/file/log" x "touch ${(q)TMPROOT}/ran; false")"
