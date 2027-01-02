@@ -57,7 +57,7 @@ CACHE_TTL=60   # seconds between GitHub API re-fetches per session+branch
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/worktree.sh"
-source "${SCRIPTS}/lib/tmux-quote.sh"
+source "${SCRIPTS}/lib/tmux-literal.sh"
 
 # Bail early if required tools are absent
 command -v gh  >/dev/null 2>&1 || exit 0
@@ -204,6 +204,7 @@ fi
 # hold up every other session behind it in a serial loop.
 while IFS= read -r session; do
   [[ -z "$session" ]] && continue
+  target=$(delta_tmux_arg "$session")
 
   (
     pane_path=$(tmux display-message -t "${session}:" -p -F '#{pane_current_path}' \
@@ -212,8 +213,8 @@ while IFS= read -r session; do
 
     branch=$(cd "$pane_path" && git rev-parse --abbrev-ref HEAD 2>/dev/null || true)
     if [[ -z "$branch" || "$branch" == "HEAD" ]]; then
-      prev=$(tmux show-option -t "$session" -qv @pr_icons 2>/dev/null || true)
-      [[ -n "$prev" ]] && tmux set-option -t "$session" @pr_icons "" 2>/dev/null || true
+      prev=$(tmux show-option -t "$target" -qv @pr_icons 2>/dev/null || true)
+      [[ -n "$prev" ]] && tmux set-option -t "$target" @pr_icons "" 2>/dev/null || true
       exit 0
     fi
 
@@ -223,12 +224,12 @@ while IFS= read -r session; do
     # Handle old cache format (no pipe) or non-numeric prefix
     [[ "$pr_number" =~ ^[0-9]+$ ]] || pr_number=""
 
-    prev=$(tmux show-option -t "$session" -qv @pr_icons 2>/dev/null || true)
-    [[ "$icons" != "$prev" ]] && tmux set-option -t "$session" @pr_icons "$icons" 2>/dev/null || true
+    prev=$(tmux show-option -t "$target" -qv @pr_icons 2>/dev/null || true)
+    [[ "$icons" != "$prev" ]] && tmux set-option -t "$target" @pr_icons "$icons" 2>/dev/null || true
 
     if [[ -n "$pr_number" ]]; then
       expected_prefix="${pr_number}: "
-      current_label=$(tmux show-option -t "$session" -qv @session_label 2>/dev/null || true)
+      current_label=$(tmux show-option -t "$target" -qv @session_label 2>/dev/null || true)
       if [[ "$current_label" != "${expected_prefix}"* ]]; then
         # The option holds `##` for a `#` (delta_tmux_text).
         base_label="${current_label//[#][#]/#}"
@@ -242,7 +243,8 @@ while IFS= read -r session; do
           [[ -z "$base_label" ]] && base_label="$session"
         fi
         (( ${#base_label} > 20 )) && base_label="${base_label:0:20}…"
-        tmux set-option -t "$session" @session_label "$(delta_tmux_text "${expected_prefix}${base_label}")" 2>/dev/null || true
+        tmux set-option -t "$target" @session_label \
+          "$(delta_tmux_arg "$(delta_tmux_text "${expected_prefix}${base_label}")")" 2>/dev/null || true
       fi
     fi
   ) &

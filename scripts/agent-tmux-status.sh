@@ -30,6 +30,7 @@
 [ -z "$TMUX" ] && exit 0
 dir=$(dirname "$(readlink -f "$0")")
 . "$dir/lib/agent-session.sh"
+. "$dir/lib/tmux-literal.sh"
 
 # read_payload <payload-argument> — which conversation this is, as
 # DELTA_AGENT_SESSION_ID, and what it reports, as DELTA_AGENT_EVENT. pi and
@@ -99,6 +100,7 @@ case "$1" in
   *) exit 0 ;;
 esac
 session=$(tmux display-message -p '#S' 2>/dev/null) || exit 0
+session=$(delta_tmux_arg "$session")
 
 # show <set|notify|clear> — write the state to the session and the pane.
 show() {

@@ -10,6 +10,8 @@
 #
 # Sourced by tmux-apex.sh, which has SELF, apex-state.sh and apex-authority.sh.
 
+source "${${(%):-%x}:A:h}/tmux-literal.sh"
+
 # _apex_confirm_marker <repo-key> — holds the pid of the repo's open popup.
 _apex_confirm_marker() {
 	local -a sum=($(print -rn -- "$1" | cksum))
@@ -174,7 +176,7 @@ apex_confirm_popup() {
 	local -a f
 	local -i cols rows i
 
-	for line in ${(f)"$(tmux list-clients -t "=$session" -F '#{client_activity} #{client_control_mode} #{client_readonly} #{client_width} #{client_height} #{client_name}' 2>/dev/null | sort -rn)"}; do
+	for line in ${(f)"$(tmux list-clients -t "$(delta_tmux_arg "=$session")" -F '#{client_activity} #{client_control_mode} #{client_readonly} #{client_width} #{client_height} #{client_name}' 2>/dev/null | sort -rn)"}; do
 		f=(${=line})
 		(( ${#f} >= 6 )) && [[ $f[2] == 0 && $f[3] == 0 ]] || continue
 		client=$f[6] cols=$f[4] rows=$f[5]

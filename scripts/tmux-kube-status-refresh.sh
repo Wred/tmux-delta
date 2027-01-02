@@ -10,7 +10,7 @@
 
 set -u
 
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-quote.sh"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-literal.sh"
 
 pane_path=$(tmux display-message -p -F '#{pane_current_path}' 2>/dev/null || true)
 [[ -n "${pane_path:-}" && -d "$pane_path" ]] || pane_path="$HOME"
@@ -89,9 +89,8 @@ if [[ "$state" == "error" ]]; then
   exit 0
 fi
 
-# In the status line `#[...]` is a style and `##` is a `#`.
-context=${context//[#]/##}
-namespace=${namespace//[#]/##}
+context=$(delta_tmux_text "$context")
+namespace=$(delta_tmux_text "$namespace")
 
 # Only update the cache (and trigger a redraw) when something actually changed.
 if [[ "$context" != "$prev_context" || "$namespace" != "$prev_namespace" ]]; then

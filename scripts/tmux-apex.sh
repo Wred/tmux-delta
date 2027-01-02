@@ -67,7 +67,6 @@ source "${SCRIPTS}/lib/apex-profiles.sh"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/agent-default.sh"
 source "${SCRIPTS}/lib/session-mark.sh"
-source "${SCRIPTS}/lib/tmux-quote.sh"
 source "${SCRIPTS}/lib/agent-session.sh"
 source "${SCRIPTS}/lib/claude-box.sh"
 source "${SCRIPTS}/lib/claude-waiting.sh"
@@ -120,20 +119,20 @@ _sopt() {
 	if _is_member "$1"; then
 		tmux show-option -p -t "$(_member_pane "$1")" -qv "$2" 2>/dev/null
 	else
-		tmux show-option -t "$1" -qv "$2" 2>/dev/null
+		tmux show-option -t "$(delta_tmux_arg "$1")" -qv "$2" 2>/dev/null
 	fi
 }
 
 _sset() {
 	local target="$1" key="$2" val="$3"
 	if _is_member "$target"; then
-		tmux set-option -p -t "$(_member_pane "$target")" "$key" "$val"
+		tmux set-option -p -t "$(_member_pane "$target")" "$key" "$(delta_tmux_arg "$val")"
 	else
-		tmux set-option -t "$target" "$key" "$val"
+		tmux set-option -t "$(delta_tmux_arg "$target")" "$key" "$(delta_tmux_arg "$val")"
 	fi
 }
 
-_session_alive() { tmux has-session -t="$1" 2>/dev/null; }
+_session_alive() { tmux has-session -t="$(delta_tmux_arg "$1")" 2>/dev/null; }
 
 # A member is alive as long as its pane still exists — the session it lives
 # in may host other members too, so session liveness alone isn't enough.
@@ -1506,7 +1505,7 @@ _send_to_pane() {
 		fi
 	fi
 
-	tmux send-keys -t "$pane" -l -- "$text" || return 1
+	tmux send-keys -t "$pane" -l -- "$(delta_tmux_arg "$text")" || return 1
 	sleep 0.2
 	# A working agent can raise a dialog at any moment, this one included.
 	_pane_refuses "$pane" "$agent" && return 2
@@ -1604,7 +1603,7 @@ _send_to_pane() {
 		fi
 		# A dialog that replaced the box meanwhile reads as cleared.
 		_pane_refuses "$pane" "$agent" && return 2
-		tmux send-keys -t "$pane" -l -- "$text" || return 1
+		tmux send-keys -t "$pane" -l -- "$(delta_tmux_arg "$text")" || return 1
 		# Hazard 2 applies to the retype exactly as it does to the first
 		# send: without this gap every retry fires its Enter mid-paste, and
 		# the retry loop is systematically less likely to land than the
@@ -2251,11 +2250,11 @@ _cmd_init() {
 		done
 	fi
 
-	tmux set-option -t "$session" @apex_role manager
-	tmux set-option -t "$session" @apex_repo "$main"
+	tmux set-option -t "$(delta_tmux_arg "$session")" @apex_role manager
+	tmux set-option -t "$(delta_tmux_arg "$session")" @apex_repo "$(delta_tmux_arg "$main")"
 	# When init is run by the manager agent itself, $TMUX_PANE is that agent's
 	# pane — the most reliable way to learn where to deliver pings.
-	[[ -n $TMUX_PANE ]] && tmux set-option -t "$session" @agent_pane "$TMUX_PANE"
+	[[ -n $TMUX_PANE ]] && tmux set-option -t "$(delta_tmux_arg "$session")" @agent_pane "$TMUX_PANE"
 
 	apex_init_dirs "$session"
 	# Which agent is managing, and which of its conversations: whatever
@@ -2333,8 +2332,8 @@ _cmd_stop() {
 	local session
 	session=$(_cur_session) || _die "not inside tmux"
 	[[ $(_sopt "$session" @apex_role) == manager ]] || _die "this session is not an apex manager"
-	tmux set-option -u -t "$session" @apex_role 2>/dev/null
-	tmux set-option -u -t "$session" @apex_repo 2>/dev/null
+	tmux set-option -u -t "$(delta_tmux_arg "$session")" @apex_role 2>/dev/null
+	tmux set-option -u -t "$(delta_tmux_arg "$session")" @apex_repo 2>/dev/null
 	_apex_watch_stop "$session" >/dev/null 2>&1 || true
 	apex_event "$session" "$(jq -nc '{event:"manager-stop"}')"
 	tmux refresh-client -S 2>/dev/null
@@ -2386,8 +2385,8 @@ _cmd_stop() {
 # the watcher is too. Fine for a restart; revisit if two agents share a pane.
 _apex_manager_expire() {
 	local session="$1"
-	tmux set-option -u -t "$session" @apex_role 2>/dev/null
-	tmux set-option -u -t "$session" @apex_repo 2>/dev/null
+	tmux set-option -u -t "$(delta_tmux_arg "$session")" @apex_role 2>/dev/null
+	tmux set-option -u -t "$(delta_tmux_arg "$session")" @apex_repo 2>/dev/null
 	_apex_watch_stop "$session" >/dev/null 2>&1 || true
 	apex_event "$session" "$(jq -nc '{event:"manager-stop", reason:"agent-session-changed"}')"
 	tmux refresh-client -S 2>/dev/null
@@ -2456,7 +2455,7 @@ _apex_manager_adopt_pane() {
 	[[ -n $pane && -n $agent ]] || return 0
 	[[ -n $(tmux show-option -p -t "$pane" -qv @apex_role 2>/dev/null) ]] && return 0
 	[[ $(_sopt "$session" @agent_pane) == "$pane" ]] && return 0
-	tmux set-option -t "$session" @agent_pane "$pane" 2>/dev/null
+	tmux set-option -t "$(delta_tmux_arg "$session")" @agent_pane "$pane" 2>/dev/null
 	local f; f=$(apex_file "$session")
 	[[ -f $f ]] && apex_write_atomic "$f" "$(jq -c --arg p "$pane" '.agent_pane = $p' "$f" 2>/dev/null)" \
 		2>/dev/null || true
@@ -2507,7 +2506,7 @@ _apex_member_back() {
 	for opt in @agent_working @agent_needs_attention @agent_prompt; do
 		tmux set-option -u -p -t "${member#*:}" "$opt" 2>/dev/null || true
 	done
-	tmux set-option -u -t "${member%%:*}" @agent_needs_attention 2>/dev/null || true
+	tmux set-option -u -t "$(delta_tmux_arg "${member%%:*}")" @agent_needs_attention 2>/dev/null || true
 	_refresh_agent_icons "${member%%:*}"
 }
 
@@ -2675,8 +2674,8 @@ _cmd_relink() {
 		if [[ ( $last == manager-init ||
 		        ( $last == manager-stop:agent-session-changed && -n $agent && $agent == "$stored" ) ) &&
 		      ( -z $repo || $repo == "$(_main_tree "$PWD")" ) ]]; then
-			tmux set-option -t "$session" @apex_role manager
-			[[ -n $repo ]] && tmux set-option -t "$session" @apex_repo "$repo"
+			tmux set-option -t "$(delta_tmux_arg "$session")" @apex_role manager
+			[[ -n $repo ]] && tmux set-option -t "$(delta_tmux_arg "$session")" @apex_repo "$(delta_tmux_arg "$repo")"
 			# A revived role is live again, so a later /clear can expire it.
 			[[ $last == manager-init ]] ||
 				apex_event "$session" "$(jq -nc --arg s "$session" '{event:"manager-init", session:$s, reason:"agent-session-resumed"}')"
@@ -2742,7 +2741,7 @@ _cmd_relink() {
 		# No role to give, but the pane still says whose it is, so that `recover`
 		# and `reap` do not take the member for dead (_member_alive_elsewhere).
 		tmux set-option -p -t "$pane" @apex_member "$old_key"
-		tmux set-option -p -t "$pane" @apex_session "$manager"
+		tmux set-option -p -t "$pane" @apex_session "$(delta_tmux_arg "$manager")"
 		print -ru2 -- "tmux-apex: relink: could not read $f, so this pane was not linked to it"
 		return 1
 	fi
@@ -2764,7 +2763,7 @@ _cmd_relink() {
 	# its record has until it is moved (_apex_pane_member), and from then on the note
 	# there leads here.
 	tmux set-option -p -t "$pane" @apex_member "$old_key"
-	tmux set-option -p -t "$pane" @apex_session "$manager"
+	tmux set-option -p -t "$pane" @apex_session "$(delta_tmux_arg "$manager")"
 	tmux set-option -p -t "$pane" @apex_role "$role"
 	[[ -n $task ]] && tmux set-option -p -t "$pane" @apex_task "$task"
 
@@ -2976,10 +2975,12 @@ _cmd_spawn() {
 	if [[ -n $issue ]]; then
 		out=$("${SCRIPTS}/tmux-picker.sh" --spawn-issue "$issue" "$mode" "$switch" "${envs[@]}") || _die "spawn failed"
 	else
-		local branch
-		branch=$(gh pr view "$review_pr" --json headRefName --jq .headRefName 2>/dev/null)
+		local found branch
+		found=$(gh pr view "$review_pr" --json number,headRefName --jq '"\(.number)\t\(.headRefName)"' 2>/dev/null)
+		branch=${found#*$'\t'}
 		[[ -z $branch ]] && _die "spawn: could not resolve branch for PR #$review_pr"
-		out=$("${SCRIPTS}/tmux-picker.sh" --spawn-pr-review "$branch" "$switch" "${envs[@]}") || _die "spawn failed"
+		# With the number, as a branch of digits would pass for one.
+		out=$("${SCRIPTS}/tmux-picker.sh" --spawn-pr-review "$branch" "$switch" "CODING_AGENT_PR=${found%%$'\t'*}" "${envs[@]}") || _die "spawn failed"
 	fi
 
 	local line session worktree
@@ -3030,7 +3031,7 @@ _cmd_register_member() {
 	# The key first: from @apex_session on, the pane is asked whose it is.
 	tmux set-option -p -t "$pane_id" @apex_member "$member"
 	tmux set-option -p -t "$pane_id" @apex_role "${role:-worker}"
-	tmux set-option -p -t "$pane_id" @apex_session "$manager"
+	tmux set-option -p -t "$pane_id" @apex_session "$(delta_tmux_arg "$manager")"
 	[[ -n $task ]] && tmux set-option -p -t "$pane_id" @apex_task "$task"
 
 	# Pane ids are recycled: a restarted tmux server hands out %0, %1, … again,
@@ -5822,8 +5823,8 @@ _cmd_status() {
 			[[ $(apex_member_get "$manager" "${r%%$'\t'*}" agent) == codex && ${r#*$'\t'} != '[apex from:'* ]] \
 				&& kept+=("${r%%$'\t'*}")
 		done
-		(( ${#kept} )) && print "  Not so for codex: 'send' leaves the box of ${(j:, :)kept} alone and types nothing" \
-			"\n  until someone has cleared it in the pane."
+		(( ${#kept} )) && print -rl -- "  Not so for codex: 'send' leaves the box of ${(j:, :)kept} alone and types nothing" \
+			"  until someone has cleared it in the pane."
 	fi
 
 	# The reason alone says which of the three situations a member is in; the
@@ -7215,7 +7216,7 @@ _cmd_reap() {
 			for id in $(_worktree_sessions "$wt"); do
 				why=$(_session_stays "$id" "$wt" "$tasks[$wt]" $going)
 				[[ -z $why ]] \
-					|| print "  Session $(tmux display-message -p -t "$id" '#S') would stay open: $why."
+					|| print -r -- "  Session $(tmux display-message -p -t "$id" '#S') would stay open: $why."
 			done
 		done
 		print "\n${#done_members} member(s) finished. Re-run with --yes to remove their worktrees and sessions."
@@ -7328,7 +7329,7 @@ _cmd_reap() {
 				name=$(tmux display-message -p -t "$id" '#S')
 				print -r -- "  Left session $name open: $why."
 				[[ $why == "it is the manager's" ]] \
-					|| print -r -- "  Once you are done with it: tmux kill-session -t ${(qq):-=$name}"
+					|| print -r -- "  Once you are done with it: tmux kill-session -t ${(qq)$(delta_tmux_arg "=$name")}"
 			else
 				tmux kill-session -t "$id" 2>/dev/null || true
 			fi
@@ -7745,7 +7746,7 @@ _cmd_recover() {
 		system=$(delta_managed_prompt "$role" "$manager")
 		prompt=$(delta_task_prompt "$issue" "$pr" "$mode" "$agent")
 		inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$wt" "$adapter" "$sid" 1)
-		pane=$(tmux split-window -t "$session" -h -p $pct -c "$(delta_tmux_literal "$wt")" -P -F '#{pane_id}' \
+		pane=$(tmux split-window -t "$(delta_tmux_arg "$session")" -h -p $pct -c "$(delta_tmux_literal "$wt")" -P -F '#{pane_id}' \
 			direnv exec "$(delta_tmux_arg "$wt")" zsh -ic "$inner" 2>/dev/null)
 		if [[ -z $pane ]]; then
 			print -ru2 -- "recover: could not create an agent pane in '$session'"
@@ -7774,7 +7775,7 @@ _cmd_recover() {
 			continue
 		fi
 		# Only now, with the pane there to stay.
-		tmux set-option -t "$session" @agent_pane "$pane" 2>/dev/null
+		tmux set-option -t "$(delta_tmux_arg "$session")" @agent_pane "$pane" 2>/dev/null
 		# The old pane keeps its scrollback but stops being the member.
 		[[ -n $exited ]] && _apex_pane_release "$exited"
 		[[ -z ${_APEX_SET_ASIDE[$new_key]:-} ]] \
@@ -8047,7 +8048,7 @@ _apex_watch_save() {
 _apex_client_activity() {
 	local manager="$1" pane="$2" c t best=""
 	[[ -n $pane ]] || return 0
-	for c in ${(f)"$(tmux list-clients -t "=$manager" -F '#{client_name}' 2>/dev/null)"}; do
+	for c in ${(f)"$(tmux list-clients -t "$(delta_tmux_arg "=$manager")" -F '#{client_name}' 2>/dev/null)"}; do
 		[[ -n $c ]] || continue
 		[[ $(tmux display-message -p -c "$c" '#{pane_id}' 2>/dev/null) == "$pane" ]] || continue
 		t=$(tmux display-message -p -c "$c" '#{client_activity}' 2>/dev/null)
@@ -8285,7 +8286,7 @@ _apex_watch_blocked() {
 	_apex_watch_save "$manager" "$(jq -nc --arg w "$why" '{blocked_why:$w}')" || true
 	(( now - since >= _APEX_BLOCKED_TELL_SECS )) || return 0
 	[[ -z $(_apex_watch_state "$manager" blocked_told) ]] || return 0
-	for c in ${(f)"$(tmux list-clients -t "=$manager" -F '#{client_name}' 2>/dev/null)"}; do
+	for c in ${(f)"$(tmux list-clients -t "$(delta_tmux_arg "=$manager")" -F '#{client_name}' 2>/dev/null)"}; do
 		tmux display-message -c "$c" -d 15000 \
 			"apex: events cannot be delivered to this manager, see 'tmux-apex.sh doctor'" \
 			2>/dev/null && told=1
@@ -8767,7 +8768,7 @@ _cmd_watch() {
 		sleep "$APEX_WATCH_INTERVAL" || break
 		# Stop when the manager goes away or steps out of apex mode, so `stop`
 		# and a killed session both retire the watcher without extra plumbing.
-		tmux has-session -t "=$manager" 2>/dev/null || break
+		tmux has-session -t "$(delta_tmux_arg "=$manager")" 2>/dev/null || break
 		[[ $(_sopt "$manager" @apex_role) == manager ]] || break
 		_apex_watch_reload "$manager"
 		_apex_watch_tick "$manager" >/dev/null 2>&1 || true

@@ -30,9 +30,7 @@ if [[ -z $issues_json || $issues_json == "[]" ]]; then
 	exit 0
 fi
 
-# What somebody else wrote is one line, with no control sequences in it.
-formatted=$(print -r -- "$issues_json" | jq -r '
-  def clean: (. // "") | gsub("\\p{Cc}+"; " ");
+formatted=$(print -r -- "$issues_json" | jq -r "$DELTA_JQ_CLEAN"'
   .[] |
   (.labels | map(.name | clean) | join(",")) as $labels |
   (.assignees | map("@" + .login | clean) | join(",")) as $assignees |

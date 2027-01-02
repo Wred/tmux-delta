@@ -21,17 +21,20 @@ SELF=${0:A}
 # Idempotency: skip if window already has >1 pane
 (( $(tmux list-panes 2>/dev/null | wc -l) > 1 )) && exit 0
 
+source "${SELF:h}/lib/tmux-literal.sh"
+
 # Read session context from tmux env
 session=$(tmux display-message -p '#S')
-issue=$(tmux show-environment -t "$session" CODING_AGENT_ISSUE 2>/dev/null | cut -d= -f2-)
-pr=$(tmux show-environment -t "$session" CODING_AGENT_PR 2>/dev/null | cut -d= -f2-)
-mode=$(tmux show-environment -t "$session" CODING_AGENT_MODE 2>/dev/null | cut -d= -f2-)
+target=$(delta_tmux_arg "$session")
+issue=$(tmux show-environment -t "$target" CODING_AGENT_ISSUE 2>/dev/null | cut -d= -f2-)
+pr=$(tmux show-environment -t "$target" CODING_AGENT_PR 2>/dev/null | cut -d= -f2-)
+mode=$(tmux show-environment -t "$target" CODING_AGENT_MODE 2>/dev/null | cut -d= -f2-)
 # Apex mode: per-spawn agent configuration set by tmux-apex.sh.
-agent_model=$(tmux show-environment -t "$session" CODING_AGENT_MODEL 2>/dev/null | cut -d= -f2-)
-agent_perm=$(tmux show-environment -t "$session" CODING_AGENT_PERMISSION_MODE 2>/dev/null | cut -d= -f2-)
-agent_role=$(tmux show-environment -t "$session" CODING_AGENT_ROLE 2>/dev/null | cut -d= -f2-)
-apex_session=$(tmux show-environment -t "$session" CODING_AGENT_APEX_SESSION 2>/dev/null | cut -d= -f2-)
-coding_agent=$(tmux show-environment -t "$session" CODING_AGENT 2>/dev/null | cut -d= -f2-)
+agent_model=$(tmux show-environment -t "$target" CODING_AGENT_MODEL 2>/dev/null | cut -d= -f2-)
+agent_perm=$(tmux show-environment -t "$target" CODING_AGENT_PERMISSION_MODE 2>/dev/null | cut -d= -f2-)
+agent_role=$(tmux show-environment -t "$target" CODING_AGENT_ROLE 2>/dev/null | cut -d= -f2-)
+apex_session=$(tmux show-environment -t "$target" CODING_AGENT_APEX_SESSION 2>/dev/null | cut -d= -f2-)
+coding_agent=$(tmux show-environment -t "$target" CODING_AGENT 2>/dev/null | cut -d= -f2-)
 
 # A session should only ever carry one of these. It can end up carrying both
 # when a session name is reused for a second task (the picker sets its own env
@@ -50,7 +53,6 @@ fi
 # rebuild this exact launch — see lib/agent-prompts.sh.
 source "${SELF:h}/lib/agent-prompts.sh"
 source "${SELF:h}/lib/agent-default.sh"
-source "${SELF:h}/lib/tmux-literal.sh"
 
 # Managed-worker instructions, when this session was spawned by an apex manager.
 local managed_prompt
@@ -89,7 +91,6 @@ prompt=$(delta_task_prompt "$issue" "$pr" "$mode" "$resolved_agent")
 # inside the pane, so adapter selection has to happen there too.
 local adapter="${SELF:h}/lib/agent-adapter.sh"
 source "${SELF:h}/lib/agent-launch.sh"
-source "${SELF:h}/lib/tmux-quote.sh"
 local inner
 # The trailing arguments are the resume id (never used here — this is a fresh
 # session) and the managed marker. The marker is derived from
@@ -105,7 +106,7 @@ local agent_pane
 agent_pane=$(tmux split-window -h -p $DELTA_AGENT_PANE_PCT_NEW \
 	-c "$(delta_tmux_literal "$project_dir")" -P -F '#{pane_id}' \
 	direnv exec "$(delta_tmux_arg "$project_dir")" zsh -ic "$inner")
-[[ -n $agent_pane ]] && tmux set-option -t "$session" @agent_pane "$agent_pane"
+[[ -n $agent_pane ]] && tmux set-option -t "$target" @agent_pane "$agent_pane"
 
 # Register this pane with apex (member identity is session:pane_id) if this
 # spawn came from tmux-apex.sh, not a plain human `o`pen. A member's own task

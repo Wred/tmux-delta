@@ -16,7 +16,7 @@ set -u
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/worktree.sh"
-source "${SCRIPTS}/lib/tmux-quote.sh"
+source "${SCRIPTS}/lib/tmux-literal.sh"
 
 ICON_GITHUB=$'\xef\x82\x9b'   # U+F09B  nf-fa-github
 ICON_GITLAB=$'\xef\x8a\x96'   # U+F296  nf-fa-gitlab
@@ -37,16 +37,19 @@ if [[ -n "$branch" ]]; then
   # HTTPS: https://host/path    → scheme=https, host=host
   if [[ "$remote_url" == git@* ]]; then
     scheme="https"
-    hostname="${remote_url#git@}"; hostname="${hostname%%:*}"
+    authority="${remote_url#git@}"; authority="${authority%%:*}"
   elif [[ "$remote_url" == http://* ]]; then
     scheme="http"
-    hostname="${remote_url#http://}"; hostname="${hostname%%/*}"
+    authority="${remote_url#http://}"; authority="${authority%%/*}"
   elif [[ "$remote_url" == https://* ]]; then
     scheme="https"
-    hostname="${remote_url#https://}"; hostname="${hostname%%/*}"
+    authority="${remote_url#https://}"; authority="${authority%%/*}"
   else
-    scheme="https"; hostname=""
+    scheme="https"; authority=""
   fi
+  # A URL can hold a user and a password. They are no part of the host's name, and
+  # must not get into the name of its cache file.
+  hostname="${authority##*@}"
 
   # Fast path: well-known hostnames and explicit env var lists
   icon=""
@@ -72,7 +75,7 @@ if [[ -n "$branch" ]]; then
       cached_service=$(cat "$cache_file")
     else
       cached_service="generic"
-      base="${scheme}://${hostname}"
+      base="${scheme}://${authority}"
       if curl -sf --max-time 3 "${base}/api/v3/meta" 2>/dev/null \
           | grep -qE '"github_services_sha"|"installed_version"'; then
         cached_service="github"
@@ -122,8 +125,8 @@ if [[ -n "$branch" ]] && command -v gh >/dev/null 2>&1 && command -v jq >/dev/nu
   if [[ -f $(pr_cache_file "$pane_path" "$branch") ]]; then
     cached=$(pr_cache_read "$pane_path" "$branch")
     pr_number=$(printf '%s' "$cached" | jq -r '.pr_number // empty')
-    pr_title=$(printf '%s' "$cached" | jq -r '.title // empty')
-    pr_author=$(printf '%s' "$cached" | jq -r '.author // empty')
+    pr_title=$(printf '%s' "$cached" | jq -r "$DELTA_JQ_CLEAN"'.title | clean')
+    pr_author=$(printf '%s' "$cached" | jq -r "$DELTA_JQ_CLEAN"'.author | clean')
   else
     # Cache miss: tmux-pr-status-refresh.sh is the primary writer, but
     # do a minimal one-off fetch so a brand-new session isn't left blank.
@@ -132,9 +135,9 @@ if [[ -n "$branch" ]] && command -v gh >/dev/null 2>&1 && command -v jq >/dev/nu
     pr_json=$(cd "$pane_path" && gh pr view --json number,title,url,author 2>/dev/null || true)
     if [[ -n "$pr_json" ]]; then
       pr_number=$(printf '%s' "$pr_json" | jq -r '.number // empty')
-      pr_title=$(printf '%s' "$pr_json" | jq -r '.title // empty')
+      pr_title=$(printf '%s' "$pr_json" | jq -r "$DELTA_JQ_CLEAN"'.title | clean')
       pr_url=$(printf '%s' "$pr_json" | jq -r '.url // empty')
-      pr_author=$(printf '%s' "$pr_json" | jq -r '.author.login // empty')
+      pr_author=$(printf '%s' "$pr_json" | jq -r "$DELTA_JQ_CLEAN"'.author.login | clean')
     fi
     pr_cache_write "$pane_path" "$branch" "$(jq -n \
       --argjson pr_number "${pr_number:-null}" \
@@ -163,16 +166,15 @@ else
   fi
 fi
 
-current_session=$(tmux display-message -p '#S' 2>/dev/null || true)
+current_session=$(delta_tmux_arg "$(tmux display-message -p '#S' 2>/dev/null || true)")
 prev_session_type=""
 [[ -n "$current_session" ]] && prev_session_type=$(tmux show-option -t "$current_session" -qv @session_type 2>/dev/null || true)
 
-# In the status line `#[...]` is a style and `##` is a `#`. Before the comparison
-# below, since the options hold them like this too.
-branch=${branch//[#]/##}
-repo=${repo//[#]/##}
-pr_title=${pr_title//[#]/##}
-pr_author=${pr_author//[#]/##}
+# Before the comparison below, since the options hold them like this too.
+branch=$(delta_tmux_text "$branch")
+repo=$(delta_tmux_text "$repo")
+pr_title=$(delta_tmux_text "$pr_title")
+pr_author=$(delta_tmux_text "$pr_author")
 
 prev_branch=$(tmux show-option -gqv @git_branch_cache)
 prev_icon=$(tmux show-option -gqv @git_icon_cache)

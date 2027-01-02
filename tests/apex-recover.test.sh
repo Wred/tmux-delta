@@ -804,7 +804,7 @@ print "\napex spawn into an existing session"
 cat > "$BIN/gh" <<'EOF'
 #!/bin/sh
 case "$*" in
-	*"pr view"*number*) echo 43 ;;
+	*"pr list"*number*) echo 43 ;;
 	*) echo "" ;;
 esac
 EOF

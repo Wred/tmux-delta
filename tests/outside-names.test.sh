@@ -45,7 +45,7 @@ T=${T:A}
 [[ $T == ${TMPDIR:A}/on.?????? ]] || exit 1
 cd "$T" || exit 1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-export XDG_CACHE_HOME=$T/cache
+export XDG_CACHE_HOME=$T/cache LC_ALL=C.UTF-8
 # Without these zsh -i can wait for an answer in a pane: it asks a new user
 # questions, and Ubuntu's /etc/zsh/zshrc asks about folders others can write to.
 : >"$HOME/.zshrc"
@@ -53,11 +53,16 @@ print 'skip_global_compinit=1' >"$HOME/.zshenv"
 
 # What git takes in a branch name, and what a folder can be called as well.
 RUNS='$(>hit-a)`>hit-b`&>hit-c&;>hit-d;|'
-BRANCH="feat/-x'\"${RUNS}{}#1"
-REPO="$T/r e'p\"o ${RUNS}"
-ESC=$'\e'
-# A title with all of that, a control sequence, and lines that look like rows.
-TITLE="Fix \"it\" \\ and \\\" \\n \\\\ 'so' ${RUNS} #[fg=red]#(>hit-e)#{pid} ${ESC}[31mred${ESC}]0;t"$'\a'"	wt:/	x"$'\n'"issue:999	#999  more;"
+# What tmux replaces or runs in an argument that it expands. In lower case, as
+# `gwta` makes a branch that way.
+FORMATS='#(>hit-f)#h#{pid}'
+BRANCH="feat/-x'\"${RUNS}{}${FORMATS}#1"
+REPO="$T/r e'p\"o ${RUNS}${FORMATS}"
+# U+009B, which a terminal can take for ESC [. git and tmux let it through.
+ESC=$'\e' C1=$'\302\233'
+AUTHOR="me#[reverse]${C1}31m;"
+# A title with all of that, control sequences, and lines that look like rows.
+TITLE="Fix \"it\" \\ and \\\" \\n \\\\ 'so' ${RUNS} #[fg=red]#(>hit-e)#{pid} ${ESC}[31mred${C1}31m${ESC}]0;t"$'\a'"	wt:/	x"$'\n'"issue:999	#999  more;"
 
 # ─── a tmux server of our own, and the stubs ──────────────────────────────────
 REAL_TMUX=$(whence -p tmux)
@@ -65,24 +70,45 @@ mkdir -p "$T/bin" "$T/gh"
 cat >"$T/bin/tmux" <<EOF
 #!/bin/sh
 case "\$1" in switch-client | attach-session) exit 0 ;; esac
+[ "\$1" != set-option ] || [ ! -f '$T/set-log' ] || printf '%s\n' "\$*" >>'$T/set-log'
 exec '$REAL_TMUX' -S '$T/sock' "\$@"
 EOF
-# Answers with a file from gh/, and puts what it was asked in gh.log.
-cat >"$T/bin/gh" <<EOF
+# Answers with a file from gh/, and puts what it was asked in gh.log. One pull
+# request is found as the real gh does it: `pr view` takes digits for a number, and
+# leaves out forks when it goes by a branch; `pr list --head` does neither.
+export ON_GH=$T/gh
+cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env zsh
-print -r -- "\${(qq)@}" >>'$T/gh.log'
-case "\$*" in
+print -r -- "${(qq)@}" >>"$ON_GH.log"
+pick=.
+case "$*" in
 	'auth status'*) exit 0 ;;
 	*linkedPullRequests*) f=linked ;;
 	'issue list'*) f=issues ;;
-	'pr list'*)    f=prs ;;
 	'issue view'*) f=issue ;;
-	'pr view'*)    f=pr ;;
+	'pr list'*)
+		f=prs sel=${${(M)@:#--head=*}#--head=}
+		[[ -z $sel ]] || f=all pick='map(select(.headRefName == $sel))' ;;
+	'pr view'*)
+		f=pr sel=
+		a=("${@[3,-1]}")
+		while (( $#a )); do
+			case $a[1] in
+				--json | --jq) shift 2 a ;;
+				--) sel=$a[2]; break ;;
+				*) sel=$a[1]; shift a ;;
+			esac
+		done
+		[[ $sel != <-> ]] || f=all pick='.[] | select(.number == ($sel | tonumber))'
+		[[ -z $sel || $sel == <-> ]] \
+			|| f=all pick='map(select(.headRefName == $sel and (.isCrossRepository | not)))[0] // empty' ;;
 	*) exit 1 ;;
 esac
-i=\${@[(I)--jq]}
-(( i )) && exec jq -r "\${@[i+1]}" "$T/gh/\$f"
-exec cat "$T/gh/\$f"
+i=${@[(I)--jq]}
+out=$(jq -r --arg sel "${sel:-}" "$pick" "$ON_GH/$f")
+[[ -n $out ]] || { print -u2 'no pull requests found'; exit 1 }
+(( ! i )) || out=$(jq -r "${@[i+1]}" <<<"$out")
+print -r -- "$out"
 EOF
 # Answers with the file fzf-out, if there is one. Else presses enter on a row, as
 # fzf does it: the key, quoted for sh, goes into the command that the picker's
@@ -148,13 +174,20 @@ git check-ref-format "refs/heads/$BRANCH" && ok "git takes the branch name used 
 jq -n --arg t "$TITLE" --arg b "$BRANCH" '
 	[{number:7, title:$t, labels:[{name:$t}], assignees:[{login:"me"}]},
 	 {number:8, title:"plain", labels:[], assignees:[]}]' >"$T/gh/issues"
-jq -n --arg t "$TITLE" --arg b "$BRANCH" '
-	[{number:41, title:$t, headRefName:$b, author:{login:"me"}, isDraft:false, reviewDecision:"",
+jq -n --arg t "$TITLE" --arg b "$BRANCH" --arg a "$AUTHOR" '
+	[{number:41, title:$t, headRefName:$b, author:{login:$a}, isDraft:false, reviewDecision:"",
 	  statusCheckRollup:[{__typename:"StatusContext", state:"SUCCESS"}], mergedAt:null},
 	 {number:42, title:"plain", headRefName:"plain", author:{login:"me"}, isDraft:false, reviewDecision:"",
 	  statusCheckRollup:[{__typename:"StatusContext", state:"SUCCESS"}], mergedAt:null}]' >"$T/gh/prs"
 jq '.[0]' "$T/gh/issues" >"$T/gh/issue"
 jq '.[0] + {url:"https://x/41", state:"OPEN"}' "$T/gh/prs" >"$T/gh/pr"
+C1_BRANCH="seq${C1}31m"
+jq --arg c1 "$C1_BRANCH" '
+	def pr(n; b): {number:n, headRefName:b, title:"t", state:"OPEN", isCrossRepository:false, url:"https://x/\(n)"};
+	map(. + {url:"https://x/\(.number)", state:"OPEN", isCrossRepository:false})
+	+ [pr(43; $c1), pr(45; "171"), pr(171; "other"), pr(46; "twice"), pr(47; "twice"), pr(49; "semi;"),
+	   pr(48; "forked") + {isCrossRepository:true}, pr(50; "old") + {state:"MERGED"}, pr(51; "old")]
+	' "$T/gh/prs" >"$T/gh/all"
 print '{"linkedPullRequests":[]}' >"$T/gh/linked"
 
 # ─── the lists ────────────────────────────────────────────────────────────────
@@ -175,6 +208,7 @@ out=$(picker --spawn-issue 7 autonomous no-switch "X_OUTSIDE=a;")
 has "under its branch" "Open the existing PR branch ($BRANCH) instead?" "$out"
 eq "its title is fit to print" "$'" "${$(controls "$out")%\'}"
 ISSUE_S=${(M)${(f)"$(tmux list-sessions -F '#{session_name}')"}:#*-issue-7}
+has "its own branch is named after its title" "-fix-it-and-n-so-hit-a" "$ISSUE_S"
 eq "what a spawn sets is set whole" "X_OUTSIDE=a;" "$(tmux show-environment -t "=$ISSUE_S:" X_OUTSIDE 2>&1)"
 tmux kill-session -t "=$ISSUE_S"
 print '{"linkedPullRequests":[]}' >"$T/gh/linked"
@@ -186,16 +220,39 @@ out=$(<"$T/fzf-in")
 eq "a row for each issue" $'7\n8' "$(print -r -- "$out" | cut -f1)"
 has "the title is as it was written" "Fix \"it\" \\ and \\\" \\n \\\\ 'so' $RUNS" "$out"
 eq "without control characters" "$'" "${$(controls "$out")%\'}"
+print -r -- $'\n9\tx' >"$T/fzf-out"
+"$SCRIPTS/tmux-issue.sh" </dev/null >/dev/null 2>&1
+out=${(M)${(f)"$(tmux list-sessions -F '#{session_name}')"}:#*-issue-9}
+has "the branch of one is named after its title" "-fix-it-and-n-so-hit-a" "$out"
+[[ -z $out ]] || tmux kill-session -t "=$out:"
 rm -f "${T:?}/fzf-out"
 
 print "\na branch that begins with a dash"
 : >"$T/gh.log"
 picker --spawn-pr-review -x no-switch >/dev/null
-has "a review asks gh for it as a branch" "'--' '-x'" "$(<"$T/gh.log")"
+has "a review asks gh for it as a branch" "'--head=-x'" "$(<"$T/gh.log")"
 : >"$T/gh.log"
 print -r -- $'browse\npr:-x' >"$T/fzf-out"
 ( unset SSH_CONNECTION SSH_TTY; DISPLAY=:0 picker >/dev/null )
-has "and so does opening it in the browser" "'--' '-x'" "$(<"$T/gh.log")"
+has "and so does opening it in the browser" "'--head=-x'" "$(<"$T/gh.log")"
+
+print "\nthe pull request of a branch"
+# reviewed <branch> — the PR that a review of it, from the picker, is for.
+reviewed() {
+	local s="=${REPO:t}-$1:"
+	picker --spawn-pr-review "$1" no-switch >/dev/null
+	tmux show-environment -t "$s" CODING_AGENT_PR 2>&1
+	tmux kill-session -t "$s" 2>/dev/null
+}
+eq "of digits: not the one with that number" "CODING_AGENT_PR=45" "$(reviewed 171)"
+eq "that had another before: the open one" "CODING_AGENT_PR=51" "$(reviewed old)"
+has "that has two: neither" "more than one pull request: 46, 47" "$(picker --spawn-pr-review twice no-switch)"
+has "that is a fork's: none" "no pull request found for branch 'forked'" "$(picker --spawn-pr-review forked no-switch)"
+eq "and no session for those" "" "${(M)${(f)"$(tmux list-sessions -F '#{session_name}')"}:#*-(twice|forked)}"
+print -r -- $'browse\npr:171' >"$T/fzf-out"
+( unset SSH_CONNECTION SSH_TTY; DISPLAY=:0 picker >/dev/null )
+await "$T/opened"
+eq "opened in the browser" "https://x/45" "$(cat "$T/opened" 2>&1)"
 rm -f "${T:?}/fzf-out"
 nothing_ran "the lists"
 
@@ -222,10 +279,17 @@ drawn() {
 value=$(tmux show-option -gqv @git_pr_title_cache)
 has "the title is drawn as it was written" "$RUNS #[fg=red]#(>hit-e)#{pid} " "$(drawn "$value")"
 [[ $value == *'more;' ]] && ok "up to its last character" || bad "up to its last character" "$value"
+eq "the author, without control characters" "${AUTHOR//$C1/ }" "$(drawn "$(tmux show-option -gqv @git_pr_author_cache)")"
+eq "the title has none either" "$'" "${$(controls "$value")%\'}"
 eq "the branch" "$BRANCH" "$(drawn "$(tmux show-option -gqv @git_branch_cache)")"
 eq "the repo" "${REPO:t}" "$(drawn "$(tmux show-option -gqv @git_repo_cache)")"
 label="41: ${S#${REPO:t}-}"
 eq "the session's label" "${label[1,24]}…" "$(drawn "$(tmux show-option -t "=$S:" -qv @session_label)")"
+: >"$T/set-log"
+tmux run-shell -t "=$S:" "'$SCRIPTS/tmux-git-status-refresh.sh'"
+tmux run-shell -t "=$S:" "'$SCRIPTS/tmux-pr-status-refresh.sh' --current"
+eq "the same again sets nothing" "" "$(<"$T/set-log")"
+rm -f "${T:?}/set-log"
 nothing_ran "the pills"
 
 print "\na folder and a context with a style in them"
@@ -244,11 +308,22 @@ eq "the kube namespace" 'ns#[reverse]##2;' "$(drawn "$(tmux show-option -gqv @ku
 git -C "$T/app" remote add origin 'git@../../outside:x/y'
 tmux run-shell -t "=$S2:" "'$SCRIPTS/tmux-git-status-refresh.sh'"
 eq "a host's name makes no path" "no" "$([[ -e $HOME/outside ]] && print yes || print no)"
-tmux kill-session -t "=$S2"
+# Also where the locale is not UTF-8.
+git -C "$T/app" checkout -q -b "$C1_BRANCH"
+git -C "$T/app" remote set-url origin 'https://someone:s3cret@git.example:8443/x/y'
+tmux run-shell -t "=$S2:" "LC_ALL=C '$SCRIPTS/tmux-git-status-refresh.sh'"
+eq "a control character in a branch becomes a space" "seq 31m" "$(tmux show-option -gqv @git_branch_cache)"
+eq "no password gets into the name of a file" ".._.._outside git.example_8443" "$(cd "$HOME/.cache/tmux-git-service" && print -r -- *(D))"
+LC_ALL=C zsh -c 'source "$1"; delta_session_label "$2" "$3"' _ "$SCRIPTS/lib/session-label.sh" "$S2" "$T/app"
+tmux rename-session -t "=$S2:" "app-$C1_BRANCH"
+S2="app-$C1_BRANCH"
+LC_ALL=C zsh -c 'source "$1"; delta_session_label "$2" "$3"' _ "$SCRIPTS/lib/session-label.sh" "$S2" "$T/app"
+eq "and one in a label" "seq 31m" "$(label)"
+tmux kill-session -t "=$S2:"
 
 print "\nan agent's pane"
 # Where the shell is dash, which does not know zsh's quotes for an ESC.
-d="$T/d${ESC}[31m \$(>hit-f)'\""
+d="$T/d${ESC}[31m \$(>hit-g)'\""
 mkdir "$d"
 tmux set-option -g default-shell /bin/sh
 rm -f "${T:?}/agent"
@@ -259,7 +334,7 @@ eq "is in its session's folder" "$d" "$(head -n 1 "$T/agent" 2>/dev/null)"
 rm -f "${T:?}/direnv-wrong"
 tmux kill-session -t "=odd"
 tmux set-option -g default-shell "$SHELL"
-print -r -- "$(sed -n '/^_copy_to_clipboard()/,/^}/p' "$SCRIPTS/tmux-picker.sh")"$'\n'"source '$SCRIPTS/lib/tmux-quote.sh'; _copy_to_clipboard 'https://x/a;'" >"$T/copy"
+print -r -- "$(sed -n '/^_copy_to_clipboard()/,/^}/p' "$SCRIPTS/tmux-picker.sh")"$'\n'"source '$SCRIPTS/lib/tmux-literal.sh'; _copy_to_clipboard 'https://x/a;'" >"$T/copy"
 tmux run-shell "zsh '$T/copy' || true"
 eq "a URL is copied whole" 'https://x/a;' "$(tmux show-buffer 2>&1)"
 nothing_ran "the panes"
@@ -267,10 +342,15 @@ nothing_ran "the panes"
 # ─── apex ─────────────────────────────────────────────────────────────────────
 print "\napex"
 cd "$REPO"
+# tmux ends a command at an argument that ends in `;`.
+MGR='mgr;'
+tmux rename-session -t mgr: 'mgr\;'
 # As `init` leaves it, without its watcher.
-tmux set-option -t mgr: @apex_role manager
-tmux set-option -t mgr: @apex_repo "$REPO"
-mkdir -p "$XDG_CACHE_HOME/tmux-delta/apex/mgr/members"
+tmux set-option -t "$MGR:" @apex_role manager
+tmux set-option -t "$MGR:" @apex_repo "$REPO"
+mkdir -p "$XDG_CACHE_HOME/tmux-delta/apex/$MGR/members"
+# The shell that a pane's command goes through, if it is one line, is dash here.
+tmux set-option -g default-shell /bin/sh
 rm -f "${T:?}/agent"
 out=$(apex spawn --issue 7 --agent claude --agent-flags bypassPermissions)
 await "$T/agent"
@@ -283,12 +363,30 @@ has "a reviewer for the PR gets a pane in its session" "Spawned monitor: $S:%" "
 eq "its agent runs in its worktree" "$WT" "$(head -n 1 "$T/agent" 2>/dev/null)"
 KEY=${${(M)${(f)out}:#Spawned*}#Spawned monitor: }
 # The commands a manager is given have to name the member when they are run.
-named() { local -a w=("${(@Q)${(z)1}}"); print -r -- "${w[3]:-}" }
+# named <text before the command> <text behind the member's name> <output>
+named() {
+	local -a w=("${(@Q)${(z)${3#*$1}%%$2*}}")
+	print -r -- "${w[-1]:-}"
+}
+# record <json> — put this in its record.
+record() {
+	zsh -c 'source "$1"; apex_member_merge "$2" "$3" "$4"' _ "$SCRIPTS/lib/apex-state.sh" "$MGR" "$KEY" "$1"
+}
 out=$(APEX_STARTING_STALE=0 apex pending)
-line=${(M)${(f)out}:#*session=$KEY *}
-eq "the manager is told how to write to it" "$KEY" "$(named "${${line#*either \'}%% <continue*}")"
+eq "the manager is told how to write to it" "$KEY" "$(named "either '" " <continue" "$out")"
+tmux set-option -p -t "${KEY##*:}" @agent_needs_attention 1
+record '{"status":"attention","seq":5,"pinged_seq":4}'
+eq "how to look at it" "$KEY" "$(named "look at it with '" "' before" "$(apex pending)")"
+print 'API Error: 500' >"$(tmux display-message -p -t "${KEY##*:}" '#{pane_tty}')"
+record '{"status":"attention","seq":6,"pinged_seq":5}'
+eq "how to have it go on" "$KEY" "$(named "carry on with '" " <continue" "$(apex pending)")"
+record '{"pair":"x:%99","pair_role":"reviewer","pair_round":3,"pair_max_rounds":3}'
+eq "how to resume its reviews" "$KEY" "$(named "Raise it: " " --max-rounds" "$(apex pair-resume "$KEY")")"
+record '{"pair":null,"pair_role":null}'
 # With no id it would be the manager's.
 tmux kill-pane -t "${${KEY##*:}:?no reviewer}"
+record '{"gone":1}'
+eq "how to bring it back" "$KEY" "$(named "may not have finished. '" "' shows" "$(apex pending)")"
 out=$(apex recover)
 has "a dead one is listed" "  $KEY  — role=monitor" "$out"
 rm -f "${T:?}/agent"
@@ -298,7 +396,76 @@ has "and brought back" "Recovered $S:%" "$out"
 eq "in its worktree" "$WT" "$(head -n 1 "$T/agent" 2>/dev/null)"
 [[ ! -e $T/direnv-wrong ]] && ok "direnv is given the folder whole" || bad "direnv is given the folder whole" "$(<"$T/direnv-wrong")"
 has "status names them" "$S" "$(apex status)"
+
+print "\na control character in a branch, which zsh quotes in a way dash does not know"
+picker --spawn-pr-review "$C1_BRANCH" no-switch >/dev/null
+await "$T/agent"
+rm -f "${T:?}/agent"
+out=$(apex spawn --review-pr 43 --role monitor --agent claude --agent-flags bypassPermissions)
+await "$T/agent"
+eq "the reviewer's pane is in its worktree" "$REPO-$C1_BRANCH" "$(head -n 1 "$T/agent" 2>/dev/null)"
+tmux kill-session -t "=${REPO:t}-$C1_BRANCH:"
+
+print "\na name that ends in a semicolon"
+# With another session that has the name without it, and without one.
+for other in "" "${REPO:t}-semi"; do
+	[[ -z $other ]] || tmux new-session -d -s "${other//\#/##}" -c "$T" /bin/sh
+	rm -f "${T:?}/agent"
+	out=$(apex spawn --review-pr 49 --role monitor --agent claude --agent-flags bypassPermissions)
+	if [[ $out == *'Spawned monitor'* ]]; then
+		await "$T/agent"
+		eq "a spawn there${other:+, beside another,} starts the agent" "$REPO-semi;" "$(head -n 1 "$T/agent" 2>/dev/null)"
+	else
+		[[ $out == *'no agent was started'* || $out == *'spawn failed'* ]] \
+			&& ok "a spawn there${other:+, beside another,} says that it failed" \
+			|| bad "a spawn there${other:+, beside another,} says that it failed" "$out"
+	fi
+	eq "and the other has no pane more" "${other:+1}" "${other:+$(tmux list-panes -s -t "=$other:" | grep -c .)}"
+done
+mkrepo "$T/tail;"
+pane=$(tmux new-session -dP -F '#{pane_id}' -s 'tail\;' -c "$T/tail\;" /bin/sh)
+apex _register-member "${pane:?no pane}" "$MGR" worker issue:7 "$T/tail;" "" bypassPermissions autonomous claude "" 7 >/dev/null
+eq "a member knows its manager" "$MGR" "$(tmux show-option -p -t "$pane" -qv @apex_session)"
+tmux kill-session -t 'tail;:'
+rm -f "${T:?}/agent"
+out=$(APEX_RECOVER_NUDGE=0 apex recover --yes "tail;:$pane")
+await "$T/agent"
+has "a dead one is brought back" "Recovered tail;:%" "$out"
+eq "in its folder" "$T/tail;" "$(head -n 1 "$T/agent" 2>/dev/null)"
 nothing_ran "apex"
+tmux set-option -g default-shell "$SHELL"
+
+# ─── what a terminal gets to see ──────────────────────────────────────────────
+print "\nthe status line of an attached client"
+# The plugin as it is, with scripts that do nothing: the pills are set already.
+mkdir -p "$T/plugin/scripts"
+cp "$ROOT_DIR/tmux-delta.tmux" "$T/plugin/"
+cp -R "$SCRIPTS/lib" "$T/plugin/scripts/lib"
+for name in ${(u)${(f)"$(grep -o '[A-Za-z0-9_-]*\.sh' "$ROOT_DIR/tmux-delta.tmux")"}}; do
+	[[ -e $T/plugin/scripts/$name ]] || print '#!/bin/sh' >"$T/plugin/scripts/$name"
+	chmod +x "$T/plugin/scripts/$name"
+done
+tmux new-session -d -s 'raw#[reverse]x' -c "$HOME" /bin/sh
+# Of the sessions, tmux takes the one used last for the current one.
+tmux run-shell "TMUX_PANE='$(tmux display-message -p -t "=$S:" '#{pane_id}')' '$SCRIPTS/tmux-git-status-refresh.sh'"
+"$T/plugin/tmux-delta.tmux" >/dev/null 2>&1
+outer() { "$REAL_TMUX" -S "$T/outer" "$@" }
+outer -f /dev/null new-session -d -s o -x 3000 -y 12 \
+	"sleep 1; exec env -u TMUX -u TMUX_PANE '$REAL_TMUX' -S '$T/sock' attach -t '$(tmux display-message -p -t "=$S:" '#{session_id}')'"
+outer pipe-pane -t o "cat >'$T/sent'"
+for i in {1..50}; do
+	lines=("${(@f)$(outer capture-pane -p -t o)}")
+	[[ ${lines[2]:-} != *more\;* ]] || break
+	sleep 0.1
+done
+has "a session's name, as it is" "raw#[reverse]x" "${lines[1]}"
+has "a label" "${label[1,24]}…" "${lines[1]}"
+has "the repo" "${REPO:t}" "${lines[2]}"
+has "the author" "${AUTHOR//$C1/ }" "${lines[2]}"
+has "the title" "$RUNS #[fg=red]#(>hit-e)#{pid} " "${lines[2]}"
+eq "no control sequence of theirs is sent" "0" "$(LC_ALL=C grep -c "$C1" "$T/sent")"
+outer kill-server
+nothing_ran "the status line"
 
 mkrepo "$T/b\\e[31mc\\n"
 cd "$T/b\\e[31mc\\n"

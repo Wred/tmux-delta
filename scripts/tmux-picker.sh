@@ -18,12 +18,11 @@ source "${SCRIPTS}/gwt.zsh"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/agent-default.sh"
 source "${SCRIPTS}/lib/session-mark.sh"
-source "${SCRIPTS}/lib/tmux-quote.sh"
 source "${SCRIPTS}/lib/run-shell.sh"
 
 # _run_status_refresh <session> <script> — through run-shell, in that session.
 _run_status_refresh() {
-	tmux run-shell -b -t "$1" "$(delta_quiet "${XDG_CACHE_HOME:-$HOME/.cache}/tmux-delta/run-shell.log" "$2" "$(delta_tmux_literal "$(delta_sh_quote "$SCRIPTS/$2")")")"
+	tmux run-shell -b -t "$(delta_tmux_arg "$1")" "$(delta_quiet "${XDG_CACHE_HOME:-$HOME/.cache}/tmux-delta/run-shell.log" "$2" "$(delta_tmux_literal "$(delta_sh_quote "$SCRIPTS/$2")")")"
 }
 
 # ─── Directory history ───────────────────────────────────────────────
@@ -74,10 +73,6 @@ _gh_check_auth() {
 }
 
 # ─── List generators (called by fzf reload) ─────────────────────────
-
-# For text that somebody else wrote (a title, a label, a login). A row is one line
-# and its key ends at a tab, and _open_issue prints a title to the terminal.
-_JQ_CLEAN='def clean: (. // "") | gsub("\\p{Cc}+"; " "); '
 
 _list_sessions() {
 	local active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
@@ -155,7 +150,7 @@ _list_issues() {
 		fi
 	done < <(delta_worktrees)
 
-	print -r -- "$issues_json" | jq -r "$_JQ_CLEAN"'
+	print -r -- "$issues_json" | jq -r "$DELTA_JQ_CLEAN"'
 		.[] |
 		(.labels | map(.name | clean) | join(",")) as $labels |
 		(.assignees | map("@" + .login | clean) | join(",")) as $assignees |
@@ -185,7 +180,7 @@ _list_prs_closed() {
 		return
 	fi
 
-	print -r -- "$prs_json" | jq -r "$_JQ_CLEAN"'
+	print -r -- "$prs_json" | jq -r "$DELTA_JQ_CLEAN"'
 		.[] |
 		(.author.login | clean) as $author |
 		(if .mergedAt != null then "  [32m⎇ merged[0m"
@@ -205,7 +200,7 @@ _list_prs_ready() {
 	fi
 
 	local filtered
-	filtered=$(print -r -- "$prs_json" | jq -r "$_JQ_CLEAN"'
+	filtered=$(print -r -- "$prs_json" | jq -r "$DELTA_JQ_CLEAN"'
 		.[] |
 		select(
 			.isDraft == false and
@@ -271,7 +266,7 @@ _list_prs() {
 		echo "$active_paths" | grep -qxF "$wt_path" 2>/dev/null && active_branches[$branch]=1
 	done < <(delta_worktrees)
 
-	print -r -- "$prs_json" | jq -r "$_JQ_CLEAN"'
+	print -r -- "$prs_json" | jq -r "$DELTA_JQ_CLEAN"'
 		.[] |
 		(.author.login | clean) as $author |
 		(if .isDraft then "[2m[draft][0m " else "" end) as $draft |
@@ -609,7 +604,7 @@ _browse_repo() {
 	fi
 	if [[ -z $pr_number && -n $session_name ]]; then
 		local issue_number
-		issue_number=$(tmux show-environment -t "$session_name" CODING_AGENT_ISSUE 2>/dev/null | sed 's/CODING_AGENT_ISSUE=//')
+		issue_number=$(tmux show-environment -t "$(delta_tmux_arg "$session_name")" CODING_AGENT_ISSUE 2>/dev/null | sed 's/CODING_AGENT_ISSUE=//')
 		if [[ -n $issue_number && $issue_number != -* ]]; then
 			_gh_url "$repo_path" gh issue view "$issue_number" --json url --jq '.url' && url=$_gh_url_out
 		fi
@@ -625,11 +620,30 @@ _browse_repo() {
 	_open_url "$url" "$branch"
 }
 
+# _pr_of_branch <branch> <number | url> — of this branch's PR: the open one, or
+# else the one there is. Fails and says why when there is none, or more than one.
+# Not with `gh pr view <branch>`, which takes a branch of digits for a PR's number.
+# A PR from a fork is left out, as there: its branch is not one of this repo.
+_pr_of_branch() {
+	local out
+	out=$(gh pr list --head="$1" --state=all --json number,url,state,isCrossRepository --jq '
+		map(select(.isCrossRepository | not))
+		| (map(select(.state == "OPEN")) | select(. != [])) // .
+		| .[] | .'"$2") || return 1
+	local -a found=(${(f)out})
+	case ${#found} in
+		1) print -r -- "$found[1]"; return ;;
+		0) print -ru2 -- "no pull request found for branch '$1'" ;;
+		*) print -ru2 -- "branch '$1' has more than one pull request: ${(j:, :)found}" ;;
+	esac
+	return 1
+}
+
 _open_browser() {
 	local selected="$1"
 	case "$selected" in
 		issue:*) _open_gh_url "issue #${selected#issue:}" . gh issue view "${selected#issue:}" --json url --jq '.url' ;;
-		pr:*)    _open_gh_url "PR #${selected#pr:}" . gh pr view --json url --jq '.url' -- "${selected#pr:}" ;;
+		pr:*)    _open_gh_url "PR #${selected#pr:}" . _pr_of_branch "${selected#pr:}" url ;;
 		session:*)
 			local rest="${selected#session:}"
 			local session_name="${rest%%:*}"
@@ -659,14 +673,20 @@ _apply_spawn_env() {
 	local session_name="$1" kv
 	for kv in "${_spawn_env[@]}"; do
 		[[ $kv == *=* ]] || continue
-		tmux set-environment -t "$session_name" "${kv%%=*}" "$(delta_tmux_arg "${kv#*=}")"
+		tmux set-environment -t "$(delta_tmux_arg "$session_name")" "${kv%%=*}" "$(delta_tmux_arg "${kv#*=}")"
 	done
 }
 
 # Machine-readable handoff line so tmux-apex.sh learns the created session
-# without having to re-derive the branch slug.
+# without having to re-derive the branch slug. tmux may have refused a command on
+# the way here. What starts the agent in a new session reads the mode from it, so
+# without that there is none to report.
 _report_spawn() {
 	[[ -n $_APEX_SPAWN ]] || return 0
+	if [[ $1 != *:%* && -z $(tmux show-environment -t "$(delta_tmux_arg "=$1")" CODING_AGENT_MODE 2>/dev/null) ]]; then
+		print -ru2 -- "Error: no agent was started in session '$1', worktree $2"
+		return 1
+	fi
 	printf 'apex-session\t%s\t%s\n' "$1" "$2"
 }
 
@@ -687,7 +707,7 @@ _add_agent_pane() {
 	# instead of splitting a duplicate one (e.g. re-triggering the same
 	# review spawn twice).
 	local p existing_task
-	for p in ${(f)"$(tmux list-panes -t "$session" -F '#{pane_id}' 2>/dev/null)"}; do
+	for p in ${(f)"$(tmux list-panes -t "$(delta_tmux_arg "$session")" -F '#{pane_id}' 2>/dev/null)"}; do
 		existing_task=$(tmux show-option -p -t "$p" -qv @apex_task 2>/dev/null)
 		[[ -n $task && $existing_task == "$task" ]] || continue
 		_report_spawn "${session}:${p}" "$worktree"
@@ -714,7 +734,7 @@ _add_agent_pane() {
 	inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$worktree" "$adapter" "" "${_APEX_SPAWN:+1}")
 
 	local pane
-	pane=$(tmux split-window -t "$session" -h -p $DELTA_AGENT_PANE_PCT_EXTRA \
+	pane=$(tmux split-window -t "$(delta_tmux_arg "$session")" -h -p $DELTA_AGENT_PANE_PCT_EXTRA \
 		-c "$(delta_tmux_literal "$worktree")" -P -F '#{pane_id}' \
 		direnv exec "$(delta_tmux_arg "$worktree")" zsh -ic "$inner")
 	if [[ -z $pane ]]; then
@@ -1076,11 +1096,10 @@ _open_pr_review() {
 	local do_switch="${2:-yes}"
 	[[ -z $branch ]] && exit 0
 
-	# Look up the PR number for the skill invocation
-	local pr_number
-	pr_number=$(gh pr view --json number --jq '.number' -- "$branch" 2>/dev/null)
-	if [[ -z $pr_number ]]; then
-		echo "Error: Could not find PR for branch '$branch'"
+	# The PR's number for the skill invocation, from who knows it (apex), or looked up
+	local pr_number=${${(M)_spawn_env:#CODING_AGENT_PR=*}#*=}
+	if [[ -z $pr_number ]] && ! pr_number=$(_pr_of_branch "$branch" number); then
+		print -r -- "Error: Could not find PR for branch '$branch'"
 		sleep 1
 		exit 1
 	fi
@@ -1234,7 +1253,7 @@ _open_issue() {
 		# Before creating a new branch, check if this issue already has an open PR
 		local linked_pr_data
 		linked_pr_data=$(gh issue view "$issue_number" --json linkedPullRequests 2>/dev/null | \
-			jq -r "$_JQ_CLEAN"'.linkedPullRequests[] | select(.state == "OPEN") | "\(.number)\t\(.headRefName)\t\(.title | clean)"' | \
+			jq -r "$DELTA_JQ_CLEAN"'.linkedPullRequests[] | select(.state == "OPEN") | "\(.number)\t\(.headRefName)\t\(.title | clean)"' | \
 			head -1)
 		if [[ -n $linked_pr_data ]]; then
 			local pr_num=${linked_pr_data%%$'\t'*}
