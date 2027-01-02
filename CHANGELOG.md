@@ -5,6 +5,27 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **Removing or opening a worktree no longer touches another folder's session.**
+  Sessions went by the folder's name alone, so two folders with one name (or
+  `app:0` and `app`, `a.b` and `a_b`) shared a session. The session's path is now
+  compared too. When another folder's session has the name, opening says so and
+  does nothing; close or rename that session first. A session of a folder inside
+  a worktree counts as another folder's.
+- **`gwtrm` removes only what was named.** `gwtrm docs` beside an ordinary folder
+  `docs` could remove `x/docs`, and a tag with the name of the branch could make it
+  delete the branch `heads/<name>`. Where a name is both a worktree here and
+  another branch, it now stops and asks for one.
+- **`gwtrm` no longer deletes the default branch**, also not through `reap`:
+  `main`, `master`, and the one `origin/HEAD` names. A worktree on it is removed
+  and the branch stays; the message says how to delete it by hand.
+- Two starts of one folder at the same time now share the session: both opens
+  succeed, and of two apex spawns each gets its agent.
+- A refused open or switch in the picker waits for a key and closes the popup. A
+  refused apex spawn never waits for one.
+- `gwta` refuses a branch name that begins with `-`, a repo's folder name is shown
+  as it is when deleting it is refused, and a session whose name ends in `;` gets
+  its label and its dev layout.
+- ctrl-x in `tmux-worktree.sh` no longer reads `\t` in a path as a tab.
 - **A pane no longer drops into view mode by itself.** What tmux-delta ran in the
   background could print over a pane, which then took your keys, and apex's
   messages, until you left the mode. Starting the watcher twice at once did that.
@@ -43,8 +64,8 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   number.** A review of it, or opening it in the browser, went to the other one. When
   a branch has more than one PR and no single open one, the picker now says so.
 - In apex, the pills and messages to an agent, a `;` at the end of a name or a text
-  no longer ends the tmux command early. `tmux-apex.sh spawn` no longer reports an
-  agent when none was started.
+  no longer ends the tmux command early. For a branch named like that,
+  `tmux-apex.sh spawn` reported an agent and started none.
 - A user and password in a remote's URL no longer become part of a file name in
   `~/.cache/tmux-git-service/`. If you use such URLs, look there for files from before
   and delete them.

@@ -4,7 +4,8 @@
 # Picks up CODING_AGENT_ISSUE / CODING_AGENT_PR and CODING_AGENT_MODE
 # from tmux session env vars to drive the agent.
 #
-# Idempotent — does nothing if the window already has multiple panes.
+# Idempotent — does nothing if the window already has multiple panes, except in
+# the first pane of a session just made, which gets its layout all the same.
 # Called via send-keys from the picker after session creation.
 #
 # Requires: direnv, nvim
@@ -18,23 +19,28 @@ SELF=${0:A}
 # Must be in tmux
 [[ -z $TMUX ]] && exit 0
 
-# Idempotency: skip if window already has >1 pane
-(( $(tmux list-panes 2>/dev/null | wc -l) > 1 )) && exit 0
-
-source "${SELF:h}/lib/tmux-literal.sh"
+# Idempotency: skip if window already has >1 pane. Not in the first pane of a
+# session just made (delta_open_session), where the other one is the agent of a
+# second start that came at the same time.
+if [[ -n ${TMUX_PANE:-} && -n $(tmux show-option -p -t "$TMUX_PANE" -qv @delta_layout_due 2>/dev/null) ]]; then
+	tmux set-option -p -u -t "$TMUX_PANE" @delta_layout_due
+else
+	(( $(tmux list-panes 2>/dev/null | wc -l) > 1 )) && exit 0
+fi
 
 # Read session context from tmux env
 session=$(tmux display-message -p '#S')
-target=$(delta_tmux_arg "$session")
-issue=$(tmux show-environment -t "$target" CODING_AGENT_ISSUE 2>/dev/null | cut -d= -f2-)
-pr=$(tmux show-environment -t "$target" CODING_AGENT_PR 2>/dev/null | cut -d= -f2-)
-mode=$(tmux show-environment -t "$target" CODING_AGENT_MODE 2>/dev/null | cut -d= -f2-)
+# The target of what follows: tmux reads a name that ends in `;` as two commands.
+sid=$(tmux display-message -p '#{session_id}')
+issue=$(tmux show-environment -t "$sid" CODING_AGENT_ISSUE 2>/dev/null | cut -d= -f2-)
+pr=$(tmux show-environment -t "$sid" CODING_AGENT_PR 2>/dev/null | cut -d= -f2-)
+mode=$(tmux show-environment -t "$sid" CODING_AGENT_MODE 2>/dev/null | cut -d= -f2-)
 # Apex mode: per-spawn agent configuration set by tmux-apex.sh.
-agent_model=$(tmux show-environment -t "$target" CODING_AGENT_MODEL 2>/dev/null | cut -d= -f2-)
-agent_perm=$(tmux show-environment -t "$target" CODING_AGENT_PERMISSION_MODE 2>/dev/null | cut -d= -f2-)
-agent_role=$(tmux show-environment -t "$target" CODING_AGENT_ROLE 2>/dev/null | cut -d= -f2-)
-apex_session=$(tmux show-environment -t "$target" CODING_AGENT_APEX_SESSION 2>/dev/null | cut -d= -f2-)
-coding_agent=$(tmux show-environment -t "$target" CODING_AGENT 2>/dev/null | cut -d= -f2-)
+agent_model=$(tmux show-environment -t "$sid" CODING_AGENT_MODEL 2>/dev/null | cut -d= -f2-)
+agent_perm=$(tmux show-environment -t "$sid" CODING_AGENT_PERMISSION_MODE 2>/dev/null | cut -d= -f2-)
+agent_role=$(tmux show-environment -t "$sid" CODING_AGENT_ROLE 2>/dev/null | cut -d= -f2-)
+apex_session=$(tmux show-environment -t "$sid" CODING_AGENT_APEX_SESSION 2>/dev/null | cut -d= -f2-)
+coding_agent=$(tmux show-environment -t "$sid" CODING_AGENT 2>/dev/null | cut -d= -f2-)
 
 # A session should only ever carry one of these. It can end up carrying both
 # when a session name is reused for a second task (the picker sets its own env
@@ -53,6 +59,7 @@ fi
 # rebuild this exact launch — see lib/agent-prompts.sh.
 source "${SELF:h}/lib/agent-prompts.sh"
 source "${SELF:h}/lib/agent-default.sh"
+source "${SELF:h}/lib/tmux-literal.sh"
 
 # Managed-worker instructions, when this session was spawned by an apex manager.
 local managed_prompt
@@ -106,7 +113,7 @@ local agent_pane
 agent_pane=$(tmux split-window -h -p $DELTA_AGENT_PANE_PCT_NEW \
 	-c "$(delta_tmux_literal "$project_dir")" -P -F '#{pane_id}' \
 	direnv exec "$(delta_tmux_arg "$project_dir")" zsh -ic "$inner")
-[[ -n $agent_pane ]] && tmux set-option -t "$target" @agent_pane "$agent_pane"
+[[ -n $agent_pane ]] && tmux set-option -t "$sid" @agent_pane "$agent_pane"
 
 # Register this pane with apex (member identity is session:pane_id) if this
 # spawn came from tmux-apex.sh, not a plain human `o`pen. A member's own task

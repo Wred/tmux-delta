@@ -414,20 +414,23 @@ eq "the reviewer's pane is in its worktree" "$REPO-$C1_BRANCH" "$(head -n 1 "$T/
 tmux kill-session -t "=${REPO:t}-$C1_BRANCH:"
 
 print "\na name that ends in a semicolon"
-# With another session that has the name without it, and without one.
+# Without, and with another session that has the name without it.
+semi="${REPO:t}-semi;"
 for other in "" "${REPO:t}-semi"; do
-	[[ -z $other ]] || tmux new-session -d -s "${other//\#/##}" -c "$T" /bin/sh
-	rm -f "${T:?}/agent"
-	out=$(apex spawn --review-pr 49 --role monitor --agent claude --agent-flags bypassPermissions)
-	if [[ $out == *'Spawned monitor'* ]]; then
-		await "$T/agent"
-		eq "a spawn there${other:+, beside another,} starts the agent" "$REPO-semi;" "$(head -n 1 "$T/agent" 2>/dev/null)"
-	else
-		[[ $out == *'no agent was started'* || $out == *'spawn failed'* ]] \
-			&& ok "a spawn there${other:+, beside another,} says that it failed" \
-			|| bad "a spawn there${other:+, beside another,} says that it failed" "$out"
+	if [[ -n $other ]]; then
+		tmux kill-session -t "=$semi:"
+		tmux new-session -d -s "${other//\#/##}" -c "$T" /bin/sh
 	fi
-	eq "and the other has no pane more" "${other:+1}" "${other:+$(tmux list-panes -s -t "=$other:" | grep -c .)}"
+	beside=${other:+, beside another,}
+	rm -f "${T:?}/agent"
+	out=$(apex spawn --review-pr 49 --role monitor --agent claude --agent-flags bypassPermissions 2>&1)
+	await "$T/agent"
+	eq "a spawn there$beside starts the agent" "$REPO-semi;" "$(head -n 1 "$T/agent" 2>/dev/null)"
+	has "and$beside says in which session" "Spawned monitor: $semi"$'\n' "$out"
+	eq "which$beside is marked as that folder's" "${REPO:A}-semi;" "$(tmux show-option -t "=$semi:" -qv @delta_session_dir)"
+	again=$(apex spawn --review-pr 49 --role monitor --agent claude --agent-flags bypassPermissions 2>&1)
+	has "and$beside is found again" "Spawned monitor: $semi:%" "$again"
+	eq "the other has no pane more" "${other:+1}" "${other:+$(tmux list-panes -s -t "=$other:" | grep -c .)}"
 done
 mkrepo "$T/tail;"
 pane=$(tmux new-session -dP -F '#{pane_id}' -s 'tail\;' -c "$T/tail\;" "$T/agentbin/claude" -e 'sleep 600')
