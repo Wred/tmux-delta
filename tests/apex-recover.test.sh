@@ -1525,6 +1525,9 @@ eq "a pi reviewer's skill-started conversation is found" pi-reviewer-id \
 	"$(_pi_session_for "$PI_WT" "$(delta_task_marker '' 60 pi)")"
 eq "…a low-numbered PR does not match it" "" \
 	"$(_pi_session_for "$PI_WT" "$(delta_task_marker '' 6 pi)" || true)"
+# zsh keeps here-strings in files under TMPPREFIX (issue #153).
+eq "…and with no room for a temp file it is found all the same" pi-reviewer-id \
+	"$(TMPPREFIX=/nonexistent/zsh; _pi_session_for "$PI_WT" "$(delta_task_marker '' 60 pi)" 2>/dev/null)"
 eq "…and a legacy /my-pr-review reviewer is still found" pi-legacy-reviewer-id \
 	"$(_pi_session_for "$PI_WT" "$(delta_task_marker '' 61 pi)")"
 member "pi-issue-51:%31" "$(jq -nc --arg wt "$PI_WT" \

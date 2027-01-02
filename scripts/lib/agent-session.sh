@@ -124,7 +124,14 @@ delta_codex_caller() {
 	[ -n "${CODEX_THREAD_ID:-}" ] || [ -z "${CLAUDE_PLUGIN_ROOT:-}${DELTA_AGENT_SESSION_ID:-}" ] || return 0
 	# Set by the sandbox of macOS.
 	[ -z "${CODEX_SANDBOX:-}" ] || { printf 'sandboxed'; return 0; }
+	# A pipe, not a here-document: that goes through a temp file in zsh and bash 3.2,
+	# and a shared codex then passes for an ordinary one when /tmp is full (issue
+	# #153). And `read`, not expansions: to take a line off a variable, zsh needs
+	# memory that grows with the square of its length, which nothing limits here.
 	_dcc_first="" _dcc_first_tty=""
+	ps -A -ww -o pid= -o ppid= -o tty= -o args= 2>/dev/null | awk -v pid="${1:-$$}" '
+		{ up[$1] = $2; line[$1] = $3 " " $4 " " $5 }
+		END { while (pid in up && n++ < 32) { print line[pid]; pid = up[pid] } }' |
 	while read -r _dcc_tty _dcc_cmd _dcc_arg; do
 		case "${_dcc_cmd##*/}:$_dcc_arg" in
 			codex:app-server) _dcc_name=server ;;
@@ -140,11 +147,7 @@ delta_codex_caller() {
 			sandbox:*) printf 'sandboxed'; return 0 ;;
 			*:) _dcc_first=$_dcc_name _dcc_first_tty=$_dcc_tty ;;
 		esac
-	done <<-CHAIN
-		$(ps -A -ww -o pid= -o ppid= -o tty= -o args= 2>/dev/null | awk -v pid="${1:-$$}" '
-			{ up[$1] = $2; line[$1] = $3 " " $4 " " $5 }
-			END { while (pid in up && n++ < 32) { print line[pid]; pid = up[pid] } }')
-	CHAIN
+	done
 }
 
 # delta_codex_open <conversation> — is it open in some codex? codex (since 0.149)

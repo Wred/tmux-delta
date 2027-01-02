@@ -40,7 +40,9 @@ apex_profile_resolve() {
 	local name="$1" merged rc
 	merged=$(apex_profiles_merged); rc=$?
 	(( rc == 0 )) || return $rc
-	jq -e --arg n "$name" '.[$n] // empty' <<< "$merged" || return 4
+	# Pipes here and below, not here-strings: those go through a temp file, and zsh
+	# does not fail when it cannot be written (issue #153).
+	print -r -- "$merged" | jq -e --arg n "$name" '.[$n] // empty' || return 4
 }
 
 # apex_profiles_list — one TSV line per merged profile: name, agent, model,
@@ -49,9 +51,9 @@ apex_profiles_list() {
 	local merged rc
 	merged=$(apex_profiles_merged); rc=$?
 	(( rc == 0 )) || return $rc
-	jq -r --arg default_agent "$DELTA_DEFAULT_AGENT" '
+	print -r -- "$merged" | jq -r --arg default_agent "$DELTA_DEFAULT_AGENT" '
 		to_entries[] |
 		[.key, (.value.agent // $default_agent), (.value.model // "-"),
 		 (.value.agent_flags // "-"), (.value.description // "")] | @tsv
-	' <<< "$merged" | sort
+	' | sort
 }

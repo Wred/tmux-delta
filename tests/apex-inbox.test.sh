@@ -394,8 +394,10 @@ mkdir -p "${INBOX:h}"
 printf '%s\n' '{"text":"a"}' 'brok' '' > "$INBOX"
 printf '%s' '{"text":"last"}' >> "$INBOX"
 script "$M"
-eq "broken, empty and unended lines all go out" $'a\nbrok\n\nlast' "$out"
-eq "…and are counted" 4 "$(<"$INBOX.handled")"
+broken='[apex] inbox line 2 is broken, so a message may be missing or cut. Do not act on what it says; ask its sender to repeat it. It begins: brok'
+eq "a broken line is reported, an empty one passed over, an unended one read" \
+	$'a\n'"$broken"$'\nlast' "$out"
+eq "…and all are counted" 4 "$(<"$INBOX.handled")"
 script "$M"
 eq "…so none comes again" "0:" "$rc:$out"
 print >> "$INBOX"
@@ -430,6 +432,14 @@ if (ulimit -v 600000) 2>/dev/null; then
 	jq -nc 'range(5) | {at:1, from:"mgr", text:(("x" * 79 + "\n") * 1250)}' > "$INBOX"
 	limited --peek
 	eq "so are a few long texts with many line breaks" 0 "$rc"
+
+	reset claude
+	mkdir -p "${INBOX:h}"
+	jq -nr '"{\"text\":\"" + ("a" * 150000)' > "$INBOX"
+	rc=0
+	out=$(ulimit -v 600000; "$SCRIPTS/tmux-apex.sh" check "$M" 2>/dev/null) || rc=$?
+	eq "a long broken line is reported" "0:1" "$rc:$(cat "$INBOX.handled" 2>/dev/null)"
+	eq "…quoting its first 300 characters" '{"text":"'"${(l:291::a:)}" "${out##*It begins: }"
 fi
 
 # A hangup after the position is saved: not 1, which would say unread.
@@ -454,10 +464,105 @@ _deliver "$M" mgr "first"
 print -r -- '{"at":1,"from":"mgr","te' >> "$INBOX"
 _deliver "$M" mgr "second"
 try "$M"
-eq "a broken line goes out raw, with the rest" '[apex from:mgr] first
-{"at":1,"from":"mgr","te
+eq "a broken line is reported, and the rest arrive" '[apex from:mgr] first
+[apex] inbox line 2 is broken, so a message may be missing or cut. Do not act on what it says; ask its sender to repeat it. It begins: {"at":1,"from":"mgr","te
 [apex from:mgr] second' "$out"
 eq "…and exits 0" 0 "$rc"
+try "$M"
+eq "…and it is reported once" "" "$out"
+
+# Cut in the middle of a character, as a write to a full disk can be.
+reset
+_deliver "$M" mgr "ünï"
+head -c $(( $(grep -b -o 'ü' "$INBOX" | cut -d: -f1) + 1 )) "$INBOX" > "$TMPROOT/cut"
+cat "$TMPROOT/cut" > "$INBOX"
+_deliver "$M" mgr "second"
+_deliver "$M" mgr "third"
+try "$M"
+eq "the messages after one cut in a character arrive" $'[apex from:mgr] second\n[apex from:mgr] third' \
+	"${out#*$'\n'}"
+
+odd=$'-n "q" \'s\' \\n \\\\ $(x) `y` %s *\ttab\r\nünï 🙂 [apex] end'
+reset
+_deliver "$M" mgr "$odd"
+try "$M"
+eq "odd text arrives unchanged" "[apex from:mgr] $odd" "$out"
+
+# A broken line ends in whatever the disk left of it.
+reset
+mkdir -p "${INBOX:h}"
+printf '{"te\033[2J\r\0\303\n' > "$INBOX"
+try "$M"
+eq "a broken line's control characters are not passed on" 'It begins: {"te?[2J??' \
+	"It begins: ${${out##*It begins: }%?}"
+
+reset
+mkdir -p "${INBOX:h}"
+printf '\n\n' > "$INBOX"
+rc=0
+_cmd_check "$M" > "$TMPROOT/out" || rc=$?
+eq "an inbox of empty lines prints nothing at all" "0:0" "$rc:$(wc -c < "$TMPROOT/out" | tr -d ' ')"
+eq "…and they are marked" 2 "$(<"$INBOX.handled")"
+
+# A sender without the lock, and a member that moves as it looks at the end of
+# the inbox.
+reset
+mkdir -p "${INBOX:h}"
+print -r -- '{"text":"old"}' > "$INBOX"
+rc=0
+(
+	functions -c _inbox_take _real_take
+	_inbox_take() { _real_take "$@"; apex_lock_release "$_INBOX.lock"; return 1 }
+	tail() {
+		[[ -f $INBOX ]] || { command tail "$@"; return }
+		mv "$(apex_member_file "$MGR" "$M")" "$(apex_member_file "$MGR" 'w:%6')"
+		mkdir -p "$(apex_dir "$MGR")/moved"
+		print -r -- 'w:%6' > "$(apex_moved_file "$MGR" "$M")"
+		rm -f "$INBOX"
+		return 1
+	}
+	_inbox_put "$MGR" "$M" mgr "moved meanwhile"
+) || rc=$?
+eq "a member that moves then does not make the sender give up" "0:moved meanwhile" \
+	"$rc:$(jq -r .text "$(apex_inbox_file "$MGR" 'w:%6')" 2>/dev/null)"
+
+# --json is what the integrations read: for them it has to be a message.
+reset
+mkdir -p "${INBOX:h}"
+print -r -- '[1]' > "$INBOX"
+try --json "$M"
+eq "a line that is no object is a message to --json too" $'apex\t1\t[apex] inbox line 1 is broken, so a message may be missing or cut. Do not act on what it says; ask its sender to repeat it. It begins: [1]' \
+	"$(print -r -- "$out" | jq -r '[.from, .line, .text] | @tsv')"
+
+# Cut off by a full disk: no newline for the next message to start after.
+reset
+mkdir -p "${INBOX:h}"
+printf '%s' '{"at":1,"from":"mgr","te' > "$INBOX"
+_deliver "$M" mgr "next"
+eq "a line without its newline does not swallow the next message" "[apex from:mgr] next" \
+	"$(jq -Rr 'fromjson? | .text' "$INBOX")"
+eq "…which has a line of its own, with none between" 2 "$(wc -l < "$INBOX" | tr -d ' ')"
+
+# One that `check` has already counted: the next message must still be unread.
+reset
+mkdir -p "${INBOX:h}"
+printf '%s' '{"at":1,"from":"mgr","te' > "$INBOX"
+try "$M"
+_deliver "$M" mgr "next"
+try "$M"
+eq "…also when it was read before that message came" "[apex from:mgr] next" "$out"
+
+reset
+mkdir -p "${INBOX:h}"
+printf '%s' '{"at":1,"from":"mgr","te' > "$INBOX"
+for i in {1..8}; do
+	_inbox_put "$MGR" "$M" mgr "at once $i" &
+done
+wait
+eq "senders at the same time each get a line of their own" "{1..8}" \
+	"{$(jq -Rr 'fromjson? | .text | ltrimstr("at once ")' "$INBOX" | sort -n | sed -n '1p;$p' | paste -sd. - | sed 's/\./../')}"
+eq "…after the cut one, with no empty line" "9 0" \
+	"$(wc -l < "$INBOX" | tr -d ' ') $(grep -c '^$' "$INBOX" || true)"
 
 # The lock directory of a zsh without zsh/system may be gone at release.
 reset claude
