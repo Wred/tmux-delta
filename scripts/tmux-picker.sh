@@ -18,6 +18,12 @@ source "${SCRIPTS}/gwt.zsh"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/agent-default.sh"
 source "${SCRIPTS}/lib/session-mark.sh"
+source "${SCRIPTS}/lib/run-shell.sh"
+
+# _run_status_refresh <session> <script> — through run-shell, in that session.
+_run_status_refresh() {
+	tmux run-shell -b -t "$1" "$(delta_quiet "${XDG_CACHE_HOME:-$HOME/.cache}/tmux-delta/run-shell.log" "$2" "${(q)SCRIPTS}/$2")"
+}
 
 # ─── Directory history ───────────────────────────────────────────────
 
@@ -1012,8 +1018,8 @@ _open_session() {
 	# resolves pane_current_path against the popup's originating pane rather
 	# than the new session. Re-run the refresh scripts targeted at the new
 	# session so the pills reflect the worktree's directory.
-	tmux run-shell -b -t "$selected_name" "$SCRIPTS/tmux-kube-status-refresh.sh"
-	tmux run-shell -b -t "$selected_name" "$SCRIPTS/tmux-git-status-refresh.sh"
+	_run_status_refresh "$selected_name" tmux-kube-status-refresh.sh
+	_run_status_refresh "$selected_name" tmux-git-status-refresh.sh
 	if $newly_created && $is_git; then
 		sleep 0.5
 		tmux send-keys -t "$selected_name" "${SCRIPTS}/tmux-dev-layout.sh" Enter
@@ -1167,8 +1173,8 @@ _open_pr_review() {
 	fi
 	_set_session_label "$selected_name" "$selected" "$pr_number"
 	[[ $do_switch == yes ]] && tmux switch-client -t "$selected_name"
-	[[ $do_switch == yes ]] && tmux run-shell -b -t "$selected_name" "$SCRIPTS/tmux-kube-status-refresh.sh"
-	[[ $do_switch == yes ]] && tmux run-shell -b -t "$selected_name" "$SCRIPTS/tmux-git-status-refresh.sh"
+	[[ $do_switch == yes ]] && _run_status_refresh "$selected_name" tmux-kube-status-refresh.sh
+	[[ $do_switch == yes ]] && _run_status_refresh "$selected_name" tmux-git-status-refresh.sh
 	_set_pr_env
 	if $newly_created; then
 		sleep 0.5
@@ -1311,8 +1317,8 @@ _open_issue() {
 	_set_session_label "$selected_name" "$selected"
 	if [[ $do_switch == switch ]]; then
 		tmux switch-client -t "$selected_name"
-		tmux run-shell -b -t "$selected_name" "$SCRIPTS/tmux-kube-status-refresh.sh"
-		tmux run-shell -b -t "$selected_name" "$SCRIPTS/tmux-git-status-refresh.sh"
+		_run_status_refresh "$selected_name" tmux-kube-status-refresh.sh
+		_run_status_refresh "$selected_name" tmux-git-status-refresh.sh
 	fi
 	if $newly_created; then
 		_set_issue_env

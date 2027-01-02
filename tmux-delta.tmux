@@ -41,9 +41,24 @@ esac
 # ─── Hooks ───────────────────────────────────────────────────────────────────
 # Refresh git, kube, and PR caches on every focus change.
 # run-shell -b spawns in the background so hooks never block input.
-hook_cmd="run-shell -b '${SCRIPTS}/tmux-kube-status-refresh.sh'; \
-run-shell -b '${SCRIPTS}/tmux-git-status-refresh.sh'; \
-run-shell -b '${SCRIPTS}/tmux-pr-status-refresh.sh --current'"
+# Nothing run-shell starts may print into a pane: see scripts/lib/run-shell.sh.
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-delta"
+RUN_SHELL_LOG="${CACHE_DIR}/run-shell.log"
+source "${SCRIPTS}/lib/run-shell.sh"
+# Every hook can add to it, so keep it from growing for ever.
+if [[ -f "$RUN_SHELL_LOG" ]] && (( $(wc -c <"$RUN_SHELL_LOG") > 1000000 )); then
+  mv -f "$RUN_SHELL_LOG" "${RUN_SHELL_LOG}.old"
+fi
+
+# quiet <script> [args] — the run-shell command for one of scripts/. The args
+# are sh, as written.
+quiet() {
+  delta_quiet "$RUN_SHELL_LOG" "$1" "$(printf %q "${SCRIPTS}/$1")${2:+ $2}"
+}
+
+hook_cmd="run-shell -b '$(quiet tmux-kube-status-refresh.sh)'; \
+run-shell -b '$(quiet tmux-git-status-refresh.sh)'; \
+run-shell -b '$(quiet tmux-pr-status-refresh.sh --current)'"
 tmux set-hook -g after-select-pane      "$hook_cmd"
 tmux set-hook -g after-select-window    "$hook_cmd"
 # Acknowledge the notification icons when the user actually switches into the
@@ -52,7 +67,7 @@ tmux set-hook -g after-select-window    "$hook_cmd"
 # changes via the agent's own hooks (which refresh their own session) and
 # because a concurrent --all would race --ack and could write back the
 # attention glyph it just cleared.
-tmux set-hook -g client-session-changed "run-shell -b '${SCRIPTS}/agent-icons-refresh.sh --ack \"#{session_name}\"'; $hook_cmd"
+tmux set-hook -g client-session-changed "run-shell -b '$(quiet agent-icons-refresh.sh '--ack #{q:session_name}')'; $hook_cmd"
 
 # tmux's default Ctrl+click on a status pill swaps windows between sessions,
 # which silently exchanges two sessions' contents. Never wanted here.
@@ -113,7 +128,9 @@ if [[ "$(tmux show-option -gqv @tmux_delta_keys 2>/dev/null)" == on ]]; then
   _delta_keybind session_next M-o "switch-client -n"
   _delta_keybind session_home M-g "new-session -A -c '$HOME' -s home"
   # Ask first when the active pane's worktree has uncommitted changes.
-  _delta_keybind session_kill M-d "if-shell \"git -C #{q:pane_current_path} status --porcelain 2>/dev/null | grep -q .\" \"confirm-before -p 'Uncommitted changes, kill session? (y/n)' kill-session\" kill-session"
+  # The shell asks tmux for the path itself: written into the command by a
+  # format, even #{q:}, a folder name with a newline would run as a second line.
+  _delta_keybind session_kill M-d "if-shell \"git -C \\\"\\\$(tmux display-message -p -t #{pane_id} '##{pane_current_path}')\\\" status --porcelain 2>/dev/null | grep -q .\" \"confirm-before -p 'Uncommitted changes, kill session? (y/n)' kill-session\" kill-session"
   # Alt+x: remove the session and, for a linked worktree, the worktree
   # and its branch, as ctrl-x does in the picker (a root repo is deleted too,
   # once it has no worktrees). The session and path travel as options, see
@@ -350,9 +367,9 @@ tmux set-option -g status-style bg=black
 # exits immediately if already running.
 # Seed every session's agent icons once per load; from here on each session is
 # refreshed by its own agent hooks and by apex member registration.
-tmux run-shell -b "${SCRIPTS}/agent-icons-refresh.sh --all"
+tmux run-shell -b "$(quiet agent-icons-refresh.sh --all)"
 
-tmux run-shell -b "${SCRIPTS}/tmux-pr-status-bg.sh"
+tmux run-shell -b "$(quiet tmux-pr-status-bg.sh)"
 
 # ─── Agent hook install/repair ───────────────────────────────────────────────
 # Wires Claude Code/pi/opencode/codex hooks (outside this repo, so `git clone`
@@ -371,6 +388,6 @@ tmux run-shell -b "${SCRIPTS}/tmux-pr-status-bg.sh"
 # PATH exports but skips zsh's own interactive-only subsystems (zle,
 # job-control monitor mode, prompt/gitstatus init), which error under
 # run-shell's tty-less background execution.
-CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-delta"
 mkdir -p "$CACHE_DIR"
-tmux run-shell -b "zsh -c 'source ~/.zshrc >/dev/null 2>&1; \"${SCRIPTS}/install-agent-hooks.sh\"' >'${CACHE_DIR}/install-agent-hooks.log' 2>&1"
+tmux run-shell -b "$(delta_quiet "$RUN_SHELL_LOG" install-agent-hooks.sh \
+  "zsh -c 'source ~/.zshrc >/dev/null 2>&1; \"${SCRIPTS}/install-agent-hooks.sh\"' >'${CACHE_DIR}/install-agent-hooks.log' 2>&1")"

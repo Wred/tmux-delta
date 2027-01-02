@@ -5,6 +5,17 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **A pane no longer drops into view mode by itself.** What tmux-delta ran in the
+  background could print over a pane, which then took your keys, and apex's
+  messages, until you left the mode. Starting the watcher twice at once did that.
+  The output now goes to logs: `run-shell.log` in `~/.cache/tmux-delta/`, and
+  `watch.log` beside each manager's apex state. `watch --status` and `doctor`
+  quote the latter when no watcher is running. If you copied the TPM line from
+  `examples/tmux.conf`, copy it again.
+- **Security: switching to a session no longer runs commands written in its
+  name.** Session names come from folder and branch names, so a branch from
+  somebody else could carry one. Alt+d (`session_kill`) had a similar hole with
+  unusual folder names. Update, then reload tmux.
 - **opencode 2.x is supported, and 1.x no longer is.** With 2.x the plugin did not load,
   so there was no pill, and apex messages did not reach the open conversation. Now they
   do, also with several opencode panes open, and an opencode manager gets its pings

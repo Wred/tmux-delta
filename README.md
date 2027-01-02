@@ -1021,6 +1021,13 @@ other reason (a crash, an OOM kill, a stray `kill`) comes back on the manager's
 next turn. `watch --status` / `--stop` drive it by hand, and `watch --once` runs
 a single tick and says what it decided.
 
+What the poller prints goes to `watch.log` beside the manager's apex state, and
+`watch --status` and `doctor` quote its end when none is running. Nothing may
+print into a pane: `tmux run-shell` shows a command's output, and its failure, by
+opening view mode over one, where it takes the keys meant for the agent. So every
+`run-shell` call goes through `scripts/lib/run-shell.sh`, which sends both to a
+log; the status-bar refreshers' is `~/.cache/tmux-delta/run-shell.log`.
+
 `watch` returns as soon as the poller is up; the blocking loop is `watch
 --daemon`, which is what `run-shell` invokes. That split matters because `watch`
 is something the manager agent runs in a tool call, and a blocking loop there
