@@ -637,8 +637,8 @@ the preset binds a key you already bound, the preset wins.
 |-----|-----|-----|
 | `session_prev` / `session_next` | `M-y` / `M-o` | Previous / next session |
 | `session_home` | `M-g` | Create or attach a `home` session in `~` |
-| `session_kill` | `M-d` | Kill the session (asks first, unless the pane's folder is a clean worktree or no repository) |
-| `session_delete` | `M-x` | Delete the session you are in, exactly as `ctrl-x` does in the picker. A linked worktree is removed with its branch and session; a root repo is deleted with its folder; any other session is killed. Each shows uncommitted changes (and, for a root repo, commits that are on no remote) and asks `y/N` first. A root repo that still has linked worktrees is refused, since their git data lives in its `.git`. Deleting a root repo never runs unattended (no tty or `TMUX_DELTA_ASSUME_YES`). |
+| `session_kill` | `M-d` | Kill the session (asks first, unless the pane's folder is a clean worktree or no repository; says when it could not check) |
+| `session_delete` | `M-x` | Delete the session you are in, exactly as `ctrl-x` does in the picker. A linked worktree is removed with its branch and session; a root repo is deleted with its folder; any other session is killed. Each shows uncommitted changes (and, for a root repo, commits that are on no remote) and asks `y/N` first. When the changes could not be checked (a broken index, a `.git` that cannot be read, no git), it says so and why (also for a root repo's commits that are on no remote), and `reap` does not remove such a worktree, `--force` or not. A root repo that still has linked worktrees is refused, since their git data lives in its `.git`. Deleting a root repo never runs unattended (no tty or `TMUX_DELTA_ASSUME_YES`). |
 | `window_new` | `C-y` | New window in the pane's directory |
 | `window_prev` / `window_next` | `M-u` / `M-i` | Previous / next window, no wrap |
 | `split_left` / `split_down` / `split_up` / `split_right` | `C-h` / `C-j` / `C-k` / `C-l` | Split in that direction, in the pane's directory |
@@ -1029,6 +1029,8 @@ opening view mode over one, where it takes the keys meant for the agent. So ever
 log. The status-bar refreshers' is `~/.cache/tmux-delta/run-shell.log`. Each
 manager has its own `run-shell.log` beside `watch.log`, for apex's timers: look
 there when a finished turn or a paired review's relay seems to be missing.
+A log over 1 MB is moved to `<name>.old` at the next write to it, replacing the
+one before.
 
 `watch` returns as soon as the poller is up; the blocking loop is `watch
 --daemon`, which is what `run-shell` invokes. That split matters because `watch`

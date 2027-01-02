@@ -1,6 +1,7 @@
 # Git worktree helper functions
 
 source "${${(%):-%x}:A:h}/lib/worktree.sh"
+source "${${(%):-%x}:A:h}/lib/git-changes.sh"
 
 # Is there a ref of exactly this name? `show-ref` also finds one that differs in
 # case only, on a file system that ignores case. grep reads to the end: one that
@@ -220,6 +221,9 @@ gwtrm() {
     print -r -- "Worktree removed: $dir"
   elif [[ -d $dir ]]; then
     if [[ $force != true ]]; then
+      local checked=0
+      delta_git_changes "$dir" || checked=$?
+      (( checked < 2 )) || print -r -- "Could not check for uncommitted changes: ${DELTA_GIT_WHY:-no repository found}"
       if [[ -n $kept ]]; then
         print -r -- "This will remove worktree '$dir'. Branch '$branch' stays: it is $kept."
       else
@@ -232,10 +236,11 @@ gwtrm() {
         return 2
       fi
     fi
-    local dirty=$(git -C "$dir" status --porcelain 2>/dev/null)
+    # Also where status.showUntrackedFiles is `no`: git would remove them.
+    local dirty=$(git -C "$dir" status --porcelain --untracked-files=normal 2>/dev/null)
     if [[ -n $dirty ]]; then
       echo "Warning: worktree has uncommitted changes:"
-      git -C "$dir" status --short
+      git -C "$dir" status --short --untracked-files=normal
       echo
       # -f skips this too. It used to prompt regardless, which meant a caller
       # with no tty (tmux-apex.sh's `reap`) hit a `read` that could not succeed,
