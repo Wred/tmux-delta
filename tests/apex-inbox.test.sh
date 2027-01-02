@@ -394,8 +394,10 @@ mkdir -p "${INBOX:h}"
 printf '%s\n' '{"text":"a"}' 'brok' '' > "$INBOX"
 printf '%s' '{"text":"last"}' >> "$INBOX"
 script "$M"
-eq "broken, empty and unended lines all go out" $'a\nbrok\n\nlast' "$out"
-eq "…and are counted" 4 "$(<"$INBOX.handled")"
+broken='[apex] inbox line 2 is broken, so a message may be missing or cut. The line: brok'
+eq "a broken line is reported, an empty one passed over, an unended one read" \
+	$'a\n'"$broken"$'\nlast' "$out"
+eq "…and all are counted" 4 "$(<"$INBOX.handled")"
 script "$M"
 eq "…so none comes again" "0:" "$rc:$out"
 print >> "$INBOX"
@@ -454,10 +456,50 @@ _deliver "$M" mgr "first"
 print -r -- '{"at":1,"from":"mgr","te' >> "$INBOX"
 _deliver "$M" mgr "second"
 try "$M"
-eq "a broken line goes out raw, with the rest" '[apex from:mgr] first
-{"at":1,"from":"mgr","te
+eq "a broken line is reported, and the rest arrive" '[apex from:mgr] first
+[apex] inbox line 2 is broken, so a message may be missing or cut. The line: {"at":1,"from":"mgr","te
 [apex from:mgr] second' "$out"
 eq "…and exits 0" 0 "$rc"
+try "$M"
+eq "…and it is reported once" "" "$out"
+
+# --json is what the integrations read: for them it has to be a message.
+reset
+mkdir -p "${INBOX:h}"
+print -r -- '[1]' > "$INBOX"
+try --json "$M"
+eq "a line that is no object is a message to --json too" $'apex\t1\t[apex] inbox line 1 is broken, so a message may be missing or cut. The line: [1]' \
+	"$(print -r -- "$out" | jq -r '[.from, .line, .text] | @tsv')"
+
+# Cut off by a full disk: no newline for the next message to start after.
+reset
+mkdir -p "${INBOX:h}"
+printf '%s' '{"at":1,"from":"mgr","te' > "$INBOX"
+_deliver "$M" mgr "next"
+eq "a line without its newline does not swallow the next message" "[apex from:mgr] next" \
+	"$(jq -Rr 'fromjson? | .text' "$INBOX")"
+eq "…which has a line of its own, with none between" 2 "$(wc -l < "$INBOX" | tr -d ' ')"
+
+# One that `check` has already counted: the next message must still be unread.
+reset
+mkdir -p "${INBOX:h}"
+printf '%s' '{"at":1,"from":"mgr","te' > "$INBOX"
+try "$M"
+_deliver "$M" mgr "next"
+try "$M"
+eq "…also when it was read before that message came" "[apex from:mgr] next" "$out"
+
+reset
+mkdir -p "${INBOX:h}"
+printf '%s' '{"at":1,"from":"mgr","te' > "$INBOX"
+for i in {1..8}; do
+	_inbox_put "$MGR" "$M" mgr "at once $i" &
+done
+wait
+eq "senders at the same time each get a line of their own" "{1..8}" \
+	"{$(jq -Rr 'fromjson? | .text | ltrimstr("at once ")' "$INBOX" | sort -n | sed -n '1p;$p' | paste -sd. - | sed 's/\./../')}"
+eq "…after the cut one, with no empty line" "9 0" \
+	"$(wc -l < "$INBOX" | tr -d ' ') $(grep -c '^$' "$INBOX" || true)"
 
 # The lock directory of a zsh without zsh/system may be gone at release.
 reset claude

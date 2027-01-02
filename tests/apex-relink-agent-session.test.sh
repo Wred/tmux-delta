@@ -261,6 +261,30 @@ eq "another conversation logs no expiry over it" 1 "$(stops)"
 relink_as pi PI_SESSION_ID=pi-aaa
 eq "the manager's conversation does not revive it" "" "$(role)"
 
+# ─── 9. a member, with no room for a temp file (issue #153) ─────────────
+
+print "\nmember relink"
+MEMBER_WT="$TMPROOT/member-wt"; mkdir -p "$MEMBER_WT"
+opt() { cat "$STUB/opt.pane._7.$1" 2>/dev/null }
+# member_relink <record> — a new pane of session `w` looks for its record.
+member_relink() {
+	setup ""
+	print -r -- "$1" > "$APEX_ROOT/$SESSION/members/w:%3.json"
+	rc=0
+	( unset $AGENT_VARS; cd "$MEMBER_WT"
+	  STUB_SESSION=w TMUX_PANE=%7 "$SCRIPTS/tmux-apex.sh" relink ) >/dev/null 2>"$TMPROOT/err" || rc=$?
+}
+# zsh keeps here-strings in files under TMPPREFIX.
+TMPPREFIX=/nonexistent/zsh member_relink \
+	"$(jq -nc --arg wt "$MEMBER_WT" '{role:"reviewer", review_pr:"7", worktree:$wt}')"
+eq "the pane gets the role its record has" reviewer "$(opt _apex_role)"
+eq "…and its task" pr:7 "$(opt _apex_task)"
+
+member_relink '{"role":'
+eq "a record that cannot be read gives the pane no role" "" "$(opt _apex_role)"
+eq "…and fails" 1 "$rc"
+[[ $(<"$TMPROOT/err") == *"could not read "* ]] && ok "…saying so" || bad "…saying so" "$(<"$TMPROOT/err")"
+
 print ""
 print "  $PASS passed, $FAIL failed"
 (( FAIL == 0 ))

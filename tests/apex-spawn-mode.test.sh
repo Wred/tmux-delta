@@ -236,6 +236,22 @@ contains "still reaching the picker" "--spawn-issue 42" "$PICKER_ARGS"
 contains "with interactive mode"    "interactive" "$PICKER_ARGS"
 contains "and reporting the mode"    "mode     : interactive" "$out"
 
+# ─── a profile that cannot be read (issue #153) ─────────────────────
+
+# zsh keeps here-strings in files under TMPPREFIX.
+TMPPREFIX=/nonexistent/zsh spawn_out --issue 42 --profile easy
+contains "with no room for a temp file the profile's model is kept" "CODING_AGENT_MODEL=sonnet" "$PICKER_ARGS"
+contains "and its flags" "CODING_AGENT_PERMISSION_MODE=bypassPermissions" "$PICKER_ARGS"
+
+# What an empty read leaves: nothing is spawned on defaults.
+functions -c apex_profile_resolve _real_resolve
+apex_profile_resolve() { : }
+spawn_out --issue 42 --profile easy
+eq       "a profile that reads as empty is refused" 1 "$SPAWN_RC"
+contains "saying so" "could not read profile 'easy'" "$SPAWN_OUT"
+eq       "and nothing is spawned" "" "$PICKER_ARGS"
+functions -c _real_resolve apex_profile_resolve
+
 SCRIPTS="$SCRIPTS_REAL"
 
 # ─── the shipped profiles must be usable as documented ───────────────

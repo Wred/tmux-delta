@@ -84,6 +84,11 @@ for sh in sh bash zsh; do
 	eq "$sh: under another agent that codex runs" shared \
 		"$(cd "$TMPROOT" && "$FAKE/codex" app-server "$FAKE/claude" -c '"$@"; :' x "$ask[@]")"
 done
+# zsh keeps here-documents in files under TMPPREFIX, bash 3.2 under TMPDIR.
+for sh in sh bash zsh; do
+	eq "$sh: with no room for a temp file it is still told apart" shared \
+		"$(cd "$TMPROOT" && TMPPREFIX=/nonexistent/zsh TMPDIR=/nonexistent "$FAKE/codex" app-server $sh -c ". '$L'; delta_codex_caller")"
+done
 eq "the hooks of another agent do not pay for the walk" "" \
 	"$(cd "$TMPROOT" && CLAUDE_PLUGIN_ROOT=x "$FAKE/codex" app-server "$ask[@]")"
 

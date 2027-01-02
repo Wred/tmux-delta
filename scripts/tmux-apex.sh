@@ -2702,12 +2702,19 @@ _cmd_relink() {
 	(( ${#matches} == 1 )) || return 0
 
 	f="${matches[1]}"
-	local manager role issue review_pr task new_key rec
+	local manager role issue review_pr task new_key
+	local -a rec
 	manager="${f:h:h:t}"
 	# Read once: another hook of this pane may be relinking it just now, and then
-	# the file is gone from here. That one does the rest.
-	rec=$(cat "$f" 2>/dev/null)
-	[[ -n $rec ]] || return 0
+	# the file is gone from here. That one does the rest. jq reads the file itself:
+	# a here-string goes through a temp file, and zsh does not fail when that
+	# cannot be written, which gave the pane an empty role (issue #153).
+	rec=("${(@f)$(jq -r '.role // "worker", .issue // "", .review_pr // ""' "$f" 2>/dev/null)}")
+	if [[ -z ${rec[1]} ]]; then
+		[[ -e $f ]] || return 0
+		print -u2 "tmux-apex: relink: could not read $f, so this pane was not linked to it"
+		return 1
+	fi
 	# A record whose own pane still runs its agent is not looking for one: this
 	# is some other pane, such as the shell `recover` left behind.
 	old_key="${f:t:r}"
@@ -2718,9 +2725,7 @@ _cmd_relink() {
 		[[ -z $of ]] || _apex_pane_release "$pane"
 		return 0
 	fi
-	role=$(jq -r '.role // "worker"' <<< "$rec" 2>/dev/null)
-	issue=$(jq -r '.issue // empty' <<< "$rec" 2>/dev/null)
-	review_pr=$(jq -r '.review_pr // empty' <<< "$rec" 2>/dev/null)
+	role=${rec[1]} issue=${rec[2]:-} review_pr=${rec[3]:-}
 	# One task per member. Concatenating both when a corrupted record carries
 	# both is how "issue:12pr:34" got onto a live pane's @apex_task (issue #18);
 	# the record is already wrong at that point, so pick one and stay legible.
@@ -2905,12 +2910,18 @@ _cmd_spawn() {
 			3) _die "spawn: malformed JSON in $(apex_profiles_user_file)" ;;
 			*) _die "spawn: unknown profile '$profile' (see 'tmux-apex.sh profiles')" ;;
 		esac
-		[[ -z $agent ]] && agent=$(jq -r '.agent // empty' <<< "$pjson")
-		[[ -z $model ]] && model=$(jq -r '.model // empty' <<< "$pjson")
+		# A pipe, not a here-string, which can come up empty (issue #153). And -e,
+		# so that a jq that got nothing to read is not a profile without the field.
+		local unread="spawn: could not read profile '$profile'; nothing was spawned"
+		[[ -n $agent ]] || agent=$(print -r -- "$pjson" | jq -er '.agent // ""') || _die "$unread"
+		[[ -n $model ]] || model=$(print -r -- "$pjson" | jq -er '.model // ""') || _die "$unread"
 		# perm_profile records whether the profile is what supplied `perm`, so
 		# the mode/permission-mode refusal below can name the knob the caller
 		# would actually have to change.
-		[[ -z $perm  ]] && { perm=$(jq -r '.agent_flags // empty' <<< "$pjson"); perm_profile="$profile" }
+		if [[ -z $perm ]]; then
+			perm=$(print -r -- "$pjson" | jq -er '.agent_flags // ""') || _die "$unread"
+			perm_profile="$profile"
+		fi
 	fi
 
 	# Resolve the agent now rather than leaving it to the pane: the guards below
@@ -3292,11 +3303,14 @@ _pi_normalize_prompt() {
 # for the marker, as _claude_session_for. Each file's header line records the
 # id and the cwd, so neither is read off the file name.
 _pi_session_for() {
-	local wt="$1" marker="$2" d f hdr first
+	local wt="$1" marker="$2" d f first
+	local -a hdr
 	d=$(_pi_session_dir "$wt") || return 1
 	for f in "$d"/*.jsonl(Nom); do
-		hdr=$(head -n1 "$f")
-		[[ $(jq -r '.cwd // empty' <<< "$hdr" 2>/dev/null) == "${wt:A}" ]] || continue
+		# The header is the first value in the file. jq reads it itself: see
+		# _cmd_relink on here-strings.
+		hdr=("${(@f)$(jq -rn 'input | .cwd // "", .id // ""' "$f" 2>/dev/null)}")
+		[[ ${hdr[1]} == "${wt:A}" ]] || continue
 		if [[ -n $marker ]]; then
 			first=$(jq -r 'select(.type=="message" and .message.role=="user")
 				| .message.content | if type=="string" then . else (map(.text? // empty) | join(" ")) end
@@ -3304,7 +3318,7 @@ _pi_session_for() {
 			first=$(_pi_normalize_prompt "$first")
 			_task_marker_match "$first" "$marker" || continue
 		fi
-		jq -r '.id // empty' <<< "$hdr"
+		[[ -z ${hdr[2]:-} ]] || print -r -- "${hdr[2]}"
 		return 0
 	done
 	return 1
@@ -3525,6 +3539,18 @@ _inbox_take() {
 	done
 }
 
+# _inbox_append <file> <line> — on a line of its own: a full disk can leave the
+# one before without its newline, and both would then be unreadable.
+_inbox_append() {
+	local last=""
+	if [[ -s $1 ]]; then
+		last=$(tail -c 1 "$1") || return 1
+	fi
+	# A newline, which is all a whole file ends in, is gone from $last.
+	[[ -z $last ]] || last=$'\n'
+	print -r -- "$last$2" 2>/dev/null >> "$1"
+}
+
 # _inbox_put <manager> <member> <from> <text> — append one message to the
 # member's inbox. Non-zero when it was not stored, or not where it is read.
 _inbox_put() {
@@ -3540,11 +3566,11 @@ _inbox_put() {
 	for i in {1..5}; do
 		rc=0
 		if _inbox_take "$1" "$2"; then
-			print -r -- "$line" 2>/dev/null >> "$_INBOX" || rc=1
+			_inbox_append "$_INBOX" "$line" || rc=1
 			apex_lock_release "$_INBOX.lock"
 			return $rc
 		fi
-		print -r -- "$line" 2>/dev/null >> "$_INBOX" || return 1
+		_inbox_append "$_INBOX" "$line" || return 1
 		[[ $_INBOX != "$(apex_inbox_file "$1" "$(apex_member_key "$1" "$2")")" ]] || return 0
 	done
 	return 1
@@ -3589,8 +3615,10 @@ _inbox_held() {
 # oldest first, and mark them handled unless --peek. Plain output is each
 # message's text; --json prints the inbox lines (what an extension reads), each
 # with its 1-based inbox line number added as `line`. A line that is not a JSON
-# object is printed as it is. Exits 0 once they are printed and marked, and 1
-# with them still unread.
+# object is handed over as a message that says so and quotes it, so that every
+# reader reports it, and once, as it is marked like any other. Empty lines are
+# passed over. Exits 0 once they are printed and marked, and 1 with them still
+# unread.
 _cmd_check() {
 	# A reader that has gone makes the write fail, which is reported below,
 	# rather than ending this with nobody told.
@@ -3644,8 +3672,11 @@ _cmd_check() {
 			"foreach (inputs, null) as \$l (0;
 			   if \$l == null then . else . + 1 end;
 			   if \$l == null then .
-			   elif . > \$s then . as \$n | \$l | (fromjson? // null) as \$m
-			     | if (\$m | type) == \"object\" then $render else \$l end
+			   elif . > \$s and \$l != \"\" then . as \$n
+			     | ((\$l | fromjson? // null) | if type == \"object\" then . else
+			         {from: \"apex\", text: \"[apex] inbox line \(\$n) is broken, so a message may be missing or cut. The line: \(\$l)\"}
+			       end) as \$m
+			     | $render
 			   else empty end)" "$file") \
 		|| [[ ${read::=${out##*$'\n'}} != <-> ]]; then
 		apex_lock_release "$file.lock"
@@ -3667,7 +3698,8 @@ _cmd_check() {
 			_inbox_stuck "$manager" "$member"
 			_die "check: cannot save the read position of $file (disk full, or ${file:h} not writable); $(( read - seen )) message(s) left unread"
 		fi
-		if ! print -r -- "$out"; then
+		# Nothing but empty lines prints nothing.
+		if [[ -n $out ]] && ! print -r -- "$out"; then
 			apex_lock_release "$file.lock"
 			$peek || _inbox_stuck "$manager" "$member"
 			_die "check: could not print the messages of $file; they stay unread"

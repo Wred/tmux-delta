@@ -5,6 +5,13 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- With `/tmp` full, a relinked pane no longer gets an empty role, a shared codex
+  is no longer taken for the caller's own, `spawn --profile` no longer refuses a
+  known profile or drops its model and flags, and `recover` still finds a pi
+  conversation.
+- A broken inbox line is now reported to the member, by pi and opencode too. One
+  that a full disk left without its newline no longer takes the next message
+  with it.
 - **A message to a member whose session is renamed, or that is recovered, no longer
   gets lost when that hangs for a few seconds.** A second attempt now leaves the member
   as it is, instead of going on beside the first one.
