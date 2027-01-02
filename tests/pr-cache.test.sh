@@ -186,13 +186,16 @@ ci "one failure among others" failing "$(run a COMPLETED SUCCESS)" "$(run b IN_P
 ci "one unfinished among passes" pending "$(run a COMPLETED SUCCESS)" "$(context PENDING)"
 icons=$(jq -r '.icons' "$ENTRY")
 [[ $icons == *$'\xef\x80\x97'* ]] && ok "the pill has the CI icon" || bad "the pill has the CI icon" "${(qqqq)icons}"
+# Every run counts, as in GitHub's own state.
 old=2026-01-01T00:00:00Z new=2026-01-02T00:00:00Z
-ci "a later run replaces a cancelled one" passing \
-	"$(run a COMPLETED CANCELLED $old)" "$(run a COMPLETED SUCCESS $new)"
-ci "one not started yet is the latest" pending \
+for c in FAILURE CANCELLED; do
+	ci "a run that ended $c, with a later one of its name that passed" failing \
+		"$(run a COMPLETED $c $old)" "$(run a COMPLETED SUCCESS $new)"
+done
+ci "a failed run, with a later one of its name that was skipped" failing \
+	"$(run a COMPLETED FAILURE $old)" "$(run a COMPLETED SKIPPED $new)"
+ci "a failed run, with one of its name not started yet" failing \
 	"$(run a COMPLETED FAILURE $old)" "$(run a QUEUED '' 0001-01-01T00:00:00Z)"
-ci "the same name in another workflow does not replace it" failing \
-	"$(run a COMPLETED FAILURE $old v)" "$(run a COMPLETED SUCCESS $new w)"
 
 export NO_CHECKS_ACCESS=1
 pr_cache_write "$REPO" topic '{"pr_number":null,"icons":"","title":""}'
@@ -201,7 +204,7 @@ eq "a token that may not read checks still gets the PR" "108 none" "$(jq -r '"\(
 unset NO_CHECKS_ACCESS
 
 print "\nthe stub refuses what gh 2.46.0 refuses"
-for call in "pr checks --json bucket" "issue view 1 --json linkedPullRequests"; do
+for call in "pr checks --json bucket" "issue view 1 --json linkedPullRequests" "pr view 1" "issue view 1 --comments"; do
 	"$GH_REFUSE" ${=call} 2>/dev/null
 	eq "$call" 1 $?
 done

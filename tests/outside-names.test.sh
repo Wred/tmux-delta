@@ -225,9 +225,12 @@ linked '[pr(48; "forked") + {isCrossRepository:true},
 	pr(50; "old") + {state:"MERGED"},
 	pr(41; $b)]'
 : >"$T/gh.log"
-out=$(picker --spawn-issue 7 autonomous no-switch "X_OUTSIDE=a;")
-has "under its branch" "Open the existing PR branch ($BRANCH) instead?" "$out"
-eq "its title is fit to print" "$'" "${$(controls "$out")%\'}"
+out=$("$SCRIPTS/tmux-picker.sh" --spawn-issue 7 autonomous no-switch "X_OUTSIDE=a;" </dev/null 2>"$T/err")
+err=$(<"$T/err")
+has "a spawn says so on stderr" "already has an open PR: #41" "$err"
+has "and names its branch" "not opening that one ($BRANCH)" "$err"
+has "it goes on to its own" "apex-session" "$out"
+eq "its title is fit to print" "$'" "${$(controls "$err")%\'}"
 ISSUE_S=${(M)${(f)"$(tmux list-sessions -F '#{session_name}')"}:#*-issue-7}
 has "its own branch is named after its title" "-fix-it-and-n-so-hit-a" "$ISSUE_S"
 eq "what a spawn sets is set whole" "X_OUTSIDE=a;" "$(tmux show-environment -t "=$ISSUE_S:" X_OUTSIDE 2>&1)"
@@ -540,6 +543,63 @@ nothing_ran "the status line"
 mkrepo "$T/b\\e[31mc\\n"
 cd "$T/b\\e[31mc\\n"
 has "a backslash in a folder is printed as one" "repo     : $T/b\\e[31mc\\n"$'\n' "$(apex authority)"
+
+# Last, as the sessions made here start agents of their own.
+# in_terminal <picker arguments> — in a pane, so that stdin is a terminal.
+in_terminal() {
+	rm -f "${T:?}/status" "${T:?}/out" "${T:?}/err"
+	# Not with -c, which would expand what is in the path.
+	tmux new-window -d -t mgr: -n asked \
+		"cd ${(qq)REPO} && ${(qq)SCRIPTS}/tmux-picker.sh ${(j: :)${(qq)@}} >${(qq)T}/out 2>${(qq)T}/err; echo \$? >${(qq)T}/status"
+}
+await() { local i; for i in {1..$1}; do [[ -s $T/status ]] && return 0; sleep 0.1; done; return 1 }
+# shown <text> — until the pane or its output has it.
+shown() {
+	local i
+	for i in {1..100}; do
+		[[ "$(tmux capture-pane -p -J -t mgr:asked 2>/dev/null)$(cat "$T/out" 2>/dev/null)" == *"$1"* ]] && return 0
+		sleep 0.1
+	done
+	return 1
+}
+
+print "\nwith a terminal"
+cd "$REPO"
+linked '[pr(41; "feat")]'
+in_terminal --spawn-issue 21 autonomous no-switch
+await 100 && ok "a spawn asks nothing" || bad "a spawn asks nothing" "still running"
+has "and says on stderr that there is a PR" "already has an open PR: #41" "$(<"$T/err")"
+has "and reports its session" "apex-session" "$(<"$T/out")"
+tmux kill-window -t mgr:asked 2>/dev/null
+
+# What the picker's own window does with the row of an issue. A branch with
+# U+009B in it is cleaned where it is shown.
+linked '[pr(43; "seq\u009b31m")]'
+print -r -- $'autonomous\nissue:22' >"$T/fzf-out"
+in_terminal
+shown "instead?" && ok "it asks" || bad "it asks" "$(<"$T/out")"
+asked="$(tmux capture-pane -p -J -t mgr:asked)$(<"$T/out")"
+has "with the branch name" "Open the existing PR branch (seq 31m) instead?" "$asked"
+tmux send-keys -t mgr:asked n
+await 100 && ok "and goes on after n" || bad "and goes on after n" "still running"
+
+linked '[]'
+: >"$T/gh/linked-fails"
+issue_branch() { git -C "$REPO" branch --list "*-issue-$1" }
+for key n made in Escape 23 "" x 24 one; do
+	print -r -- $'autonomous\nissue:'$n >"$T/fzf-out"
+	in_terminal
+	shown "press any key" && ok "when gh fails it waits" || bad "when gh fails it waits" "$(<"$T/out")"
+	tmux send-keys -t mgr:asked $key
+	await 100 && ok "and ends after $key" || bad "and ends after $key" "still running"
+	if [[ -n $made ]]; then
+		has "$key makes the branch" "-issue-$n" "$(issue_branch $n)"
+	else
+		eq "$key makes no branch" "" "$(issue_branch $n)"
+	fi
+done
+rm -f "${T:?}/gh/linked-fails" "${T:?}/fzf-out"
+for s in ${(M)${(f)"$(tmux list-sessions -F '#{session_name}')"}:#*-issue-2[0-9]}; do tmux kill-session -t "=$s"; done
 
 print ""
 print "$PASS passed, $FAIL failed"

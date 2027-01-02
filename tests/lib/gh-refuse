@@ -30,3 +30,8 @@ for arg; do
 	esac
 done
 [ -z "$json" ] || { echo 'unknown flag: --json' >&2; exit 1; }
+# Without --json, `view` asks for the classic projects, which GitHub has ended.
+case "$2 $*" in
+	'view '*' --json '*) ;;
+	'view '*) echo 'GraphQL: Projects (classic) is being deprecated (projectCards)' >&2; exit 1 ;;
+esac

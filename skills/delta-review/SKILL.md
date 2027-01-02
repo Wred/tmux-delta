@@ -46,10 +46,11 @@ gh pr diff N
 gh pr checks N
 gh pr view N --json comments,reviews
 gh api repos/{owner}/{repo}/pulls/N/comments
+gh api graphql -F owner='{owner}' -F name='{repo}' -F n=N -f query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){closingIssuesReferences(first:20){nodes{url}}}}}'
 ```
 
 Read each linked issue (`gh issue view M --json title,body,comments`), the ones
-the PR's body says it closes among them. Its
+the last command lists among them. Its
 acceptance criteria are the bar you review against.
 
 Read code at the PR head. Fetch it with `git fetch origin <headRefName>`. If

@@ -224,7 +224,9 @@ _apex_member_lock() {
 # and for one that is gone. Cheap: it reads no record.
 #
 # One note is enough to get there (apex_member_rekey sees to that), but another
-# move can be under way, so a few more are followed.
+# move can be under way, so a few more are followed. A record beside the note is the
+# member's, as a move can have been killed, unless it was put back there
+# (_apex_member_put_back).
 apex_member_key() {
 	local APEX_FOUND
 	_apex_member_find "$1" "$2" || true
@@ -254,7 +256,7 @@ _apex_member_find() {
 	for round in {1..5}; do
 		key="$2"
 		for i in {1..10}; do
-			if [[ -f $APEX_ROOT/$1/members/$key.json ]]; then
+			if _apex_member_at "$1" "$key"; then
 				APEX_FOUND=$key
 				return 0
 			fi
@@ -265,6 +267,66 @@ _apex_member_find() {
 	done
 	APEX_FOUND=$2
 	return 1
+}
+
+# _apex_member_put_back <manager> <key> — is the record under <key> an old one, put
+# back after its member had moved (issue #158)?
+#
+# A writer that gave up on the lock reads the record and then puts a new one in its
+# place. When a move is completed in between, that is a second record of the member,
+# under the key it left. To take it for the member would set the real one aside, and
+# its inbox with it. It is told by the note, which leads to a record of the same
+# registration: what has that key by right has no note, or the note of a move that was
+# killed, which leads to no record, or to another member's.
+#
+# For nearly every key there is no note, and then this costs nothing.
+_apex_member_put_back() {
+	setopt localoptions no_err_return
+	local dir="$APEX_ROOT/$1" key="$2" i
+	[[ -f $dir/moved/$key && -f $dir/members/$key.json ]] || return 1
+	for i in {1..10}; do
+		{ key=$(<"$dir/moved/$key") } 2>/dev/null
+		# Back where it began: a move there and a move back, one of them killed.
+		[[ -n $key && $key != "$2" ]] || return 1
+		[[ ! -f $dir/members/$key.json ]] || break
+		[[ -f $dir/moved/$key ]] || return 1
+	done
+	[[ ! -f $dir/moved/$key || $(cat "$dir/moved/$key" 2>/dev/null) != "$2" ]] || return 1
+	_apex_same_registration "$1" "$2" "$key"
+}
+
+# _apex_same_registration <manager> <key> <key> — are both records there, and of one
+# member?
+_apex_same_registration() {
+	jq -es 'map([.spawned_at, .role, .issue, .review_pr, .worktree]) | length == 2 and .[0] == .[1]' \
+		"$(apex_member_file "$1" "$2")" "$(apex_member_file "$1" "$3")" >/dev/null 2>&1
+}
+
+# _apex_member_at <manager> <key> — is the member's record under <key>? Looked at once
+# more in the end, as one that was put back can be removed meanwhile.
+_apex_member_at() {
+	[[ -f $APEX_ROOT/$1/members/$2.json ]] && ! _apex_member_put_back "$1" "$2" \
+		&& [[ -f $APEX_ROOT/$1/members/$2.json ]]
+}
+
+# _apex_member_sweep <manager> [<seconds>] — remove every record that was put back.
+# Under its lock, which a move to or from that key needs too. One that is still locked
+# after that time (0) stays: nothing is found by it, and the next list of the members
+# comes here again.
+_apex_member_sweep() {
+	setopt localoptions no_err_return
+	local key lock APEX_LOCK_WAIT="${2:-0}"
+	for key in "$APEX_ROOT/$1/moved"/*(N:t); do
+		_apex_member_put_back "$1" "$key" || continue
+		lock=$(apex_member_lockpath "$1" "$key")
+		apex_lock_acquire "$lock" || continue
+		if _apex_member_put_back "$1" "$key"; then
+			rm -f "$(apex_member_file "$1" "$key")"
+			apex_lock_retire "$lock"
+		else
+			apex_lock_release "$lock"
+		fi
+	done
 }
 
 # _apex_member_take <manager> <session> — lock a member's record, under the key
@@ -285,14 +347,32 @@ _apex_member_take() {
 	done
 }
 
-# _apex_member_write <file> <patch> [<extra-jq-filter>]
-# Read-merge-write of an already-locked member file.
+# _apex_member_done <manager> — the end of a write that _apex_member_take began. 1
+# when it has to be done again: it went ahead without the lock, and the member has
+# another key now. What was written may have gone along, or be in a record that this
+# has put back. Twice is better than not at all, as for a message (_inbox_put).
+_apex_member_done() {
+	setopt localoptions no_err_return
+	if [[ -n $APEX_HELD ]]; then
+		apex_lock_release "$APEX_HELD"
+		return 0
+	fi
+	[[ $(apex_member_key "$1" "$APEX_KEY") != "$APEX_KEY" ]] || return 0
+	_apex_member_sweep "$1"
+	return 1
+}
+
+# _apex_member_write <file> <patch> [<extra-jq-filter>] [<record>]
+# Read-merge-write of an already-locked member file. 1 when there is none, unless
+# <record> is given, to start from: without the lock it can have just moved. Sets
+# APEX_WROTE to the new record, for a caller that has it as a local.
 _apex_member_write() {
 	setopt localoptions no_err_return
 	local file="$1" patch="$2" filter="${3:-.}" base merged
-	base='{}'
-	if [[ -f "$file" ]]; then base=$(cat "$file"); fi
+	base=$(cat "$file" 2>/dev/null) || base="${4:-}"
+	[[ -n $base ]] || return 1
 	merged=$(printf '%s\n%s\n' "$base" "$patch" | jq -s ".[0] * .[1] | ${filter}") || return 1
+	(( ! ${+APEX_WROTE} )) || APEX_WROTE=$merged
 	apex_write_atomic "$file" "$merged"
 }
 
@@ -309,7 +389,7 @@ apex_member_create() {
 	file=$(apex_member_file "$manager" "$session")
 	lock=$(apex_member_lockpath "$manager" "$session")
 	_apex_member_lock "$manager" "$session" && held=0 || held=1
-	_apex_member_write "$file" "$patch" "${4:-.}"
+	_apex_member_write "$file" "$patch" "${4:-.}" '{}'
 	rc=$?
 	if (( rc == 0 )); then rm -f "$(apex_moved_file "$manager" "$session")"; fi
 	if (( held == 0 )); then apex_lock_release "$lock"; fi
@@ -337,7 +417,7 @@ apex_member_merge_existing() {
 		_apex_member_write "$file" "$3" "${4:-.}"
 		rc=$?
 	fi
-	[[ -z $APEX_HELD ]] || apex_lock_release "$APEX_HELD"
+	_apex_member_done "$1" || { apex_member_merge_existing "$@"; return }
 	return $rc
 }
 
@@ -355,7 +435,12 @@ apex_member_merge_here() {
 		_apex_member_write "$file" "$3" "${4:-.}"
 		rc=$?
 	fi
-	if (( held == 0 )); then apex_lock_release "$lock"; fi
+	if (( held == 0 )); then
+		apex_lock_release "$lock"
+	elif _apex_member_put_back "$1" "$2"; then
+		_apex_member_sweep "$1"
+		rc=1
+	fi
 	return $rc
 }
 
@@ -375,6 +460,8 @@ apex_member_claim() { rm -f "$(apex_moved_file "$1" "$2")"; }
 apex_member_remove() {
 	setopt localoptions no_err_return
 	local held inbox note
+	# While there is still the note to tell one that was put back by.
+	_apex_member_sweep "$1"
 	local -a notes=("$(apex_moved_file "$1" "$2")")
 	for note in "$APEX_ROOT/$1/moved"/*(N); do
 		[[ $(<"$note") != "$2" ]] || notes+=("$note")
@@ -387,6 +474,13 @@ apex_member_remove() {
 	apex_lock_acquire "$inbox.lock" && held=0 || held=1
 	rm -f "$inbox" "$inbox.handled"
 	if (( held == 0 )); then apex_lock_retire "$inbox.lock"; fi
+}
+
+# _apex_move_timeout <manager> <key> <lockpath> — log that a member was not moved,
+# because this lock could not be had.
+_apex_move_timeout() {
+	apex_event "$1" "$(jq -nc --arg s "$2" --arg f "${3:t}" \
+		'{event:"lock_timeout", session:$s, file:$f, move:true}')" 2>/dev/null
 }
 
 # apex_member_rekey <manager> <old> <new> [<json-object>] [<jq-filter>]
@@ -408,7 +502,8 @@ apex_member_remove() {
 #
 # The writers do go on, so the inbox is not copied but gets a second name, and is
 # made first when there is none. Then what a sender appends under the old one, while
-# this hangs, is under the new one too. A copy is for a file system without hard links.
+# this hangs, is under the new one too. A copy is for a file system without hard links,
+# and what comes to the old one after it is added in the end.
 #
 # The `mv` of the record is the whole move, and everything else only prepares it or
 # cleans up after it, because a hook process can be killed at any point. A note
@@ -421,7 +516,7 @@ apex_member_remove() {
 apex_member_rekey() {
 	setopt localoptions no_err_return
 	local manager="$1" old="$2" new="$3" patch="${4:-}" filter="${5:-.}" rc=1 lock
-	local from to note inbox goes
+	local from to note inbox goes copied=""
 	[[ -n $patch ]] || patch='{}'
 	if [[ $old == "$new" ]]; then
 		apex_member_merge_here "$manager" "$old" "$patch" "$filter"
@@ -434,6 +529,7 @@ apex_member_rekey() {
 	for lock in "$inbox.lock" "$goes.lock" \
 		"$(apex_member_lockpath "$manager" "$old")" "$(apex_member_lockpath "$manager" "$new")"; do
 		if ! apex_lock_acquire "$lock"; then
+			_apex_move_timeout "$manager" "$old" "$lock"
 			for lock in $held; do apex_lock_release "$lock"; done
 			return 1
 		fi
@@ -443,7 +539,7 @@ apex_member_rekey() {
 		rm -f "$goes" "$goes.handled"
 		rc=0
 		[[ -f $inbox ]] || { : >> "$inbox" } 2>/dev/null || rc=1
-		(( rc )) || ln "$inbox" "$goes" 2>/dev/null || cp "$inbox" "$goes" || rc=1
+		(( rc )) || ln "$inbox" "$goes" 2>/dev/null || { cp "$inbox" "$goes" && copied=$(wc -c < "$goes") } || rc=1
 		[[ ! -f $inbox.handled ]] || cp "$inbox.handled" "$goes.handled" || rc=1
 		# A full disk: the member stays where it is, whole.
 		(( rc )) || apex_write_atomic "$note" "$new" || rc=1
@@ -455,6 +551,9 @@ apex_member_rekey() {
 		fi
 	fi
 	if (( rc == 0 )); then
+		# What a sender put in the old one since it was copied. One that comes later
+		# still sees that the member has moved (_inbox_put).
+		[[ -z $copied ]] || tail -c "+$(( copied + 1 ))" "$inbox" >> "$goes"
 		rm -f "$inbox" "$inbox.handled" "$(apex_moved_file "$manager" "$new")"
 		# The keys it had before <old> lead straight to <new>, not by way of a key
 		# that can be given to another member.
@@ -481,20 +580,29 @@ apex_member_rekey() {
 # new seq. Bumping outside the lock let two hook processes read the same seq and
 # both claim it, so a settle callback armed for one turn could match another's.
 # Returns 1 without a record.
+#
+# A write without the lock is done again (_apex_member_done) only while seq is what it
+# was before: else this one went along with the move, or there is news since, and an
+# old status would go over a newer one. The seq it claimed is printed all the same. If
+# there is news, a timer for it finds another seq.
 apex_member_merge_bump() {
 	setopt localoptions no_err_return
-	local file rc=1 seq APEX_KEY APEX_HELD
+	local file rc=1 seq was="" APEX_KEY APEX_HELD APEX_WROTE=""
 	apex_member_exists "$1" "$2" || return 1
 	_apex_member_take "$1" "$2"
+	[[ -n $APEX_HELD ]] || was=$(apex_member_get "$1" "$APEX_KEY" seq)
 	file=$(apex_member_file "$1" "$APEX_KEY")
 	if [[ -f $file ]] \
 		&& _apex_member_write "$file" "$3" "${4:-.} | .seq = ((.seq // 0) + 1)"; then
 		rc=0
-		# Read back inside the critical section: outside it, a concurrent bump
-		# could land first and we would report a seq we do not own.
-		seq=$(jq -r '.seq' "$file" 2>/dev/null)
+		# From what was written, not from the file: a concurrent bump could land first,
+		# and we would report a seq we do not own, or a move, and there would be none.
+		seq=$(printf '%s\n' "$APEX_WROTE" | jq -r '.seq' 2>/dev/null)
 	fi
-	[[ -z $APEX_HELD ]] || apex_lock_release "$APEX_HELD"
+	if ! _apex_member_done "$1" && [[ $(apex_member_get "$1" "$2" seq) == "$was" ]]; then
+		apex_member_merge_bump "$@"
+		return
+	fi
 	if (( rc == 0 )); then printf %s "$seq"; fi
 	return $rc
 }
@@ -514,7 +622,7 @@ apex_member_merge_cas() {
 		_apex_member_write "$file" "$patch"
 		rc=$?
 	fi
-	[[ -z $APEX_HELD ]] || apex_lock_release "$APEX_HELD"
+	_apex_member_done "$1" || { apex_member_merge_cas "$@"; return }
 	return $rc
 }
 
@@ -564,6 +672,7 @@ apex_members() {
 	local dir f
 	dir=$(apex_members_dir "$1")
 	[[ -d "$dir" ]] || return 0
+	_apex_member_sweep "$1"
 	for f in "$dir"/*.json(N); do
 		f="${f##*/}"
 		printf '%s\n' "${f%.json}"

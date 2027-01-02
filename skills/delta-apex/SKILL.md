@@ -43,7 +43,7 @@ not a review.
 
 Work that is legitimately yours, hands-on:
 
-- Reading state: `status`, `pending`, `gh pr view`, `gh issue view`, CI results.
+- Reading state: `status`, `pending`, `gh pr view --json …`, `gh issue view --json …`, CI results.
 - Verifying what a worker claimed, against the world rather than its report.
 - Reviewing diffs and deciding whether they merge.
 - Filing and shaping issues; deciding order, scope, and dependencies.
@@ -834,7 +834,11 @@ for `--force`.
 `reap` targets members whose session has died or whose PR is already merged or
 closed. It never merges or closes anything itself. `UNCLEAR:` means it could not
 tell whether a member is alive, and left it alone: report it, and do not kill its
-pane or remove its worktree by hand.
+pane or remove its worktree by hand. `WAITING:` means the member's agent came back in
+a new pane and its record has not followed yet; the agent's next turn or check for
+messages moves it, and you run `reap` again after that. Where the line says that the
+agent has exited, bring the member back with `recover --yes <member>`, or, if its work
+is done, close that pane and run `reap` again.
 
 `reap` leaves a session open, and says why, when tmux-delta did not make it for
 that worktree, it is yours, or something else is running in it. Report that, and

@@ -54,15 +54,12 @@ COLOR_LAVENDER=$(tmux show-option -gqv @tmux_delta_color_pr_lavender 2>/dev/null
 CACHE_TTL=60   # seconds between GitHub API re-fetches per session+branch
 
 # One of none | failing | pending | passing, from `gh pr view --json
-# statusCheckRollup`. As `gh pr checks` sorts them, but a cancelled run and a
-# failed startup are failures. Of runs with one name and workflow only the latest
-# counts; one that has not started yet is the latest.
+# statusCheckRollup`. Every run in it counts, also one whose name a later run has:
+# GitHub's own state counts them all, and leaves the earlier attempt of a re-run
+# out by itself. Values sort as in `gh pr checks`, but a cancelled run and a
+# failed startup are failures.
 JQ_CI_STATUS='
-  (.statusCheckRollup // []) |
-  (map(select(.__typename == "CheckRun"))
-   | group_by([.workflowName, .name])
-   | map(max_by(.startedAt // "" | if . == "" or startswith("0001") then "9" else . end)))
-  + map(select(.__typename != "CheckRun"))
+  (.statusCheckRollup // [])
   | map(
       (if .__typename != "CheckRun" then .state
        elif .status == "COMPLETED" then .conclusion
