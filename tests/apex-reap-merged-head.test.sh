@@ -2,6 +2,8 @@
 # A member whose PR was squash-merged stays reapable after other PRs land on the
 # base (issue #127): its commits count as merged up to the PR's head. Anything
 # after that head, anything uncommitted and anything unreadable still holds it.
+# What a PR from a fork brought is on no branch of the remote, and is not held for
+# that, merged or not (issue #173).
 #
 # Runs the real `reap` (dry run only) on real repositories, with a worker and a
 # reviewer in one worktree, against a stubbed tmux and gh.
@@ -94,7 +96,11 @@ fixture() {
 	commit "$WT" two
 	git -C "$WT" push -q origin feature
 	HEAD_SHA=$(git -C "$WT" rev-parse HEAD)
+	members feature
+}
 
+# members <branch> — a worker and a reviewer in $WT, whose PR is 50.
+members() {
 	command rm -f "$MEMBERS"/*.json(N)
 	local pane role
 	for pane role in %1 worker %2 reviewer; do
@@ -102,7 +108,7 @@ fixture() {
 		jq -n --arg wt "$WT" --arg role "$role" '{role:$role, worktree:$wt, spawned_at:1767225600}' \
 			> "$MEMBERS/team:${pane}.json"
 	done
-	pr_cache_write "$WT" feature '{"pr_number":50,"state":"OPEN","icons":""}'
+	pr_cache_write "$WT" "$1" '{"pr_number":50,"state":"OPEN","icons":""}'
 }
 
 # Squash-merge `feature` the way GitHub does, delete the branch, and keep the
@@ -225,6 +231,82 @@ git -C "$GITHUB" push -q origin --delete feature
 git -C "$WT" fetch -q --prune origin
 pr CLOSED "$HEAD_SHA"
 held "the PR's head does not count as merged" "2 unpushed commit(s)"
+
+print "\na pull request from a fork"
+
+# The same with PR 50 from a fork: $GITHUB, on `theirs`, plays the stranger, and $WT
+# is the worktree that the picker makes.
+fork_fixture() {
+	local dir="$TMPROOT/$1"
+	REMOTE="$dir/remote.git" GITHUB="$dir/github"
+	git init -q --bare -b main "$REMOTE"
+	git init -q -b main "$GITHUB"
+	git -C "$GITHUB" remote add origin "$REMOTE"
+	commit "$GITHUB" seed
+	git -C "$GITHUB" push -q origin main
+	git clone -q "$REMOTE" "$dir/repo"
+	git -C "$GITHUB" checkout -qb theirs
+	commit "$GITHUB" one
+	commit "$GITHUB" two
+	theirs_pushed CLOSED
+	WT=$(cd "$dir/repo" && zsh -c 'source "$1/gwt.zsh"; source "$1/lib/fork-pr.sh"
+		delta_fork_worktree 50 "$2" origin >&2; print -r -- "$delta_fork_wt"' _ "$SCRIPTS" "$HEAD_SHA")
+	[[ -n $WT && $(git -C "$WT" rev-parse HEAD) == "$HEAD_SHA" ]] || bad "fixture" "no worktree at the PR's head"
+	members fork-pr-50
+}
+# theirs_pushed <state> — the stranger pushes, and the PR is in that state then.
+theirs_pushed() {
+	git -C "$GITHUB" push -qf origin theirs:refs/pull/50/head
+	HEAD_SHA=$(git -C "$GITHUB" rev-parse theirs)
+	pr "$1" "$HEAD_SHA"
+}
+
+fork_fixture fork
+offered "closed without a merge, its commits do not hold the worktree"
+pr MERGED "$HEAD_SHA"
+offered "nor after a merge"
+print uncommitted >> "$WT/one"
+held "uncommitted changes do" "uncommitted changes"
+git -C "$WT" checkout -q one
+commit "$WT" mine
+held "and so does a commit of one's own" "1 unpushed commit(s)"
+pr CLOSED "$HEAD_SHA"
+held "also where the PR was closed" "1 unpushed commit(s)"
+git -C "$WT" checkout -qb elsewhere
+members elsewhere
+held "and on another branch there" "1 unpushed commit(s)"
+
+fork_fixture fork-moved
+commit "$GITHUB" three
+theirs_pushed CLOSED
+offered "a PR that has moved on does not hold it"
+git -C "$WT" pull -q --ff-only
+commit "$GITHUB" four
+theirs_pushed CLOSED
+offered "nor do newer commits that were pulled"
+git -C "$GITHUB" commit -q --amend -m rewritten
+theirs_pushed CLOSED
+offered "nor a PR whose newest commit was rewritten"
+
+fork_fixture fork-rewritten
+git -C "$GITHUB" reset -q --hard main
+commit "$GITHUB" other
+theirs_pushed CLOSED
+offered "nor one that was rewritten as a whole"
+commit "$WT" mine
+held "but a commit of one's own on the old one does" "1 unpushed commit(s)"
+
+fork_fixture fork-pruned
+git -C "$WT" config -f "$(git -C "$WT" rev-parse --absolute-git-dir)/tmux-delta.config" \
+	tmux-delta.forkHead 1234567890123456789012345678901234567890
+offered "nor does a first head that git no longer has"
+
+fork_fixture fork-offline
+commit "$GITHUB" three
+theirs_pushed CLOSED
+git -C "$WT" pull -q --ff-only
+git -C "$WT" remote set-url origin "$TMPROOT/gone.git"
+held "what was pulled is held while the remote cannot be read" "1 unpushed commit(s)"
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

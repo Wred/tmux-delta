@@ -615,6 +615,37 @@ export DEV_EDITOR="hunk diff --watch"
 | `ctrl-o` | Open in browser (on a headless/SSH host: shows a clickable link and copies it via OSC 52) |
 | `ctrl-x` | Delete session / worktree / root repo (see `session_delete` below for the rules) |
 
+### Pull requests from a fork
+
+The picker opens a PR from a fork at the PR's head commit, in a branch
+`fork-pr-<number>` and a folder `<repo>-fork-pr-<number>`. If it can't, it says why
+and opens nothing. `git pull` there gets the PR's new commits. A plain `git push`
+fails, so it can't put the branch into your repo by accident. Opening the PR again
+finds the same worktree. If the PR has moved on since, the picker says so and changes
+nothing.
+
+Somebody else wrote what is in that folder, so nothing of it runs because you open it:
+
+- **Git hooks, `core.fsmonitor` and filters are off in that worktree**, yours too.
+  With a relative `core.hooksPath`, as husky sets it, or a relative filter command,
+  git would run the fork's files, even on `git status`. Git LFS stays on, but its
+  files are pointers until you run `git lfs pull`.
+- **direnv doesn't load its `.envrc`**, also where your `direnv.toml` whitelists the
+  folder. `direnv allow` there turns it on. Your main worktree's `.envrc` is not
+  copied. A direnv before 2.33 can't block a whitelisted folder, so the PR is then not
+  opened.
+- **The editor and the agent start only after you say yes** in the new session. With a
+  main repository that you trust, Claude Code runs hooks and codex starts MCP servers
+  from the fork without asking, and opencode loads its plugins and MCP servers in any
+  folder. Look at the changes first.
+
+Once you say yes, or run something there yourself, the above doesn't protect you: an
+agent reads the fork's `AGENTS.md` or `CLAUDE.md` and can run its code.
+Programs that your shell starts for a folder, such as mise, are not covered either.
+
+`tmux-apex.sh spawn --review-pr` refuses a PR from a fork, as nobody is there to ask.
+A PR from your own fork opens as your own branch if that fork is your `origin`.
+
 ### Preset (opt-in)
 
 tmux-delta is built for many sessions, one per worktree or agent, and that is
@@ -1532,6 +1563,10 @@ Once a PR is merged, its commits up to the PR's head count as merged. Two cases
 are held although nothing would be lost, and only `--force` takes them: the base
 was merged into the branch after the PR was merged, and the PR was rebased or
 force-pushed from somewhere else.
+
+The commits that a [PR from a fork](#pull-requests-from-a-fork) brought are on no
+branch of the remote. They count as pushed, whether the PR is merged or not, and only
+commits of your own on top of them hold its worktree.
 
 **Ignored files** go with the worktree too, so one that is only there holds the
 member, and the `HOLD:` line names it. These do not hold, and the dry run names

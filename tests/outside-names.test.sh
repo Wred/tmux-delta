@@ -73,24 +73,18 @@ case "\$1" in switch-client | attach-session) exit 0 ;; esac
 [ "\$1" != set-option ] || [ ! -f '$T/set-log' ] || printf '%s\n' "\$*" >>'$T/set-log'
 exec '$REAL_TMUX' -S '$T/sock' "\$@"
 EOF
-# Answers with a file from gh/, and puts what it was asked in gh.log. One pull
-# request is found as the real gh does it: `pr view` takes digits for a number, and
-# leaves out forks when it goes by a branch; `pr list --head` does neither, and
-# stops at 30 if it gets no limit.
+# Answers with a file from gh/. One pull request is found as the real gh does it:
+# `pr view` takes digits for a number, and leaves out forks when it goes by a branch.
 export ON_GH=$T/gh
 cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env zsh
-print -r -- "${(qq)@}" >>"$ON_GH.log"
 pick=.
 case "$*" in
 	'auth status'*) exit 0 ;;
 	*linkedPullRequests*) f=linked ;;
 	'issue list'*) f=issues ;;
 	'issue view'*) f=issue ;;
-	'pr list'*)
-		f=prs sel=${${(M)@:#--head=*}#--head=}
-		lim=${${(M)@:#--limit=*}#--limit=}
-		[[ -z $sel ]] || f=all pick="map(select(.headRefName == \$sel))[:${lim:-30}]" ;;
+	'pr list'*) f=prs ;;
 	'pr view'*)
 		f=pr sel=
 		a=("${@[3,-1]}")
@@ -181,30 +175,28 @@ jq -n --arg t "$TITLE" --arg b "$BRANCH" '
 	[{number:7, title:$t, labels:[{name:$t}], assignees:[{login:"me"}]},
 	 {number:8, title:"plain", labels:[], assignees:[]}]' >"$T/gh/issues"
 jq -n --arg t "$TITLE" --arg b "$BRANCH" --arg a "$AUTHOR" '
-	[{number:41, title:$t, headRefName:$b, author:{login:$a}, isDraft:false, reviewDecision:"",
+	[{number:41, title:$t, headRefName:$b, isCrossRepository:false, author:{login:$a}, isDraft:false, reviewDecision:"",
 	  statusCheckRollup:[{__typename:"StatusContext", state:"SUCCESS"}], mergedAt:null},
-	 {number:42, title:"plain", headRefName:"plain", author:{login:"me"}, isDraft:false, reviewDecision:"",
+	 {number:42, title:"plain", headRefName:"plain", isCrossRepository:false, author:{login:"me"}, isDraft:false, reviewDecision:"",
 	  statusCheckRollup:[{__typename:"StatusContext", state:"SUCCESS"}], mergedAt:null}]' >"$T/gh/prs"
 jq '.[0]' "$T/gh/issues" >"$T/gh/issue"
 jq '.[0] + {url:"https://x/41", state:"OPEN"}' "$T/gh/prs" >"$T/gh/pr"
 C1_BRANCH="seq${C1}31m"
 jq --arg c1 "$C1_BRANCH" '
-	def pr(n; b): {number:n, headRefName:b, title:"t", state:"OPEN", isCrossRepository:false, url:"https://x/\(n)"};
-	map(. + {url:"https://x/\(.number)", state:"OPEN", isCrossRepository:false})
-	+ [pr(43; $c1), pr(45; "171"), pr(171; "other"), pr(46; "twice"), pr(47; "twice"), pr(49; "semi;"),
-	   pr(50; "old") + {state:"MERGED"}, pr(51; "old"),
-	   (pr(48; "forked"), pr(52; "old"), pr(53; "main"), (range(100; 140) as $n | pr($n; "patch"))
-	    | .isCrossRepository = true), pr(60; "patch")]
+	def rest: {url:"https://x/\(.number)", state:"OPEN", headRefOid:("0" * 40)};
+	def pr(n; b): {number:n, headRefName:b, title:"t", isCrossRepository:false} | . + rest;
+	map(. + rest)
+	+ [pr(43; $c1), pr(44; "-x"), pr(45; "171"), pr(171; "other"), pr(46; "twice"), pr(47; "twice"), pr(49; "semi;"),
+	   (pr(48; "forked"), pr(52; "twice"), pr(53; "main") | .isCrossRepository = true)]
 	' "$T/gh/prs" >"$T/gh/all"
 print '{"linkedPullRequests":[]}' >"$T/gh/linked"
 
 # ─── the lists ────────────────────────────────────────────────────────────────
 print "a title in the picker's lists"
 cd "$REPO"
-for list key in --list-issues issue:7 --list-prs "pr:$BRANCH" --list-prs-ready "pr:$BRANCH" --list-prs-closed "pr:$BRANCH"; do
+for list keys in --list-issues $'issue:7\nissue:8' --list-prs $'pr:41\npr:42' --list-prs-ready $'pr:41\npr:42' --list-prs-closed $'pr:41\npr:42'; do
 	out=$(picker $list)
-	eq "$list: a row for each, and the key of each" \
-		"$key"$'\n'"${${key:#pr:*}:+issue:8}${${(M)key:#pr:*}:+pr:plain}" "$(print -r -- "$out" | cut -f1)"
+	eq "$list: a row for each, and the key of each" "$keys" "$(print -r -- "$out" | cut -f1)"
 	has "$list: the title is as it was written" "Fix \"it\" \\ and \\\" \\n \\\\ 'so' $RUNS" "$out"
 	eq "$list: without control characters" "$'" "${$(controls "$out")%\'}"
 done
@@ -236,29 +228,23 @@ has "the branch of one is named after its title" "-fix-it-and-n-so-hit-a" "$out"
 rm -f "${T:?}/fzf-out"
 
 print "\na branch that begins with a dash"
-: >"$T/gh.log"
-picker --spawn-pr-review -x no-switch >/dev/null
-has "a review asks gh for it as a branch" "'--head=-x'" "$(<"$T/gh.log")"
-: >"$T/gh.log"
-print -r -- $'browse\npr:-x' >"$T/fzf-out"
-( unset SSH_CONNECTION SSH_TTY; DISPLAY=:0 picker >/dev/null )
-has "and so does opening it in the browser" "'--head=-x'" "$(<"$T/gh.log")"
+has "is refused" "a branch name cannot begin with '-': -x" "$(picker --spawn-pr-review 44 no-switch)"
 
-print "\nthe pull request of a branch"
-# reviewed <branch> — the PR that a review of it, from the picker, is for.
+print "\na pull request goes by its number"
+# reviewed <number> <branch> — the PR that the session of this branch is for, after
+# a review was started.
 reviewed() {
-	local s="=${REPO:t}-$1:"
+	local s="=${REPO:t}-$2:"
 	picker --spawn-pr-review "$1" no-switch >/dev/null
 	tmux show-environment -t "$s" CODING_AGENT_PR 2>&1
 	tmux kill-session -t "$s" 2>/dev/null
 }
-eq "of digits: not the one with that number" "CODING_AGENT_PR=45" "$(reviewed 171)"
-eq "that had another before: the open one" "CODING_AGENT_PR=51" "$(reviewed old)"
-has "that has two: neither" "more than one pull request: 46, 47" "$(picker --spawn-pr-review twice no-switch)"
-has "that is a fork's: none" "no pull request found for branch 'forked'" "$(picker --spawn-pr-review forked no-switch)"
-eq "that many forks have too: the one of this repo" "CODING_AGENT_PR=60" "$(reviewed patch)"
-eq "and no session for those" "" "${(M)${(f)"$(tmux list-sessions -F '#{session_name}')"}:#*-(twice|forked)}"
-print -r -- $'browse\npr:171' >"$T/fzf-out"
+eq "with a branch named like another's number" "CODING_AGENT_PR=45" "$(reviewed 45 171)"
+eq "and that other one" "CODING_AGENT_PR=171" "$(reviewed 171 other)"
+eq "one of two with the same branch" "CODING_AGENT_PR=46" "$(reviewed 46 twice)"
+eq "and the other of them" "CODING_AGENT_PR=47" "$(reviewed 47 twice)"
+has "no branch is taken for one" "could not read PR #twice" "$(picker --spawn-pr-review twice no-switch)"
+print -r -- $'browse\npr:45' >"$T/fzf-out"
 ( unset SSH_CONNECTION SSH_TTY; DISPLAY=:0 picker >/dev/null )
 await "$T/opened"
 eq "opened in the browser" "https://x/45" "$(cat "$T/opened" 2>&1)"
@@ -370,7 +356,7 @@ await "$T/agent"
 has "a reviewer for the PR gets a pane in its session" "Spawned monitor: $S:%" "$out"
 eq "its agent runs in its worktree" "$WT" "$(head -n 1 "$T/agent" 2>/dev/null)"
 KEY=${${(M)${(f)out}:#Spawned*}#Spawned monitor: }
-# Apex knows the number, also of one of two with the same branch.
+# Also where two have the same branch.
 apex spawn --review-pr 47 --role monitor --agent claude --agent-flags bypassPermissions >/dev/null
 eq "a review is for the PR that was named" "CODING_AGENT_PR=47" "$(tmux show-environment -t "=${REPO:t}-twice:" CODING_AGENT_PR 2>&1)"
 tmux kill-session -t "=${REPO:t}-twice:"
@@ -419,6 +405,7 @@ all_there() {
 }
 before=$(all_there)
 for pr branch in 48 "a new name" 52 "the name of a branch here" 53 "main"; do
+	has "$branch: the picker starts none for apex" "PR #$pr is from a fork" "$(picker --spawn-pr-review $pr no-switch)"
 	out=$(apex spawn --review-pr $pr --role monitor --agent claude --agent-flags bypassPermissions)
 	eq "$branch: no review is started" 1 $?
 	has "$branch: and it says why" "PR #$pr is from a fork" "$out"
@@ -428,7 +415,7 @@ eq "nothing is made for them" "$before" "$(all_there)"
 print "\na reviewer beside what is open already"
 for pr branch what in 43 "$C1_BRANCH" "a control character" 49 "semi;" "a semicolon at the end"; do
 	rm -f "${T:?}/agent"
-	picker --spawn-pr-review "$branch" no-switch >/dev/null
+	picker --spawn-pr-review $pr no-switch >/dev/null
 	await "$T/agent"
 	rm -f "${T:?}/agent"
 	apex spawn --review-pr $pr --role monitor --agent claude --agent-flags bypassPermissions >/dev/null

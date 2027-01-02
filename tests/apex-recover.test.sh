@@ -809,7 +809,7 @@ print "\napex spawn into an existing session"
 cat > "$BIN/gh" <<'EOF'
 #!/bin/sh
 case "$*" in
-	*"pr list"*number*) echo 43 ;;
+	*"pr view 43 "*) echo '{"number":43,"headRefName":"fix-issue-42","headRefOid":"0123456789012345678901234567890123456789","isCrossRepository":false,"url":"https://x/o/r/pull/43"}' ;;
 	*) echo "" ;;
 esac
 EOF
@@ -829,7 +829,7 @@ printf '%%50\t%s\t\n' "$SESSION_NAME" >> "$STUB/panes"
 print -r -- 42 > "$STUB/env.$(print -r -- "${SESSION_NAME//[^a-zA-Z0-9]/_}").CODING_AGENT_ISSUE"
 
 before=$(grep -c '' "$STUB/panes")
-out=$("$SCRIPTS/tmux-picker.sh" --spawn-pr-review fix-issue-42 no-switch \
+out=$("$SCRIPTS/tmux-picker.sh" --spawn-pr-review 43 no-switch \
 	CODING_AGENT_ROLE=monitor "CODING_AGENT_APEX_SESSION=$MANAGER" 2>&1)
 eq "the reviewer gets its own new pane" $(( before + 1 )) "$(grep -c '' "$STUB/panes")"
 contains "…and the spawn reports it as a pane-scoped member" "$SESSION_NAME:%" "$out"
@@ -852,7 +852,7 @@ contains "the new pane is launched with the managed marker" \
 
 # Re-spawning the same review reuses the pane rather than stacking another.
 before=$(grep -c '' "$STUB/panes")
-"$SCRIPTS/tmux-picker.sh" --spawn-pr-review fix-issue-42 no-switch \
+"$SCRIPTS/tmux-picker.sh" --spawn-pr-review 43 no-switch \
 	CODING_AGENT_ROLE=monitor "CODING_AGENT_APEX_SESSION=$MANAGER" >/dev/null 2>&1
 eq "re-spawning the same review adds no pane" "$before" "$(grep -c '' "$STUB/panes")"
 

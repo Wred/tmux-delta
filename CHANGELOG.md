@@ -60,10 +60,20 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   control sequences to your terminal. `gh` took a PR's branch that begins with a dash
   for an option. And the commands that apex gives the manager did not quote the
   member's name.
-- **A PR whose branch is named like a number is no longer taken for the PR with that
-  number.** A review of it, or opening it in the browser, went to the other one. When
-  a branch has more than one PR and no single open one, the picker now says so.
+- **A PR from a fork now opens with the PR's code.** The picker went by the branch
+  name alone, so you got a new branch from the default one, or a branch of your own
+  with the same name. Now the worktree is at the PR's head commit, in a branch
+  `fork-pr-<number>`, or the picker says why not and opens nothing. Worktrees that were
+  made for such a PR before are left as they are; remove them yourself.
+- **Security: nothing of a fork runs because you open its PR.** Git hooks, filters and
+  `.envrc` are off in that worktree, and the editor and the agent start only after you
+  say yes there. Claude Code, codex and opencode can run what a folder brings without
+  asking. See "Pull requests from a fork" in the README.
+- **The picker goes by a PR's number, not its branch.** One whose branch is named like
+  a number, or like another PR's branch, was taken for the other one. The mark for an
+  open session had the same problem.
 - `tmux-apex.sh spawn --review-pr` refuses a PR from a fork for now, and says so.
+- "Review all" in the Ready tab goes on when one of the PRs cannot be opened.
 - In apex, the pills and messages to an agent, a `;` at the end of a name or a text
   no longer ends the tmux command early. For a branch named like that,
   `tmux-apex.sh spawn` reported an agent and started none.

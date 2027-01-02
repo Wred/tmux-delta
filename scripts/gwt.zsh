@@ -200,6 +200,10 @@ gwtrm() {
     fi
   fi
 
+  # The key that delta_fork_worktree put in the repo's config for this worktree.
+  local fork_include=""
+  [[ -z $dir ]] || fork_include=$(git -C "$dir" config --get tmux-delta.forkInclude 2>/dev/null)
+
   local kept="" by_hand=""
   if [[ -n $branch ]]; then
     kept=$(_gwt_keeps "$branch" "$main_tree") || kept=""
@@ -264,6 +268,8 @@ gwtrm() {
   fi
 
   git -C "$main_tree" worktree prune
+  [[ -z $fork_include || -d $dir ]] \
+    || git -C "$main_tree" config --unset "$fork_include" 2>/dev/null
 
   # `reap` gives the commit it judged: a branch that has moved since is kept.
   local at=${TMUX_DELTA_BRANCH_AT:-}

@@ -67,6 +67,7 @@ source "${SCRIPTS}/lib/apex-profiles.sh"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/agent-default.sh"
 source "${SCRIPTS}/lib/session-mark.sh"
+source "${SCRIPTS}/lib/fork-pr.sh"
 source "${SCRIPTS}/lib/agent-session.sh"
 source "${SCRIPTS}/lib/claude-box.sh"
 source "${SCRIPTS}/lib/claude-waiting.sh"
@@ -3159,16 +3160,15 @@ _cmd_spawn() {
 	if [[ -n $issue ]]; then
 		out=$("${SCRIPTS}/tmux-picker.sh" --spawn-issue "$issue" "$mode" "$switch" "${envs[@]}") || _die "spawn failed"
 	else
-		local found branch
-		found=$(gh pr view "$review_pr" --json number,isCrossRepository,headRefName \
-			--jq '"\(.number)\t\(.isCrossRepository)\t\(.headRefName)"' 2>/dev/null)
-		branch=${found#*$'\t'*$'\t'}
-		[[ -z $branch ]] && _die "spawn: could not resolve branch for PR #$review_pr"
-		# Its branch is not one of this repo: the worktree would hold other code.
-		[[ $found != *$'\ttrue\t'* ]] \
-			|| _die "spawn: PR #$review_pr is from a fork, so there is no branch of this repository to review it in. That is not supported yet."
-		# With the number, as a branch of digits would pass for one.
-		out=$("${SCRIPTS}/tmux-picker.sh" --spawn-pr-review "$branch" "$switch" "CODING_AGENT_PR=${found%%$'\t'*}" "${envs[@]}") || _die "spawn failed"
+		local found
+		found=$(gh pr view "$review_pr" --json number,isCrossRepository \
+			--jq '"\(.number)\t\(.isCrossRepository)"' 2>/dev/null)
+		[[ -z $found ]] && _die "spawn: could not read PR #$review_pr"
+		# An agent can run what the folder brings as soon as it starts, and here
+		# nobody is asked first, as tmux-dev-layout.sh does.
+		[[ $found != *$'\ttrue' ]] \
+			|| _die "spawn: PR #$review_pr is from a fork. Starting an agent in one unattended is not supported: open it in the picker."
+		out=$("${SCRIPTS}/tmux-picker.sh" --spawn-pr-review "${found%%$'\t'*}" "$switch" "${envs[@]}") || _die "spawn failed"
 	fi
 
 	local line session worktree
@@ -6830,6 +6830,23 @@ _reap_risk() {
 		pushed=("$remote_sha")
 	else
 		pushed=(--remotes)
+	fi
+	# What a PR from a fork brought is on no branch of a remote, and would be held
+	# forever. GitHub keeps it as the PR's head. The commit the worktree was made at
+	# came from there too, also when the PR has been rewritten since.
+	local fork_pr="" fork_remote=""
+	if fork_pr=$(delta_fork_pr "$wt"); then
+		pushed=(--remotes)
+		local made_at=""
+		made_at=$(git -C "$wt" config tmux-delta.forkHead 2>/dev/null) || made_at=""
+		! git -C "$wt" cat-file -e "${made_at}^{commit}" 2>/dev/null || pushed+=("$made_at")
+		fork_remote=$(git -C "$wt" config tmux-delta.forkRemote 2>/dev/null) || fork_remote=origin
+		remote_sha=$(GIT_TERMINAL_PROMPT=0 git -C "$wt" ls-remote "$fork_remote" "refs/pull/$fork_pr/head" 2>/dev/null | cut -f1) || remote_sha=""
+		if [[ -n $remote_sha ]]; then
+			git -C "$wt" cat-file -e "${remote_sha}^{commit}" 2>/dev/null \
+				|| GIT_TERMINAL_PROMPT=0 git -C "$wt" fetch -q --no-tags --no-recurse-submodules "$fork_remote" "refs/pull/$fork_pr/head" 2>/dev/null || true
+			! git -C "$wt" cat-file -e "${remote_sha}^{commit}" 2>/dev/null || pushed+=("$remote_sha")
+		fi
 	fi
 	unpushed=$(git -C "$wt" rev-list --count HEAD --not $pushed 2>/dev/null) || unpushed=""
 

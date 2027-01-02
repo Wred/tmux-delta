@@ -61,6 +61,26 @@ source "${SELF:h}/lib/agent-prompts.sh"
 source "${SELF:h}/lib/agent-default.sh"
 source "${SELF:h}/lib/tmux-literal.sh"
 
+# In the worktree of a PR from a fork, all that the editor and the agent find was
+# written by a stranger, and some of it can run when they start: claude takes hooks,
+# codex MCP servers and opencode plugins from the folder, without asking if the main
+# repository is trusted. So ask, and start nothing where nobody is there to answer.
+source "${SELF:h}/lib/fork-pr.sh"
+local fork_pr
+if fork_pr=$(delta_fork_pr "$PWD"); then
+	print "
+PR #$fork_pr is from a fork: somebody else wrote what is in this folder. None of it has
+run yet. Git hooks and .envrc are off here. But a coding agent, and some editors, can
+run hooks, plugins or MCP servers from the folder as soon as they start, and the agent
+may not ask you first. Look at the changes before you say yes."
+	if [[ -n $apex_session ]] || ! read -q "?Start the editor and the agent here? [y/N] "; then
+		print -r -- "
+Not started. To be asked again, run: ${(q)SELF}"
+		exit 0
+	fi
+	print
+fi
+
 # Managed-worker instructions, when this session was spawned by an apex manager.
 local managed_prompt
 managed_prompt=$(delta_managed_prompt "$agent_role" "$apex_session")
@@ -71,6 +91,10 @@ managed_prompt=$(delta_managed_prompt "$agent_role" "$apex_session")
 # direnv exec loads .envrc before running the inner command, so CODING_AGENT
 # from the worktree's .envrc is the source of truth.
 local project_dir=$PWD
+local -a in_env=(direnv exec "$project_dir")
+# The .envrc of a fork is blocked, until the user allows it. Some versions of direnv
+# then start nothing at all, and the pane would close with no word.
+[[ -z $fork_pr ]] || $in_env true 2>/dev/null || in_env=()
 
 # The agent the pane will run. The pane resolves CODING_AGENT only after
 # `direnv exec` has loaded the worktree's .envrc and `zsh -ic` its rc files; the
@@ -82,7 +106,7 @@ local resolved_agent=""
 if [[ -n $apex_session || -n $pr ]]; then
 	local -a probe_env=()
 	[[ -n $coding_agent ]] && probe_env=(env "CODING_AGENT=$coding_agent")
-	resolved_agent=$("${probe_env[@]}" direnv exec "$project_dir" zsh -ic \
+	resolved_agent=$("${probe_env[@]}" "${in_env[@]}" zsh -ic \
 		'print -r -- "__delta_agent__=${CODING_AGENT:-'${DELTA_DEFAULT_AGENT}'}"' \
 		</dev/null 2>/dev/null | sed -n 's/^__delta_agent__=//p' | tail -1)
 	resolved_agent=${resolved_agent:-${coding_agent:-$DELTA_DEFAULT_AGENT}}
@@ -110,9 +134,10 @@ inner=$(delta_agent_launch_cmd '${CODING_AGENT:-'${DELTA_DEFAULT_AGENT}'}' "$age
 # -P -F publishes the agent pane id so other sessions (and tmux-apex.sh) can
 # address this agent with send-keys.
 local agent_pane
+(( ! ${#in_env} )) || in_env[3]=$(delta_tmux_arg "$project_dir")
 agent_pane=$(tmux split-window -h -p $DELTA_AGENT_PANE_PCT_NEW \
 	-c "$(delta_tmux_literal "$project_dir")" -P -F '#{pane_id}' \
-	direnv exec "$(delta_tmux_arg "$project_dir")" zsh -ic "$inner")
+	"${in_env[@]}" zsh -ic "$inner")
 [[ -n $agent_pane ]] && tmux set-option -t "$sid" @agent_pane "$agent_pane"
 
 # Register this pane with apex (member identity is session:pane_id) if this
