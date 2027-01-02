@@ -5,6 +5,12 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- With opencode, a pane stays "working" while a turn runs that you left with `/new`
+  or by writing in another conversation, and no longer stays so for good when it
+  cannot tell which conversation is its own (opencode without the input hook).
+  `doctor` no longer counts the plugin as loaded when the process id it left behind
+  belongs to something else by now, and apex also recognises a pane called
+  `opencode2` or `opencode.exe`, so it does not type into one without the plugin.
 - **apex no longer types into a pane that is in copy mode, or in the tree of
   `choose-tree`.** A `send` there could wait for ever, or report success while
   nothing arrived, and its letters acted on the mode. It is now refused with the

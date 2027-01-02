@@ -895,6 +895,72 @@ for (const [name, delete_] of [
 	x.stop();
 }
 
+console.log("gone on from a running turn (issue #190)");
+const last = () => reports().at(-1);
+// A pane whose turn in ses_a runs, and that the human has gone on from to ses_b.
+async function movedOn({ hook = true } = {}) {
+	const x = await start(MEMBER, { hook });
+	x.show("ses_a");
+	await until(() => chatOf("%5") === "ses_a");
+	x.run("ses_a");
+	await until(() => reports().length);
+	x.route = { type: "home" }; // /new
+	x.type("ses_b");
+	await until(() => chatOf("%5") === (hook ? "ses_b" : ""));
+	return x;
+}
+{
+	const x = await movedOn();
+	x.run("ses_b");
+	await settled();
+	x.end("ses_b");
+	await settled();
+	ok("the pane is not idle while the turn it left goes on", () => assert.match(last(), /^set/));
+	x.parents.ses_sub = "ses_a";
+	x.status.ses_sub = "running";
+	x.permissions.ses_sub = [{ id: "p" }];
+	x.service.emit("permission.asked", { id: "p", sessionID: "ses_sub" });
+	await until(() => last().startsWith("notify"));
+	ok("…and is blocked when that one is", () => assert.match(last(), /^notify/));
+	x.permissions.ses_sub = [];
+	x.status.ses_sub = "idle";
+	x.end("ses_a");
+	await until(() => last().startsWith("clear"));
+	ok("…and is idle once it has ended", () => assert.equal(last(), "clear ses_b"));
+	x.stop();
+}
+{
+	const x = await movedOn();
+	await settled();
+	ok("the new conversation being idle changes nothing", () => assert.match(last(), /^set/));
+	x.service.emit("session.deleted", { sessionID: "ses_a" });
+	await until(() => last().startsWith("clear"));
+	ok("…and deleting the left one ends it", () => assert.match(last(), /^clear/));
+	x.stop();
+}
+{
+	const x = await movedOn();
+	x.run("ses_b");
+	x.route = { type: "home" };
+	x.service.emit("session.deleted", { sessionID: "ses_b" });
+	await settled();
+	ok("deleting the new one does not end the left one", () => assert.match(last(), /^set/));
+	x.end("ses_a");
+	await until(() => last().startsWith("clear"));
+	ok("…until that has ended", () => assert.match(last(), /^clear/));
+	x.stop();
+}
+{
+	// Without the input hook the pane cannot tell which is its own then.
+	const x = await movedOn({ hook: false });
+	await settled();
+	ok("a pane that gives up its conversation stays working while its turn runs", () => assert.match(last(), /^set/));
+	x.end("ses_a");
+	await until(() => last().startsWith("clear"));
+	ok("…and does not stay so afterwards", () => assert.match(last(), /^clear/));
+	x.stop();
+}
+
 console.log("manager");
 const ping = (t) => t.service.messages.find((m) => m.kind === "synthetic");
 async function managing(wake, { input = "", running = false } = {}) {

@@ -488,6 +488,25 @@ sleep 30 & dead=$!; kill $dead; wait $dead 2>/dev/null || true
 out=$(NATIVE_PID=$dead tick)
 contains "a dead advertiser's manager is nudged as before" "[apex] a member just changed state" "$(keys)"
 
+# npm installs opencode as `opencode2` too, and its binary is `opencode.exe`. Such a
+# pane is opencode's also where apex has no agent on record (issue #190). The second
+# one is on the allow list only when somebody put it there.
+for name in opencode2 opencode.exe; do
+	reset
+	member 'w:%7' idle 3 -1
+	out=$(PANE_CMD=$name NATIVE_PID=$$ tick)
+	contains "$name without a conversation is not called delivered" "has no conversation of its own" "$out"
+
+	reset
+	member 'w:%7' idle 3 -1
+	functions -c _agent_cmds _agent_cmds_real
+	_agent_cmds() { print -r -- "opencode opencode2 opencode.exe" }
+	out=$(PANE_CMD=$name tick)
+	functions -c _agent_cmds_real _agent_cmds; unfunction _agent_cmds_real
+	eq "$name without the plugin is not typed into" "" "$(keys)"
+	contains "…and the tick says why" "has not loaded the plugin" "$out"
+done
+
 # ── not nudging twice for one event ───────────────────────────────────
 # A nudge can sit queued behind a long manager turn. Re-sending every second
 # until it lands would bury the manager in duplicates, so the same fingerprint

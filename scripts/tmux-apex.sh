@@ -411,6 +411,10 @@ _agent_pane() {
 # reports that instead. opencode is its own binary.
 typeset -g _APEX_AGENT_CMDS="node claude codex gemini pi opencode"
 
+# What an opencode process, and so its pane, can be called: npm installs `opencode2`
+# too, and the binary in its package is `opencode.exe`.
+typeset -g _APEX_OPENCODE_NAMES='opencode(|2|.exe)'
+
 _agent_cmds() {
 	local allow
 	allow=$(tmux show-option -gqv @tmux_delta_apex_agent_cmds 2>/dev/null)
@@ -1322,10 +1326,11 @@ _pane_runs_codex() {
 		|| [[ $(tmux display-message -p -t "$1" '#{pane_current_command}' 2>/dev/null) == codex ]]
 }
 
-# _pane_runs_opencode <pane> [<agent>] — an npm-installed one can be just `node` there.
+# _pane_runs_opencode <pane> [<agent>] — by what apex has on record, or else by what
+# runs there.
 _pane_runs_opencode() {
 	[[ ${2:-} == opencode ]] && return 0
-	[[ $(tmux display-message -p -t "$1" '#{pane_current_command}' 2>/dev/null) == opencode ]]
+	[[ $(tmux display-message -p -t "$1" '#{pane_current_command}' 2>/dev/null) == $~_APEX_OPENCODE_NAMES ]]
 }
 
 # _pane_may_be_codex <pane> — for a pane apex does not know the agent of: does it
@@ -9174,24 +9179,23 @@ _opencode_too_old() {
 
 # _opencode_plugin_report — whether opencode can use the plugin. That it is linked says
 # nothing about that: opencode 1.x has no such plugins, and 2.x may fail to load one.
-# Only the plugin itself can tell, by what it sets on the pane it runs in. tmux does not
-# name every such pane after opencode: under npx it says `npm`, so the process that the
-# plugin names there counts too.
+# Only the plugin itself can tell, by what it sets on the pane it runs in: the id of its
+# process. That one has to be an opencode, as the id may be another's by now. What tmux
+# calls the pane is not enough either way: under npx it says `npm`.
 _opencode_plugin_report() {
-	local v pane cmd pid role chat agent comm names='opencode(|2|.exe)'
+	local v pane cmd pid role chat agent comm
 	local -a with=() without=() idle=()
 	if v=$(_opencode_too_old); then
 		print -r -- "opencode plugin: opencode $v is NOT SUPPORTED, tmux-delta needs 2.x. fix: opencode upgrade"
 		return
 	fi
 	while IFS='|' read -r pane cmd pid role chat agent; do
-		if [[ $pid != <-> ]] || ! kill -0 "$pid" 2>/dev/null; then
-			[[ $cmd != $~names ]] || without+=($pane)
+		comm=""
+		[[ $pid != <-> ]] || comm=$(ps -o comm= -p "$pid" 2>/dev/null)
+		# macOS prints a path.
+		if [[ ${comm:t} != $~_APEX_OPENCODE_NAMES ]]; then
+			[[ $cmd != $~_APEX_OPENCODE_NAMES ]] || without+=($pane)
 			continue
-		fi
-		if [[ $cmd != $~names ]]; then
-			comm=$(ps -o comm= -p "$pid" 2>/dev/null)
-			[[ ${comm:t} == $~names ]] || continue
 		fi
 		with+=($pane)
 		# As in the plugin: another opencode in the manager's session is not the manager.
