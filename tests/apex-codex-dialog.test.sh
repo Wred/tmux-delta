@@ -54,12 +54,16 @@ case "$1" in
 	# tmux's guard on the Enter: -F -t <pane> <condition> <command> <else>. The
 	# cursor is $LOG/cursor, or for one look $LOG/moved.
 	if-shell)
+		# The clear keys go the same way: on to `send-keys` below.
+		if [[ $6 != 'send-keys -t '*' Enter ;'* ]]; then
+			"$ZSH_ARGZERO" ${=6%% \;*}; print typed; exit
+		fi
 		now=$LOG/cursor
 		[[ ! -e $LOG/moved ]] || now=$LOG/moved
 		read -r flag row < "$now"
 		rm -f -- "$LOG/moved"
 		if [[ $flag == 1 && $5 == *"cursor_x},2}"* && $5 == *"cursor_y},$row}"* ]]; then
-			print -r -- "-t $4 Enter" >> "$LOG/keys"; print sent
+			print -r -- "-t $4 Enter" >> "$LOG/keys"; print typed
 		else
 			print held
 		fi ;;
@@ -82,7 +86,7 @@ case "$1" in
 		else
 			flag=unbracketed; [[ ${@[-2]} != 'paste-buffer -p '* ]] || flag=-p
 			print -r -- "paste $flag -t ${@[-4]} -- $(cat)" >> "$LOG/keys"
-			print pasted
+			print typed
 		fi
 		[[ ( $verb == load-buffer || "$*" == *' -l '* ) && -e $LOG/then-screen ]] && {
 			mv "$LOG/then-screen" "$LOG/screen"; mv "$LOG/then-cursor" "$LOG/cursor" }
@@ -273,18 +277,18 @@ contains "as a bracketed paste, which its questions ignore" "paste -p -t %7 -- h
 for loc in C C.UTF-8; do
 	reset
 	long=${(l:1999::é:)}Z
-	( export LC_ALL=$loc; APEX_UTF8_LOCALE=C.UTF-8; _codex_paste %7 "$long" )
+	( export LC_ALL=$loc; APEX_UTF8_LOCALE=C.UTF-8; _pane_type %7 "$long" codex )
 	eq "[$loc] a long text goes in pieces codex shows as they are" 3 "$(grep -c '^paste -p' "$LOG/keys")"
 	eq "[$loc] …which add up to it" "$long" "$(sed 's/^paste -p -t %7 -- //' "$LOG/keys" | tr -d '\n')"
 done
-reset; _codex_paste %7 $'a\e[201~n\tb'
+reset; _pane_type %7 $'a\e[201~n\tb' codex
 eq "nothing in it can end the paste early" "paste -p -t %7 -- a [201~n b" "$(typed)"
 reset; print claude > "$LOG/command"; cp "$FIX/claude-2.1.358-idle.ansi" "$LOG/screen"; print "0 0" > "$LOG/cursor"
 APEX_SEND_SETTLE_TICKS=1 _send_to_pane %7 hello claude >/dev/null 2>&1 || true
-contains "another agent is typed into as before" "-t %7 -l -- hello" "$(typed)"
+contains "another agent is typed into as before" "paste unbracketed -t %7 -- hello" "$(typed)"
 
 reset; touch "$LOG/paste-fails"
-rc=0; _codex_paste %7 "secret" || rc=$?
+rc=0; _pane_type %7 "secret" codex || rc=$?
 eq "a paste that fails says so" 1 $rc
 contains "…and leaves no buffer behind" "delete-buffer -b apex-" "$(<"$LOG/deleted")"
 

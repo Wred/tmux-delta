@@ -5,6 +5,11 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **apex no longer types into a pane that is in copy mode, or in the tree of
+  `choose-tree`.** A `send` there could wait for ever, or report success while
+  nothing arrived, and its letters acted on the mode. It is now refused with the
+  reason, and the mode is left as it is. The watcher nudges a manager later. A
+  paired review that meets one stops as stuck until `pair-resume`.
 - **A pane no longer drops into view mode by itself.** What tmux-delta ran in the
   background could print over a pane, which then took your keys, and apex's
   messages, until you left the mode. Starting the watcher twice at once did that.
