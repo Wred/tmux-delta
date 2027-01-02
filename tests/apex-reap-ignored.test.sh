@@ -47,10 +47,15 @@ mkdir -p "$MEMBERS" "$BIN"
 
 # $TMPROOT/on-kill runs once, when a pane is first closed. While there is a
 # $TMPROOT/closed, there are no panes but the manager's, and while there is a
-# $TMPROOT/closed-1, the first member has none.
+# $TMPROOT/closed-1, the first member has none. The manager has a pane only while there
+# is a $TMPROOT/manager-at, which says where.
 cat > "$BIN/tmux" <<EOF
 #!/bin/sh
 [ ! -e '$TMPROOT/closed' ] || case "\$*" in *%1*|*%2*|list-panes*) exit 1 ;; esac
+[ ! -e '$TMPROOT/manager-at' ] || case "\$*" in
+	list-panes*session_name*) printf 'manager:%%0\nteam:%%1\nteam:%%2\n'; exit ;;
+	*%0*pane_current_path*) cat '$TMPROOT/manager-at'; exit ;;
+esac
 [ ! -e '$TMPROOT/closed-1' ] || case "\$*" in
 	*%1*) exit 1 ;;
 	list-panes*session_name*) echo team:%2; exit ;;
@@ -83,10 +88,14 @@ case "\$*" in
 *) exit 1 ;;
 esac
 EOF
-# $TMPROOT/on-remove runs once, when git is about to remove a worktree.
+# $TMPROOT/on-remove runs once, when git is about to remove a worktree, and
+# $TMPROOT/on-remote when the remote is asked for a branch. $TMPROOT/on-forced runs
+# once, at the first look of the picker that is to have git forced for a submodule.
 cat > "$BIN/git" <<EOF
 #!/bin/sh
-case "\$*" in
+case "\$TMUX_DELTA_WITH_SUBMODULES:\$*" in
+1:*"status --porcelain"*) [ ! -f '$TMPROOT/on-forced' ] || { mv '$TMPROOT/on-forced' '$TMPROOT/on-forced.ran'; . '$TMPROOT/on-forced.ran'; } ;;
+*ls-remote*) [ ! -f '$TMPROOT/on-remote' ] || { mv '$TMPROOT/on-remote' '$TMPROOT/on-remote.ran'; . '$TMPROOT/on-remote.ran'; } ;;
 *"ls-files -v"*) [ ! -f '$TMPROOT/on-look' ] || { mv '$TMPROOT/on-look' '$TMPROOT/on-look.ran'; . '$TMPROOT/on-look.ran'; } ;;
 *"worktree remove"*) [ ! -f '$TMPROOT/on-remove' ] || { mv '$TMPROOT/on-remove' '$TMPROOT/on-remove.ran'; . '$TMPROOT/on-remove.ran'; } ;;
 esac
@@ -469,6 +478,47 @@ contains "--force: does not wait for it" "Reaped team:%1" "$out"
 no_agent
 command rm -f closed noted
 
+print "\nanother reap closes the pane while this one asks the remote"
+worktree
+agent ""
+# What the other one does: it notes the process, and closes the pane. In the second
+# look at the member, which has asked for such processes by then.
+print -r -- "jq --arg p '$AGENT ' '.closed_procs = [\$p]' '$MEMBERS/team:%1.json' > '$TMPROOT/edited'
+mv '$TMPROOT/edited' '$MEMBERS/team:%1.json'
+: > '$TMPROOT/closed'" > second
+print -r -- "mv '$TMPROOT/second' '$TMPROOT/on-remote'" > on-remote
+out=$(reap --yes)
+there "the other one was there" closed
+contains "kept" "Kept team:%1 — a process from a closed pane of its worktree still runs (pid $AGENT)" "$out"
+there "the worktree stays" "$WT/src/code"
+there "and the record" "$MEMBERS/team:%1.json"
+no_agent
+command rm -f closed on-remote.ran
+contains "once it has ended: reaped" "Reaped team:%1" "$(reap --yes)"
+
+print "\nthe manager goes into the worktree while the remote is asked"
+for flag in "" --force; do
+	worktree
+	print -r -- "echo '$WT/src' > '$TMPROOT/manager-at'" > on-kill
+	out=$(reap --yes $flag)
+	contains "$flag: kept" "Kept team:%1 — the manager is in its worktree now" "$out"
+	there "$flag: the worktree stays" "$WT/src/code"
+	command rm -f manager-at on-kill.ran
+done
+
+print "\n--force, and git does not remove the worktree"
+worktree
+git -C main worktree lock "$WT"
+agent ""
+print -r -- "kill -HUP $AGENT; : > '$TMPROOT/closed'" > on-kill
+contains "kept" "Kept team:%1" "$(reap --yes --force)"
+git -C main worktree unlock "$WT"
+out=$(reap --yes)
+contains "the next one knows of the process" "a process from a closed pane of its worktree still runs (pid $AGENT)" "$out"
+there "the worktree stays" "$WT/src/code"
+no_agent
+command rm -f closed on-kill.ran
+
 print "\nits id was given to another process"
 worktree
 outlived "another one"
@@ -536,6 +586,8 @@ print "\nwhere there is no /proc"
 	local entry=$(_proc_starts $AGENT)
 	[[ $entry == "$AGENT "*:*:* ]] && ok "the time is the one of ps" || bad "the time is the one of ps" "${(qqq)entry}"
 	[[ $(_procs_left "$entry") == $AGENT ]] && ok "it still runs" || bad "it still runs" "not found by ${(qqq)entry}"
+	[[ $(TZ=Asia/Tokyo _procs_left "$entry") == $AGENT ]] && ok "in another time zone too" \
+		|| bad "in another time zone too" "not found by ${(qqq)entry}"
 	[[ -z $(_procs_left "$AGENT Thu Jan  1 00:00:00 1970") ]] && ok "one from another time does not" \
 		|| bad "one from another time does not" "found"
 	[[ $(_procs_left "$AGENT ") == $AGENT ]] && ok "one of an unknown time counts as running" \
@@ -749,6 +801,7 @@ shut() {
 }
 listed() { git -C main worktree list --porcelain | grep -qxF "worktree $WT" }
 stuck='this user cannot delete what is in node_modules/pkg/ro/'
+no_git='git has it as a worktree, but the .git in its folder is gone or leads elsewhere, as when a disk is not mounted'
 
 print "\na directory that cannot be emptied"
 if [[ $EUID == 0 ]]; then
@@ -788,7 +841,7 @@ else
 	chmod 755 "$WT/node_modules/pkg/ro"
 	command rm -f on-kill.ran
 
-	print "\nwhat an earlier removal has left"
+	print "\na folder that is no worktree of git's any more"
 	worktree
 	shut
 	! git -C main worktree remove "$WT" 2>/dev/null || bad "git fails to remove it" "it did not"
@@ -797,16 +850,30 @@ else
 	for flags in "" --yes "--yes --force"; do
 		out=$(reap ${=flags})
 		contains "reap $flags: says what it is" "team:%1  — KEPT: git does not have $WT as a worktree any more" "$out"
-		contains "reap $flags: and what to do" "delete the folder yourself, and run reap again. Its branch was not deleted." "$out"
+		contains "reap $flags: that it can hold work" "can still be the whole worktree, with work that was never committed" "$out"
+		contains "reap $flags: and what to do" "Once nothing in it is needed, delete the folder yourself and run reap again." "$out"
 		lacks "reap $flags: not reaped" "Reaped" "$out"
 	done
 	command rm -f "$WT/.git"
-	contains "the same with no .git in it" "KEPT: git does not have $WT as a worktree any more" "$(reap)"
+	contains "the same with no .git in it" "KEPT: git does not have $WT as a worktree any more" "$(reap --yes)"
 	chmod 755 "$WT/node_modules/pkg/ro"
 	command rm -rf "${WT:?}"
 	contains "once the folder is gone: reaped" "Reaped team:%1" "$(reap --yes)"
 	command rm -f closed
 fi
+worktree
+mv "$WT/.git" dot-git
+: > closed
+listed && ok "a worktree without its .git: git still has it" || bad "a worktree without its .git: git still has it" "off the list"
+for flags in "" --yes; do
+	out=$(reap $flags)
+	contains "a worktree without its .git, reap $flags: held" "HOLD: could not read git state, $no_git" "$out"
+	lacks "a worktree without its .git, reap $flags: nobody is told to delete it" "delete the folder" "$out"
+done
+contains "a worktree without its .git, --force: kept" "KEPT: $no_git: put that right, then run reap again" "$(reap --yes --force)"
+mv dot-git "$WT/.git"
+command rm -f closed
+goes "once it is back"
 worktree
 print -r -- "gitdir: $TMPROOT/moved/.git/worktrees/wt$N" > "$WT/.git"
 : > closed
@@ -839,6 +906,40 @@ out=$(reap --yes --force)
 contains "--force names it" "also deletes submodule(s), with any work that is only there: lib/sub" "$out"
 contains "--force takes it" "Reaped team:%1" "$out"
 gone "--force: the worktree goes" "$WT"
+
+print "\n--force takes no more than before where there is no submodule"
+worktree
+with_submodule; first=$WT
+N=$(( N + 1 )); WT="$TMPROOT/wt$N"
+git -C main worktree add -q -b "b$N" "$WT"
+git -C "$WT" push -q origin "b$N" 2>/dev/null
+pr_cache_write "$WT" "b$N" '{"pr_number":50,"state":"OPEN","icons":""}'
+member %2 "$WT"
+print -r -- work > "$WT/src/code"
+print -r -- work > "$WT/new"
+print -r -- junk > "$(git -C "$WT" rev-parse --absolute-git-dir)/index"
+out=$(reap --yes --force)
+contains "the one before has a submodule: reaped" "Reaped team:%1" "$out"
+gone "and its worktree goes" "$first"
+contains "a damaged index: kept" "Kept team:%2" "$out"
+contains "a damaged index: the change is there" work "$(<"$WT/src/code")"
+there "a damaged index: the new file too" "$WT/new"
+worktree
+print -r -- "echo work > '$WT/late'" > on-remove
+contains "a file that comes as git starts: kept" "contains modified or untracked files" "$(reap --yes --force)"
+there "a file that comes as git starts: it is still there" "$WT/late"
+command rm -f on-remove.ran
+# git does not look itself where it is forced, for a submodule. So gwtrm has to.
+worktree
+with_submodule
+print -r -- work > "$WT/new"
+print -r -- "echo junk > '$(git -C "$WT" rev-parse --absolute-git-dir)/index'" > on-forced
+contains "a submodule, and an index damaged after the last look: kept" "Kept team:%1" "$(reap --yes --force)"
+there "a submodule and a damaged index: git was to be forced" on-forced.ran
+there "a submodule and a damaged index: the new file is there" "$WT/new"
+command rm -f on-forced.ran
+
+print "\na submodule that is not checked out"
 worktree
 with_submodule
 git -C "$WT" submodule --quiet deinit --all
@@ -859,7 +960,7 @@ for what in folder submodule leftover; do
 	case $what in
 		folder)    shut ;;
 		submodule) with_submodule ;;
-		leftover)  command rm -f "$WT/.git" ;;
+		leftover)  command rm -f "$WT/.git"; git -C main worktree prune ;;
 	esac
 	: > closed-1
 	: > open

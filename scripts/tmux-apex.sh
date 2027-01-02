@@ -6754,7 +6754,7 @@ _reap_ignored() {
 	local found
 	local -a dirs=() hits=()
 	local -i i
-	typeset -ga _ignored_held=() _ignored_gone=() _hidden_held=() _unread=()
+	typeset -ga _ignored_held=() _ignored_gone=() _hidden_held=() _submodules=() _unread=()
 	typeset -g _ignored_dirty=0
 	# `matching` keeps a directory that a rule names as one entry. The default
 	# also collapses one that only happens to hold nothing but ignored files.
@@ -6863,21 +6863,31 @@ _reap_names() {
 	print -r -- "$out"
 }
 
-# _reap_leftover <worktree> — is it what a removal that did not finish has left?
+# _reap_leftover <worktree> — can it be what a removal that did not finish has left?
 # git stops at the first thing it cannot delete, and then takes the worktree off its
-# list all the same. Only where that is sure: with the repository gone or moved, the
-# folder can be a whole worktree still.
+# list all the same. It can also be a whole worktree: of one that was pruned while its
+# folder was away, nothing else is left either.
+#
+# 1 if it is not, or if that cannot be told: with the repository gone or moved, say.
+# 2 if git, asked in the manager's repository, still has it on its list, and the
+# folder does not lead back there.
 _reap_leftover() {
-	local wt="$1" gitdir="" common
+	local wt="$1" gitdir="" common="" out
 	[[ -d $wt && -r $wt && -x $wt ]] || return 1
-	[[ -e $wt/.git || -L $wt/.git ]] || return 0
-	[[ -f $wt/.git ]] || return 1
-	{ gitdir=$(<"$wt/.git") } 2>/dev/null
-	[[ $gitdir == 'gitdir: '?* ]] || return 1
-	gitdir=${gitdir#gitdir: }
-	[[ $gitdir == /* ]] || gitdir=$wt/$gitdir
-	common=${gitdir:h:h}
-	[[ ${gitdir:h:t} == worktrees && -f $common/HEAD && ! -e $gitdir ]] || return 1
+	if [[ -e $wt/.git || -L $wt/.git ]]; then
+		[[ -f $wt/.git ]] || return 1
+		{ gitdir=$(<"$wt/.git") } 2>/dev/null
+		[[ $gitdir == 'gitdir: '?* ]] || return 1
+		gitdir=${gitdir#gitdir: }
+		[[ $gitdir == /* ]] || gitdir=$wt/$gitdir
+		common=${gitdir:h:h}
+		[[ ! -e $gitdir ]] || return 1
+	fi
+	out=$(git worktree list --porcelain 2>/dev/null) || return 1
+	local -a listed=(${(f)out})
+	(( ! ${listed[(Ie)worktree ${wt:A}]} )) || return 2
+	[[ -n $common ]] || return 0
+	[[ ${gitdir:h:t} == worktrees && -f $common/HEAD ]] || return 1
 	# With the last worktree, this goes too.
 	[[ ! -e $common/worktrees || -x $common/worktrees ]]
 }
@@ -6912,7 +6922,7 @@ _reap_undeletable() {
 # without, and what to do before reap is run again. Nothing if nothing says so.
 _reap_stuck() {
 	if ! _reap_undeletable "$1"; then
-		print -r -- "not all of its folders could be looked at, as when one goes meanwhile"
+		print -r -- "not all of its folders could be looked at, as when something in it still adds and removes some: wait for that to end"
 	elif (( ${#_undeletable} )); then
 		print -r -- "this user cannot delete what is in $(_reap_names 5 "${_undeletable[@]}"), so git could not finish removing the worktree: change the permissions or the owner of that"
 	fi
@@ -7359,9 +7369,12 @@ _manager_in() {
 # question is whether the directory is gone — so check that, and keep the
 # output instead of discarding it to /dev/null.
 _reap_cleanup() {
-	local wt="$1" force="$2" head="$3" out keep="" submodules=1 line nl=$'\n'
+	local wt="$1" force="$2" head="$3" out keep="" submodules="" line nl=$'\n'
 	[[ -n $wt && -d $wt ]] || return 0
-	$force || { keep=1; submodules="" }
+	$force || keep=1
+	# Only where _reap_say_lost has just named one: git then does not look at the
+	# worktree itself any more.
+	! $force || (( ! ${#_submodules} )) || submodules=1
 	out=$(TMUX_DELTA_ASSUME_YES=1 TMUX_DELTA_KEEP_SESSION=1 TMUX_DELTA_KEEP_CHANGES=$keep TMUX_DELTA_WITH_SUBMODULES=$submodules \
 		TMUX_DELTA_BRANCH_AT=$head "${SCRIPTS}/tmux-picker.sh" --delete-wt "wt:${wt}" 2>&1)
 	if [[ -d $wt ]]; then
@@ -7394,7 +7407,7 @@ _proc_starts() {
 	local -a reply=() fields=(-o pid= -o stat=)
 	local -i proc=0
 	if [[ -r /proc/self/stat ]]; then proc=1; else fields+=(-o lstart=); fi
-	out=$(LC_ALL=C ps -A $fields 2>/dev/null) || return 1
+	out=$(LC_ALL=C TZ=UTC0 ps -A $fields 2>/dev/null) || return 1
 	print -r -- "$out" | while read -r pid stat start; do
 		# A zombie writes nothing.
 		[[ $stat != Z* ]] && (( ${@[(Ie)$pid]} )) || continue
@@ -7547,7 +7560,7 @@ _reap_late() {
 # "unclear", or empty for one that is not finished. Both passes of reap go by this.
 _reap_judge() {
 	local manager="$1" s="$2" force="$3" facts alive pr_state pr_unknown risk unclear tree pane
-	local stuck="" running="" stays=false
+	local stuck="" running="" stays=false leftover=1
 	reply=("" "")
 	if unclear=$(_member_unclear "$manager" "$s"); then
 		reply=(unclear "$unclear")
@@ -7587,11 +7600,15 @@ _reap_judge() {
 		# the last.
 		[[ $pr_state == (MERGED|CLOSED) ]] || ! _worktree_user "$tree" "$s" >/dev/null || stays=true
 		if [[ -n $tree && -d $tree ]]; then
-			if ! $stays && _reap_leftover "$tree"; then
-				reply=(kept "KEPT: git does not have $tree as a worktree any more, but the folder is there, as after a removal that did not finish. Look through what is left, delete the folder yourself, and run reap again. Its branch was not deleted.")
+			$stays || { leftover=0; _reap_leftover "$tree" || leftover=$? }
+			if (( leftover == 0 )); then
+				reply=(kept "KEPT: git does not have $tree as a worktree any more, but the folder is there. It can be what a removal that did not finish has left, but it can still be the whole worktree, with work that was never committed. Look through it. Once nothing in it is needed, delete the folder yourself and run reap again. reap has not deleted its branch.")
 				return 0
+			elif (( leftover == 2 )); then
+				stuck="git has it as a worktree, but the .git in its folder is gone or leads elsewhere, as when a disk is not mounted: put that right"
+			elif ! $stays; then
+				stuck=$(_reap_stuck "$tree")
 			fi
-			$stays || stuck=$(_reap_stuck "$tree")
 			$force || running=$(_reap_still_runs "$tree")
 		fi
 		risk=$(_reap_risk "$facts" $stays)
@@ -7716,10 +7733,11 @@ _cmd_reap() {
 
 		# Before the pane goes: from here until the record does, it is not a
 		# death to report (issue #117). With what runs in the pane, for a reap that
-		# comes before all of that has ended (_reap_still_runs).
+		# comes before all of that has ended (_reap_still_runs). With --force too: git
+		# can refuse all the same, and the next one may be without it.
 		pane=$(_reap_own_pane "$manager" "$s")
 		procs=() noted=1
-		[[ -z $pane ]] || $force || procs=(${(f)"$(_pane_procs "$pane" "$wt")"})
+		[[ -z $pane ]] || procs=(${(f)"$(_pane_procs "$pane" "$wt")"})
 		apex_member_merge_existing "$manager" "$s" "$(jq -nc --argjson t "$(date +%s)" \
 			'{reaping:$t} + if $ARGS.positional == [] then {} else {closed_procs:$ARGS.positional} end' \
 			--args "${procs[@]}")" || noted=0
@@ -7752,6 +7770,10 @@ _cmd_reap() {
 			if (( ${#procs} )) && ! left=$(_wait_gone $procs); then
 				why="a process from its pane still runs (pid $left). Its worktree, branch and record stay; run reap again once it has ended."
 				(( noted )) || why+=" Make sure of that yourself: its id could not be saved, so reap will not know."
+			# Another reap can have closed the pane since this one asked. It noted the
+			# ids before that, so they are there by now.
+			elif left=$(_reap_still_runs "$wt"); [[ -n $left ]]; then
+				why="a process from a closed pane of its worktree still runs (pid $left). Its worktree, branch and record stay; run reap again once it has ended."
 			elif [[ -z $user ]] || (( ${done_members[(Ie)$user]} )); then
 				_reap_late "$wt" "$head"
 				[[ -z $_late_why ]] \
@@ -7761,8 +7783,12 @@ _cmd_reap() {
 		# The last look before git starts. With --force too: git cannot do it then either.
 		if [[ -z $why && -n $wt && -d $wt ]] && (( ! shared )) \
 			&& { [[ -z $user ]] || (( ${done_members[(Ie)$user]} )) }; then
-			why=$(_reap_stuck "$wt")
-			[[ -z $why ]] || why+=", then run reap again. Its worktree, branch and record stay."
+			if _manager_in "$manager" "$wt"; then
+				why="the manager is in its worktree now. Its worktree, branch and record stay; run reap again once it is not."
+			else
+				why=$(_reap_stuck "$wt")
+				[[ -z $why ]] || why+=", then run reap again. Its worktree, branch and record stay."
+			fi
 		fi
 
 		if [[ -n $why ]]; then

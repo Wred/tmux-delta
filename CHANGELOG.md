@@ -40,8 +40,8 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - **`reap` no longer starts a removal that git cannot finish.** With a read-only folder
   in the worktree, or one that a container made as root, git deleted a part, forgot the
   worktree and left the folder, and every later `reap` only said `could not read git
-  state`. Such a folder is now named before anything is closed, and for what an earlier
-  removal has left, `reap` says what to do.
+  state`. Such a folder is now named before anything is closed. For a folder that git no
+  longer has as a worktree, `reap` says so, and to look through it before deleting it.
 - **`reap` holds a worktree with a submodule checked out**, which it offered and then
   could not remove. `reap --force` now removes it.
 - On Linux, `reap` no longer takes a process in a sandbox for one of the member's pane

@@ -834,8 +834,10 @@ once the process has ended; do not kill it yourself. See "After a tmux crash" ab
 for `--force`.
 
 `KEPT:` is what `--force` cannot do either: you are in that worktree, git could not
-delete a folder in it, or the folder is what an unfinished removal has left. Give the
-human the line as it is. Do not change permissions or delete the folder yourself.
+delete a folder in it, or git no longer has the folder as a worktree. That last one can
+still be the whole worktree, with work that was never committed: it is to be deleted
+only once the human has looked and needs nothing in it. Give the human the line as it
+is. Do not change permissions or delete the folder yourself.
 
 `reap` targets members whose session has died or whose PR is already merged or
 closed. It never merges or closes anything itself. `UNCLEAR:` means it could not

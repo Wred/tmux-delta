@@ -1573,8 +1573,13 @@ hold, nor does a hidden change of a file's mode alone.
   a container made as root, in an ignored directory too. git would delete a part, fail
   there, and no longer have the folder as a worktree. The line names the folder: change
   its permissions or owner, and run `reap` again.
-- **What such a removal has left.** Look through the folder, delete it yourself and run
-  `reap` again, which then removes the record. The branch is still there.
+- **A folder that git no longer has as a worktree.** It can be what such a removal has
+  left. It can also still be the whole worktree, with work that was never committed, for
+  example after a `git worktree prune` while its disk was not mounted. `reap` cannot tell.
+  Look through it, and delete it only once nothing in it is needed. The next `reap` then
+  removes the record. The branch is still there.
+- **A folder that git still has as a worktree, but whose `.git` is gone or leads
+  elsewhere**, as when its disk is not mounted. Put that right first.
 
 Neither these two nor a submodule matter while another member is still at work in the
 worktree: then it stays, and only the finished member's pane and record go.
