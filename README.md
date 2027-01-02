@@ -1797,7 +1797,7 @@ anyway and logs `lock_timeout` to `events.jsonl`: dropping a state update is
 worse than a racy one, and the point of the lock is that a lost write is never
 silent. If the member has moved to another key meanwhile, that write puts a record
 back under the old one: no lookup takes it for the member's, it is removed, and the
-writer writes again. The exception is moving a member to another key, which is not
+writer writes again, a status only if there is no newer one. The exception is moving a member to another key, which is not
 done without its locks, and logs `lock_timeout` with `"move":true`: two moves side by
 side can remove the member's messages, and nothing is lost by not moving. The
 member's next hook tries again. So it does when an agent came back in a new pane and
