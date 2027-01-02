@@ -1540,14 +1540,15 @@ drop now-ij Ij rev-ij
 
 # ─── a relink that cannot have its locks (issue #143) ────────────────
 
-# back_in <session> [<pane>] — the agent of a dead member is back in a new pane of
+# back_in <session> [<pane>] [<folder>] — the agent of a dead member is back in a new pane of
 # it, $WP, and while another process holds the lock of all moves, it is relinked.
 # <pane> is the id it had before tmux was restarted: "editor" for the one that the
-# editor of its session has now.
+# editor of its session has now. <folder> is where the session was started, when that
+# is not the worktree.
 back_in() {
 	local id=${2:-%999}
 	in_worktree "tree-$1"
-	tmux new-session -d -s "$1" -x 200 -y 50 -c "$TREE"
+	tmux new-session -d -s "$1" -x 200 -y 50 -c "${3:-$TREE}"
 	WP=$(tmux display-message -p -t "=$1:" '#{pane_id}')
 	[[ $id != editor ]] || { id=$WP; WP=$(tmux split-window -d -t "=$1:" -P -F '#{pane_id}' -c "$TREE") }
 	OLD="$1:$id"
@@ -1658,8 +1659,11 @@ back_in Ir editor
 left_alone
 contains "nothing is typed into it" "is not running" "$(APEX_LOCK_WAIT=1 apex send "$OLD" hello 2>&1 || true)"
 free
+# An agent of the user can run in it, with a pill of its own.
+tmux set-option -p -t "${OLD#*:}" @agent_working 1
 next_hook "$WP"
 eq "the next hook moves the record" "Ir:$WP" "$(records Ir)"
+eq "and leaves that pane's flags alone" 1 "$(tmux show-option -p -t "${OLD#*:}" -qv @agent_working)"
 eq "the message arrives" unread "$(read_inbox "Ir:$WP")"
 drop Ir
 back_in Is editor
@@ -1723,6 +1727,68 @@ eq "the reviewer too" "for the reviewer" "$(next_check "$RP")"
 eq "and each has its record" "Iv:$WP Iv:$RP worker reviewer" \
 	"$(records Iv) $(of "Iv:$WP" .role) $(of "Iv:$RP" .role)"
 drop Iv
+
+# spared <session> <output of reap> — it left the refused member as it is.
+spared() {
+	contains "it says why" "WAITING" "$2"
+	eq "the worktree is there" yes "$(there "$TREE")"
+	eq "and the record, with the message" "$OLD 1" "$(records "$1") $(grep -c unread "$(inbox "$OLD")")"
+}
+
+print "\nreap of a refused member whose PR is merged, in a session started elsewhere"
+back_in Ja editor "$WT"
+free
+spared Ja "$(reap_merged)"
+eq "its agent still runs" claude "$(tmux display-message -p -t "$WP" '#{pane_current_command}')"
+next_hook "$WP"
+contains "after its next hook it is reaped" "Reaped Ja:$WP" "$(reap_merged)"
+eq "with its worktree and its pane, but not the editor's" "no ${OLD#*:}" "$(there "$TREE") $(pane "$WP")$(pane "${OLD#*:}")"
+drop Ja
+
+print "\nin a session of the worktree"
+back_in Jb
+free
+spared Jb "$(reap_merged)"
+drop Jb
+
+print "\nwhose PR is open, and whose agent was killed"
+back_in Jc
+free
+kill_agent "$WP"
+spared Jc "$(reap)"
+spared Jc "$( cd "$TMPROOT/repo" && apex reap --yes --force 2>&1 || true )"
+tmux kill-pane -t "$WP"
+contains "once its pane is closed it is reaped" "Reaped $OLD" "$(reap)"
+drop Jc
+
+print "\nreap of the reviewer of such a member"
+back_in Jd editor "$WT"
+free
+kill_agent "$WP"
+tmux new-session -d -s rev-jd -x 200 -y 50 -c "$WT"
+RP=$(tmux display-message -p -t "=rev-jd:" '#{pane_id}')
+register "$RP" reviewer reviewer-conv
+patch "rev-jd:$RP" ".worktree = \"$TREE\""
+out=$(reap_merged)
+contains "it is reaped" "Reaped rev-jd:$RP" "$out"
+spared Jd "$out"
+drop Jd rev-jd
+
+print "\npending, when a refused member is at work again after a prompt"
+pair Jf
+BP=$WP
+back_in Je "$BP"
+free
+patch "$OLD" '.status = "attention" | .seq = 4'
+tmux set-option -p -t "$WP" @agent_working 1
+# The other one waits on a dialog that the manager has not heard of.
+patch "Jf:$BP" '.status = "attention" | .seq = 2'
+tmux set-option -p -t "$BP" @agent_needs_attention 1
+contains "the member that has its old pane id is reported" "session=Jf:$BP" "$(apex pending --mark-delivered)"
+eq "and its flags stay" "1 " \
+	"$(tmux show-option -p -t "$BP" -qv @agent_needs_attention) $(tmux show-option -p -t "$BP" -qv @agent_working)"
+eq "the refused one is working" "working attention" "$(of "$OLD" .status) $(of "Jf:$BP" .status)"
+drop Je Jf
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

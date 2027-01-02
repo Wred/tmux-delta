@@ -376,7 +376,10 @@ _worktree_user() {
 		# A record that has just moved is read again where it is now.
 		[[ -f $f ]] || wt=$(apex_member_get "${f:h:h:t}" "$key" worktree) || continue
 		[[ -n $wt && ${wt:A} == "${1:A}" ]] || continue
-		if _member_alive "$key" || _member_alive_elsewhere "${f:h:h:t}" "$key"; then
+		# A pane is enough, as for any member, also one that its record could not be
+		# moved to: `recover` needs the worktree.
+		if _member_alive "$key" || _member_alive_elsewhere "${f:h:h:t}" "$key" \
+			|| [[ -n $(_member_agent_pane "${f:h:h:t}" "$key") ]]; then
 			apex_member_key "${f:h:h:t}" "$key"
 			return 0
 		fi
@@ -2755,8 +2758,11 @@ _cmd_relink() {
 	# (_member_alive_elsewhere), and its next hook or `check` comes back here.
 	[[ $(apex_member_key "$manager" "$old_key") == "$new_key" ]] || return 0
 	tmux set-option -p -t "$pane" @apex_member "$new_key"
-	# One left behind with its agent gone is no longer the member.
-	[[ $old_key != $new_key ]] && _member_alive "$old_key" && _apex_pane_release "${old_key#*:}"
+	# One left behind with its agent gone is no longer the member. Without a role it
+	# never was: the id is someone else's now.
+	[[ $old_key != $new_key ]] && _member_alive "$old_key" \
+		&& [[ -n $(tmux show-option -p -t "${old_key#*:}" -qv @apex_role 2>/dev/null) ]] \
+		&& _apex_pane_release "${old_key#*:}"
 
 	_refresh_agent_icons "$session"
 	tmux refresh-client -S 2>/dev/null
@@ -6073,7 +6079,7 @@ _cmd_pending() {
 	fi
 
 	local s st seq rawseq role task facts summary pair_msg spawned age
-	local attn_reason attn_detail attn_note esc since stuck stuck_note stuck_new
+	local attn_reason attn_detail attn_note esc since stuck stuck_note stuck_new apane
 	integer held=0
 	# What to say, and what to merge into each member (key, patch, seq) once said.
 	local -a events=() marks=()
@@ -6153,8 +6159,9 @@ _cmd_pending() {
 				if $mark; then
 					apex_member_merge_cas "$manager" "$s" "$(jq -nc --argjson seq "$seq" --argjson t "$(date +%s)" \
 						'{status:"working", updated_at:$t, pinged_seq:$seq}')" seq "$rawseq" \
-						&& { _sset "$s" @agent_working 1
-							tmux set-option -u -p -t "$(_member_pane "$s")" @agent_needs_attention
+						&& { apane=$(_member_agent_pane "$manager" "$s"); apane=${apane:-$(_member_pane "$s")}
+							_sset ":$apane" @agent_working 1
+							tmux set-option -u -p -t "$apane" @agent_needs_attention
 							"${SCRIPTS}/agent-icons-refresh.sh" "$(_member_session "$s")" } >/dev/null 2>&1 || true
 				fi
 				# A stuck inbox the manager has not heard of is still to be said.
@@ -7043,10 +7050,17 @@ _reap_late() {
 # there), "unknown" (PR state), "unclear", or empty for one that is not finished.
 # Both passes of reap go by this.
 _reap_judge() {
-	local manager="$1" s="$2" force="$3" facts alive pr_state pr_unknown risk unclear tree
+	local manager="$1" s="$2" force="$3" facts alive pr_state pr_unknown risk unclear tree pane
 	reply=("" "")
 	if unclear=$(_member_unclear "$manager" "$s"); then
 		reply=(unclear "$unclear")
+		return 0
+	fi
+	# Its pane is not the one in its key (_apex_pane_member), so nothing would end
+	# the agent there before the worktree goes. Not with --force either.
+	pane=$(_member_agent_pane "$manager" "$s")
+	if [[ -n $pane && $pane != "$(_member_pane "$s")" ]]; then
+		reply=(unclear "WAITING: its record could not be moved to its pane $pane yet. Run reap again after that agent's next turn, or close the pane.")
 		return 0
 	fi
 	facts=$(_member_facts "$s")
