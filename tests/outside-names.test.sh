@@ -23,8 +23,15 @@ ok()  { print -r -- "  ok   $1"; PASS=$(( PASS + 1 )) }
 bad() { print -ru2 -- "  FAIL $1"; print -ru2 -- "       $2"; FAIL=$(( FAIL + 1 )) }
 eq()  { [[ $2 == "$3" ]] && ok "$1" || bad "$1" "expected: ${(qqqq)2} got: ${(qqqq)3}" }
 has() { [[ $3 == *"$2"* ]] && ok "$1" || bad "$1" "no ${(qqqq)2} in: ${(qqqq)3}" }
-# Waits up to 15s for a file with something in it.
-await() { local i; for i in {1..150}; do [[ -s $1 ]] && return 0; sleep 0.1; done; return 1 }
+# Waits up to 15s for a file with something in it. Shows the panes if none comes.
+await() {
+	local i pane
+	for i in {1..150}; do [[ -s $1 ]] && return 0; sleep 0.1; done
+	for pane in ${(f)"$(tmux list-panes -a -F '#{pane_id}')"}; do
+		print -ru2 -- "       pane $pane:"$'\n'"$(tmux capture-pane -p -t "$pane" | grep -v '^$' | tail -n 8)"
+	done
+	return 1
+}
 # Did anything run? Jobs that tmux starts for a `#( )` take a moment.
 nothing_ran() {
 	sleep 0.3
@@ -39,8 +46,10 @@ T=${T:A}
 cd "$T" || exit 1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export XDG_CACHE_HOME=$T/cache
-# zsh -i asks a new user questions without one.
+# Without these zsh -i can wait for an answer in a pane: it asks a new user
+# questions, and Ubuntu's /etc/zsh/zshrc asks about folders others can write to.
 : >"$HOME/.zshrc"
+print 'skip_global_compinit=1' >"$HOME/.zshenv"
 
 # What git takes in a branch name, and what a folder can be called as well.
 RUNS='$(>hit-a)`>hit-b`&>hit-c&;>hit-d;|'
