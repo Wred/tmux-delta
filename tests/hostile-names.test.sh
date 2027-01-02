@@ -71,6 +71,7 @@ client=$(tmux list-clients -F '#{client_name}')
 go()    { tmux switch-client -c "$client" -t "$1" }
 press() { tmux send-keys -K -c "$client" "$1" }
 alive() { tmux has-session -t "$1" 2>/dev/null }
+screen() { "$REAL_TMUX" -S "$OUTER" capture-pane -p | grep . }
 gone()  { ! alive "$1" }
 
 # ── from a branch name to everything that shows it ───────────────────
@@ -247,8 +248,10 @@ case \"\$*\" in *current-context) printf '%s\\n' '$context' ;; esac" > "$TMPROOT
 chmod +x "$TMPROOT/bin/kubectl"
 rehash
 TMUX="$SOCK,$(tmux display-message -p '#{pid}'),0" "$REPO/scripts/tmux-kube-status-refresh.sh" >/dev/null 2>&1
-# The control: a job written into the format itself does run.
-tmux set-option -ag status-right '#(>control)'
+# The control: a job written into the format itself does run. By its full path:
+# a job runs in the folder of the session shown, where a file of its own would
+# be an uncommitted change to the session_kill checks below.
+tmux set-option -ag status-right "#(>${(q)TMPROOT}/control)"
 tmux refresh-client -t "$client" -S
 sleep 2.5
 [[ -n $(made control) ]] && ok "the control job ran" || bad "the control job ran" "the status line was not drawn"
@@ -275,9 +278,17 @@ wait_until gone dirty && ok "and y kills the session" || bad "and y kills the se
 
 git init -q "$TMPROOT/wt/clean \$(>from-clean)"
 sid=$(tmux new-session -d -P -F '#{session_id}' -s clean -c "$TMPROOT/wt/clean \$(>from-clean)" 'sleep 300')
+# Until the pane's process has started, tmux can name another folder.
+in_clean() { [[ $(tmux display-message -p -t "$sid:" '#{pane_current_path}') == */wt/clean\ * ]] }
+wait_until in_clean
 go "$sid"
+# A redraw of the status line, whose jobs run in this folder, before the key.
+tmux refresh-client -t "$client" -S
+sleep 1.5
 press M-d
-wait_until gone clean && ok "a clean worktree is killed at once" || bad "a clean worktree is killed at once" "still there"
+wait_until gone clean && ok "a clean worktree is killed at once" \
+	|| bad "a clean worktree is killed at once" "still there; the client shows:
+$(screen)"
 eq "and its path runs nothing" "" "$(made from-clean)"
 
 # tmux passes these through a command string. It does not expand into one
@@ -292,7 +303,9 @@ sleep 1
 eq "session_delete keeps the name" "$quoted" "$(tmux show-option -gqv @tmux_delta_here_session)"
 eq "and the path" "${TMPROOT:A}/wt/$quoted" "$(tmux show-option -gqv @tmux_delta_here_path)"
 press C-y
-sleep 0.5
+two_windows() { [[ $(tmux display-message -p -t "$sid:" '#{session_windows}') == 2 ]] }
+wait_until two_windows && ok "window_new opens a window" || bad "window_new opens a window" "the client shows:
+$(screen)"
 eq "window_new opens there" "${TMPROOT:A}/wt/$quoted" "$(tmux display-message -p -t "$sid:" '#{pane_current_path}')"
 eq "none of it ran" "" "$(made from-quote)"
 
