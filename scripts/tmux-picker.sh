@@ -25,17 +25,34 @@ _run_status_refresh() {
 	tmux run-shell -b -t "$1" "$(delta_quiet "${XDG_CACHE_HOME:-$HOME/.cache}/tmux-delta/run-shell.log" "$2" "$(delta_tmux_literal "$(delta_sh_quote "$SCRIPTS/$2")")")"
 }
 
+# ─── Folders in rows ─────────────────────────────────────────────────
+
+# A row is one line, its key ends at a tab, and fzf takes escape sequences and
+# other control characters out of it. A folder with any of them in its name
+# cannot be in a row: what is left could name another folder. So no list has it.
+_NOT_IN_A_ROW='*[[:cntrl:]]*'
+_fits_row() { [[ $1 != ${~_NOT_IN_A_ROW} ]] }
+
+# `<name>:<path>` for each session, and an empty line for one whose path does not
+# fit a row. tmux has to tell: in its list a newline has already cut the path.
+_session_rows() {
+	LC_ALL=C.UTF-8 tmux list-sessions -F "#{?#{m:$_NOT_IN_A_ROW,#{session_path}},,#{session_name}:#{session_path}}" 2>/dev/null
+}
+
 # ─── Directory history ───────────────────────────────────────────────
 
 _HIST_FILE="${XDG_CACHE_HOME:-$HOME/.cache}/tmux/sessionizer-history"
 mkdir -p "${_HIST_FILE:h}"
 
 _record_dir_history() {
-	local path="$1"
-	local -a lines=("$path")
+	# Not `path`: in zsh that name is PATH, here and in _open_finder.
+	local dir="$1"
+	# A newline would leave a line that names another folder.
+	_fits_row "$dir" || return 0
+	local -a lines=("$dir")
 	if [[ -f $_HIST_FILE ]]; then
 		while IFS= read -r line; do
-			[[ $line == $path ]] && continue
+			[[ $line == $dir ]] && continue
 			[[ -d $line ]] || continue
 			lines+=("$line")
 			(( ${#lines} >= 50 )) && break
@@ -75,16 +92,17 @@ _gh_check_auth() {
 # ─── List generators (called by fzf reload) ─────────────────────────
 
 _list_sessions() {
-	local active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
-	LC_ALL=C.UTF-8 tmux list-sessions -F '#{session_name}:#{session_path}' 2>/dev/null \
+	local active_paths=$(_session_rows | cut -d: -f2-)
+	_session_rows \
 		| while IFS= read -r line; do
+			[[ -n $line ]] || continue
 			# Not `read` into two: it would drop a ':' that ends the path.
 			local session_name=${line%%:*} session_path=${line#*:}
 			printf 'session:%s:%s\t\033[33m%s\033[0m\n' "$session_name" "$session_path" "${session_path:h:t}/${session_path:t}"
 		done
 	if [[ -f $_HIST_FILE ]]; then
 		while IFS= read -r dir; do
-			[[ -d $dir ]] || continue
+			_fits_row "$dir" && [[ -d $dir ]] || continue
 			print -r -- "$active_paths" | grep -qxF "$dir" && continue
 			local label="${dir:h:t}/${dir:t}"
 			printf 'dir:%s\t%s\n' "$dir" "$label"
@@ -95,9 +113,10 @@ _list_sessions() {
 _list_dirs() {
 	local directories=${TMUX_SESSIONIZER_SEARCH_DIRS:-"$HOME/work"}
 	local extra_dirs=${TMUX_SESSIONIZER_EXTRA_DIRS:-""}
-	local active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
-	{ find $directories -mindepth 2 -maxdepth 2 -type d; printf '%s\n' ${=extra_dirs}; } \
-		| while IFS= read -r dir; do
+	local active_paths=$(_session_rows | cut -d: -f2-)
+	{ find $directories -mindepth 2 -maxdepth 2 -type d -print0; printf '%s\0' ${=extra_dirs}; } \
+		| while IFS= read -r -d '' dir; do
+			_fits_row "$dir" || continue
 			local label="${dir:h:t}/${dir:t}"
 			if print -r -- "$active_paths" | grep -qxF "$dir" 2>/dev/null; then
 				printf 'dir:%s\t\033[33m%s\033[0m\n' "$dir" "$label"
@@ -108,12 +127,13 @@ _list_dirs() {
 }
 
 _list_worktrees() {
-	local active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
+	local active_paths=$(_session_rows | cut -d: -f2-)
 	delta_worktrees | while IFS= read -r line; do
 		local branch=${line%%$'\t'*}
 		local wt_path=${line#*$'\t'}
-		# A tab ends the path in the row, which would then name another folder.
-		[[ $wt_path == *$'\t'* ]] && continue
+		# delta_worktrees leaves out most paths with a newline. One that goes on
+		# with a line like git's own (`HEAD …`) still comes through, cut.
+		_fits_row "$wt_path" || continue
 		local folder=${wt_path:t}
 		# Neither a bare repo nor a submodule's main worktree has a .git in it.
 		[[ -n $branch ]] || { [[ -e $wt_path/.git || $(git -C "$wt_path" rev-parse --is-bare-repository 2>/dev/null) != true ]] && branch='(detached)' || branch='(bare)' }
@@ -443,26 +463,26 @@ _on_ctrl_e() {
 
 _open_finder() {
 	local selected="$1"
-	local path
+	local dir
 	case "$selected" in
 		session:*)
 			local rest="${selected#session:}"
-			path="${rest#*:}"
+			dir="${rest#*:}"
 			;;
 		dir:*)
-			path="${selected#dir:}"
+			dir="${selected#dir:}"
 			;;
 		wt:*)
-			path="${selected#wt:}"
+			dir="${selected#wt:}"
 			;;
 		*)
 			return 0
 			;;
 	esac
-	if [[ -d $path ]]; then
+	if [[ -d $dir ]]; then
 		local opener
 		[[ -x /usr/bin/open ]] && opener=/usr/bin/open || opener=xdg-open
-		"$opener" "$path"
+		"$opener" "$dir"
 	fi
 }
 
@@ -775,8 +795,17 @@ _delete_session() {
 			# Resolve to the actual worktree root — session_path may be a
 			# subdirectory if the active pane navigated away from the root.
 			local wt_root main_tree
-			wt_root=$(git -C "$session_path" rev-parse --show-toplevel 2>/dev/null)
+			# The x keeps a newline at the end of the root, which $(…) would cut:
+			# the rest can be another folder. git answers with the real path, so a
+			# symlink that fits a row can lead to one.
+			wt_root=$(git -C "$session_path" rev-parse --show-toplevel 2>/dev/null && print -n x)
+			wt_root=${wt_root%$'\n'x}
 			local check_path=${wt_root:-$session_path}
+			if [[ $check_path == *$'\n'* ]]; then
+				print -r -- "Not deleting ${(qqqq)check_path}: a folder with a newline in its name could be taken for another. Delete it by hand."
+				_pause
+				return 1
+			fi
 			main_tree=$(delta_main_worktree "$check_path")
 			local sid=$(delta_session_id "$session_name")
 			if [[ -n $main_tree && $check_path != $main_tree ]]; then
@@ -951,8 +980,14 @@ _delete_root() {
 # tmux options (display-popup does not expand formats in its command, and this
 # keeps them off any shell line).
 _delete_here() {
-	local session_name="${1:-$(tmux show-option -gqv @tmux_delta_here_session)}"
-	local pane_path="${2:-$(tmux show-option -gqv @tmux_delta_here_path)}"
+	local session_name="${1:-$(LC_ALL=C.UTF-8 tmux show-option -gqv @tmux_delta_here_session)}"
+	local pane_path="${2:-}"
+	if [[ -z $pane_path ]]; then
+		# In another locale tmux gives a tab or a newline back as `_`, which can
+		# name another folder. The x keeps a newline at the end, which $(…) cuts.
+		pane_path=$(LC_ALL=C.UTF-8 tmux show-option -gqv @tmux_delta_here_path; print -n x)
+		pane_path=${${pane_path%x}%$'\n'}
+	fi
 	[[ -d $pane_path ]] || pane_path=$PWD
 	_delete_session "session:${session_name}:${pane_path}"
 }

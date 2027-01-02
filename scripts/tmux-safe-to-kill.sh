@@ -4,8 +4,9 @@
 # repository at all. session_kill asks first on anything else, also when the
 # check itself does not work.
 
-# The x keeps a newline at the end of a folder name, which $(…) would cut.
-dir=$(tmux display-message -p -t "$1" '#{pane_current_path}' && echo x) || exit 1
+# The x keeps a newline at the end of a folder name, which $(…) would cut. In
+# another locale tmux gives a tab or a newline back as `_`.
+dir=$(LC_ALL=C.UTF-8 tmux display-message -p -t "$1" '#{pane_current_path}' && echo x) || exit 1
 dir=${dir%?x}
 [ -n "$dir" ] || exit 1
 if out=$(LC_ALL=C git -C "$dir" status --porcelain 2>&1); then
