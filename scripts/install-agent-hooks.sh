@@ -21,7 +21,7 @@ SCRIPTS="$REPO_ROOT/scripts"
 STATUS_SH="$SCRIPTS/agent-tmux-status.sh"
 NOTIFY_SH="$SCRIPTS/apex-manager-notify.sh"
 PI_EXT_SRC="$REPO_ROOT/extensions/pi/tmux-status.ts"
-OPENCODE_EXT_SRC="$REPO_ROOT/extensions/opencode/tmux-status.js"
+OPENCODE_EXT_SRC="$REPO_ROOT/extensions/opencode"
 
 note()  { printf '  %s\n' "$*"; }
 skip()  { printf '  skip: %s\n' "$*"; }
@@ -222,7 +222,15 @@ install_pi_extension() {
 
 install_opencode_plugin() {
 	command -v opencode >/dev/null 2>&1 || { skip "opencode: not installed"; return; }
-	link_if_safe "$OPENCODE_EXT_SRC" "$HOME/.config/opencode/plugin/tmux-status.js" "opencode plugin"
+	# opencode 2.x takes a TUI plugin as a folder with a package.json.
+	link_if_safe "$OPENCODE_EXT_SRC" "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/tmux-delta" "opencode plugin"
+	# Where it was for opencode 1.x. Our own link only, by the same test as above.
+	local old="$HOME/.config/opencode/plugin/tmux-status.js" rel=extensions/opencode/tmux-status.js cur
+	[[ -L "$old" ]] || return 0
+	cur="$(readlink "$old")"
+	[[ "$cur" == /*/"$rel" ]] && [[ ! -e "$cur" || -e "${cur%/"$rel"}/tmux-delta.tmux" ]] || return 0
+	$DRY_RUN || rm -f -- "${old:?}"
+	apply "opencode plugin: remove the link for opencode 1.x, $old"
 }
 
 # ─── codex notify hook ──────────────────────────────────────────────────

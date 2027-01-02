@@ -10,8 +10,7 @@
 #   claude    CLAUDE_CODE_SESSION_ID   tool commands and hooks
 #   pi        PI_SESSION_ID            bash tool commands (docs/environment-variables.md)
 #   codex     CODEX_THREAD_ID          exec'd commands
-#   opencode  OPENCODE_SESSION_ID      exported by tmux-delta's own plugin via
-#                                      its shell.env hook; opencode sets none
+#   opencode  OPENCODE_SESSION_ID      shell tool commands
 #
 # Environment variables are inherited, so these leak: a pi started from a
 # shell inside Claude Code carries CLAUDE_CODE_SESSION_ID too, and "first one

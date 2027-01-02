@@ -1,47 +1,54 @@
 /**
- * tmux-delta integration for opencode — the opencode equivalent of
- * claude-plugin/.
+ * tmux-delta integration for opencode 2.x — the opencode equivalent of
+ * claude-plugin/. See docs/opencode-2.md for what was tried.
  *
- * Installed by scripts/install-agent-hooks.sh (a symlink at
- * ~/.config/opencode/plugin/tmux-status.js). Two jobs:
+ * A TUI plugin, on purpose. All TUIs share one background service, which runs the
+ * sessions, and server plugins, with the TMUX_PANE of whichever pane started it. A
+ * TUI plugin runs in the TUI's own process, so the pane is its own. Installed by
+ * scripts/install-agent-hooks.sh, which links this folder as
+ * ~/.config/opencode/plugins/tmux-delta. Its jobs:
  *
- * 1. Status. Drives the session pill and, for an apex member, tells the
- *    manager when this agent is busy, blocked, or idle (agent-tmux-status.sh):
- *      set    → working.   No ping.
- *      notify → blocked on a human. Pings the manager IMMEDIATELY, no debounce.
- *      clear  → idle.      Pings the manager after a quiet window.
- *    permission.asked / permission.replied are opencode bus events; if this
- *    build does not deliver them to plugins the mapping quietly degrades to
- *    working/idle, which is still enough for the apex manager to track it.
+ * 1. Status. Drives the session pill and, for an apex member, tells the manager when
+ *    this agent is busy, blocked, or idle (agent-tmux-status.sh): `notify` (at once)
+ *    for a permission or a question, `set` for a running turn, else `clear` (after a
+ *    quiet window). Read from the TUI's state, so a missed event leaves nothing stuck.
  *
- * 2. Apex manager delivery (apex-manager-notify.sh), mirroring the Claude Code
- *    hooks. On a new session and on every user message it relinks this tmux
- *    session's apex role to this conversation; pings pending for a manager go
- *    into the system prompt of the next model request — which opencode builds
- *    for every step of a turn, so a ping that lands mid-turn is in front of
- *    the very next call. The script prints nothing, and costs one tmux call,
- *    for a session that is not a manager.
+ * 2. Apex role. When a conversation comes up, and on every message the human sends,
+ *    apex-manager-notify.sh relinks this tmux session's apex role to it.
  *
- * 3. In-process apex delivery, so nothing is typed into this pane (and
- *    `opencode run -s`, which the open TUI never redraws, is not needed). While
- *    the pane is an apex member, the plugin sets the pane option
- *    @apex_native_delivery to its pid, which tells tmux-apex.sh `send` to store
- *    messages in the member's inbox instead. A 1s tick drains the inbox with
- *    `tmux-apex.sh check --json` (which owns the format and marks messages
- *    handled) and injects each message with client.session.promptAsync, which
- *    the TUI renders and which queues behind a busy turn. The target is the
- *    last session with a user message, else the latest one created; subagent
- *    sessions (parentID) are never targeted. The option is withdrawn on exit.
+ * 3. Apex delivery, so nothing is typed into this pane and a draft stays. The pane
+ *    option @apex_native_delivery, this pid while the plugin runs, tells tmux-apex.sh
+ *    so; it is also how `doctor` sees that the plugin has loaded.
+ *      manager → pending pings go in as a synthetic message. A running turn gets them
+ *                at its next step; @apex_wake_mode says when an idle one is started:
+ *                  quiet  never; they come with the next human message
+ *                  polite (default) only with an empty input box
+ *                  eager  always
+ *      member  → its inbox is drained with `tmux-apex.sh check --json` (which owns the
+ *                format and marks messages handled) and sent as prompts, queued behind
+ *                a running turn.
+ *    Every message has an id that a retry repeats, and opencode takes an id only once.
  *
- * opencode publishes no session id to child processes, so every call hands it
- * over (DELTA_AGENT_SESSION_ID), and the shell tool's commands get it as
- * OPENCODE_SESSION_ID through the shell.env hook — the name
- * scripts/lib/agent-session.sh reads, so `tmux-apex.sh init` run by an
- * opencode manager records which conversation it belongs to.
+ * 4. TMUX_PANE for the agent's commands. A session has the environment of the TUI
+ *    that showed it last, and a subagent's has that of the service. Every turn of this
+ *    conversation is given the one of this pane.
+ *
+ * Which conversation is this pane's? Every TUI gets the events of every session and
+ * can show any of them. A message in the wrong conversation is worse than a late one,
+ * so a pane that is not sure has none, and leaves its messages unread (`send` and
+ * `doctor` say so):
+ *   - One that apex has on record for a pane is that pane's while the pane exists,
+ *     also when opencode is not running there.
+ *   - Any other is the pane's that claims it in @opencode_session: claimed first and
+ *     checked after, and if two have it, it is the lowest pane's. Checked again every
+ *     5 s and before messages are fetched, so a double claim does not last.
+ *   - A pane without one tries the one it shows, once unless it is on record for it.
+ *     Otherwise it takes only one that the human sends a message to from here.
  */
 
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,36 +72,21 @@ const STATUS = resolveScript("agent-tmux-status.sh");
 const NOTIFY = resolveScript("apex-manager-notify.sh");
 const APEX = resolveScript("tmux-apex.sh");
 const APEX_ROOT = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "tmux-delta", "apex");
-
-const envFor = (sessionId) =>
-	sessionId ? { ...process.env, DELTA_AGENT_SESSION_ID: sessionId } : process.env;
-
-function tmuxStatus(action, sessionId) {
-	if (!process.env.TMUX) return;
-	execFile(STATUS, [action], { env: envFor(sessionId) }, () => {}).stdin?.end();
-}
-
-// Pending pings for a manager, or "" — never throws, never takes long.
-function pending(point, sessionId) {
-	if (!process.env.TMUX) return Promise.resolve("");
-	return new Promise((resolve) => {
-		const child = execFile(NOTIFY, [point], { env: envFor(sessionId), timeout: 10_000 }, (_err, stdout) =>
-			resolve((stdout ?? "").toString().trim()),
-		);
-		// Nothing to send: close stdin so no hook script waits on it.
-		child.stdin?.end();
-	});
-}
+// Re-read state this often even when nothing on disk changed: a `check` that failed
+// leaves messages unread without changing the file again, and a stale `attention`
+// member is reported on time alone.
+const RESCAN_MS = 30_000;
 
 // stdout of a helper, or "" — never throws, never takes long.
 function run(file, args, sessionId) {
-	if (!process.env.TMUX) return Promise.resolve("");
+	const env = sessionId ? { ...process.env, DELTA_AGENT_SESSION_ID: sessionId } : process.env;
 	return new Promise((resolve) => {
-		const child = execFile(file, args, { env: envFor(sessionId), timeout: 10_000, maxBuffer: Infinity }, (err, stdout) =>
+		const child = execFile(file, args, { env, timeout: 10_000, maxBuffer: Infinity }, (err, stdout) =>
 			// What `check` printed before exiting 1 is still unread, and comes again.
 			// Ended by a signal (the timeout) it may be marked, so that is taken.
 			resolve(args[0] === "check" && err?.code === 1 ? "" : (stdout ?? "").toString().trim()),
 		);
+		// Nothing to send: close stdin so no hook script waits on it.
 		child.stdin?.end();
 	});
 }
@@ -108,156 +100,335 @@ const mtime = (p) => {
 	}
 };
 
-// This pane's apex member id ("session:%pane") and manager, or undefined for
-// anything but a member (a manager must keep getting nudged by `watch`).
-async function memberIdent() {
-	const pane = process.env.TMUX_PANE;
-	if (!pane) return;
-	const out = await run("tmux", [
-		"display-message", "-p", "-t", pane,
-		"#{session_name}\t#{pane_id}\t#{@apex_role}\t#{@apex_session}",
-	]);
-	const [session = "", paneId = "", role = "", manager = ""] = out.split("\t");
-	if (role && role !== "manager" && manager) return { manager, member: `${session}:${paneId}` };
+// A pane as tmux has it. #{@opt} resolves pane, then session, then global.
+const FORMAT = ["pane_id", "session_name", "@apex_role", "@apex_session", "@apex_member", "@apex_wake_mode", "@agent_pane",
+	"@opencode_session", "@apex_native_delivery"].map((f) => `#{${f}}`).join("\t");
+function parse(row) {
+	const [pane, session, role, manager, key, wake, agentPane, chat, pid] = row.split("\t");
+	let live = false;
+	try {
+		live = pid > 0 && process.kill(Number(pid), 0);
+	} catch {}
+	const p = { pane, wake, chat, live };
+	if (role === "manager") {
+		// Another agent in the manager's session is not the manager.
+		if (agentPane && agentPane !== pane) return p;
+		return { ...p, manager: session, record: agentPane && join(APEX_ROOT, session, "apex.json"), field: "agent_session" };
+	}
+	if (!role || !manager) return p;
+	const member = `${session}:${pane}`;
+	return { ...p, manager, member, record: join(APEX_ROOT, manager, "members", `${key || member}.json`), field: "agent_session_id" };
+}
+// The conversation that apex has on record for that pane.
+function recorded(p) {
+	try {
+		return JSON.parse(readFileSync(p.record, "utf8"))[p.field];
+	} catch {}
 }
 
-export const TmuxDeltaStatus = async ({ client } = {}) => {
-	// Consumed pings wait here, per conversation, for its next model request.
-	const carried = new Map();
-	const carry = (id, text) => {
-		if (!id || !text) return;
-		carried.set(id, [carried.get(id), text].filter(Boolean).join("\n"));
-	};
-
-	// ── in-process delivery ──
+function setup(ctx) {
 	const pane = process.env.TMUX_PANE;
-	const subagents = new Set();
-	let chatSession; // last session with a user message
-	let createdSession; // fallback: latest session created
-	let ident;
-	let identAt = 0;
-	let advertised = false;
+	if (!pane || !process.env.TMUX) return;
+	const { session } = ctx.data;
+
+	// Outlives a hot reload: opencode loads the plugin anew when its file changes,
+	// such as by an update of tmux-delta, and messages may be on their way.
+	//   chat    this pane's conversation
+	//   tried   those it has tried to take because it showed them
+	//   pill    what was last reported
+	//   outbox  messages that apex has marked as delivered and opencode has not taken
+	const state = (globalThis[Symbol.for("tmux-delta.opencode")] ??= { chat: undefined, tried: new Set(), pill: undefined, outbox: [] });
+	const { outbox, tried } = state;
+
+	let self = {}; // this pane, and all of them, as of the last look
+	let panes = [];
+	let lookedAt = 0;
 	let seen = "";
 	let scannedAt = 0;
-	let ticking = false;
-	let retry = []; // messages `check` handed over but promptAsync refused
+	let due = 0; // what there is to fetch
+	let typed; // { id, at }: the last input that found text in the input box, and the conversation shown
+	let hasBox = false;
+	let prompted; // the conversation the human has just written to
+	let greet; // the point at which apex-manager-notify.sh is to be called
+	const sent = new Set(); // ids of the prompts that came from here
+	let ticking = true; // until tmux has what is set at the end
+	let again = false;
+	let painting = false;
+	let stopped = false;
 
-	const advertise = (on) => {
-		if (!pane || !process.env.TMUX || advertised === on) return;
-		advertised = on;
-		return run("tmux", on
-			? ["set-option", "-p", "-t", pane, "@apex_native_delivery", String(process.pid)]
-			: ["set-option", "-p", "-u", "-t", pane, "@apex_native_delivery"]);
+	// Without a value it is unset.
+	const option = (name, value) => ["set-option", value === undefined ? "-pu" : "-p", "-t", pane, name, ...(value ? [value] : [])];
+
+	// The conversation on screen, from a subagent's view too. None on the home screen.
+	const shown = () => {
+		const route = ctx.ui.router.current();
+		return route.type === "session" ? session.root(route.sessionID) : undefined;
 	};
-
-	async function tick() {
-		if (ticking) return;
-		ticking = true;
+	// Not after stop(), which has taken it back: a claim may be under way then.
+	const publish = async () => stopped || run("tmux", option("@opencode_session", state.chat));
+	function mine(id) {
+		const lowest = (test) => panes.filter(test).sort((a, b) => a.pane.slice(1) - b.pane.slice(1))[0]?.pane;
+		const owner = lowest((p) => recorded(p) === id) ?? lowest((p) => p.live && p.chat === id);
+		return !owner || owner === pane;
+	}
+	async function look() {
+		const out = await run("tmux", ["display-message", "-p", "-t", pane, FORMAT, ";", "list-panes", "-a", "-F", FORMAT]);
+		if (!out) return false;
+		const [me, ...all] = out.split("\n").map(parse);
+		if (me.manager !== self.manager || me.member !== self.member) seen = "";
+		self = me;
+		panes = [me, ...all.filter((p) => p.pane !== pane)];
+		lookedAt = Date.now();
+		if (state.chat && !mine(state.chat)) state.chat = undefined;
+		if ((me.chat || undefined) !== state.chat) await publish();
+		return true;
+	}
+	async function claim(id) {
+		if (!(await look())) return false;
+		tried.add(id);
+		if (!mine(id)) return false;
+		const before = state.chat;
+		state.chat = id;
+		await publish();
+		// Another pane may have looked just before that, and claims it about now.
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		if ((await look()) && state.chat === id) return true;
+		state.chat = before;
+		await publish();
+		return false;
+	}
+	// Before apex marks anything as read: is the conversation still this pane's, and is
+	// the service there to take a message for it?
+	async function ready() {
+		if (!(await look()) || !state.chat) return false;
+		const id = state.chat;
 		try {
-			const now = Date.now();
-			// Roles are assigned after opencode starts (init, member registration).
-			if (now - identAt >= 5_000) {
-				const next = await memberIdent();
-				if (next?.member !== ident?.member) seen = "";
-				ident = next;
-				identAt = now;
-				await advertise(!!ident);
-			}
-			const target = chatSession ?? createdSession;
-			// Without a session there is nowhere to inject: leave messages unread.
-			if (!ident || !target || !client?.session?.promptAsync) return;
-			const file = join(APEX_ROOT, ident.manager, "inbox", `${ident.member}.jsonl`);
-			if (retry.length === 0) {
-				const m = mtime(file);
-				// Also re-read every 30s: a `check` that failed (lock, timeout) leaves
-				// messages unread without changing the file again.
-				if (m === seen && now - scannedAt < 30_000) return;
-				seen = m;
-				scannedAt = now;
-				for (const line of (await run(APEX, ["check", "--json", ident.member], target)).split("\n")) {
-					try {
-						const text = JSON.parse(line).text;
-						if (typeof text === "string" && text) retry.push(text);
-					} catch {}
+			await ctx.client.session.get({ sessionID: id }, { signal: AbortSignal.timeout(5_000) });
+		} catch (err) {
+			if (err?.name === "SessionNotFoundError" && state.chat === id) state.chat = undefined;
+			return false;
+		}
+		return state.chat === id;
+	}
+	const family = () => [...new Set([state.chat, ...session.family(state.chat)])];
+	const busy = () => family().some((id) => session.status(id) === "running");
+
+	// Is anything typed into the input box, or into a dialog's? There is no documented
+	// way to ask. When it cannot be found that counts as no: a turn started over a
+	// draft leaves it alone, and never starting one would leave the manager blind.
+	function draft() {
+		try {
+			const nodes = [ctx.renderer.root];
+			while (nodes.length) {
+				const node = nodes.pop();
+				if (typeof node?.plainText === "string" && "cursorOffset" in node) {
+					hasBox = true;
+					if (node.visible !== false && node.plainText.trim()) return true;
 				}
+				nodes.push(...(node?.getChildren?.() ?? []));
 			}
-			// promptAsync queues behind a busy turn rather than interrupting it.
-			while (retry.length) {
-				// The SDK resolves { error } on an HTTP error instead of throwing.
-				const res = await client.session.promptAsync({ path: { id: target }, body: { parts: [{ type: "text", text: retry[0] }] } });
-				if (res?.error) throw res.error;
-				retry.shift();
+		} catch {}
+		return false;
+	}
+	// May pings start a turn, or keep one going, right now?
+	const mayWake = () => self.wake !== "quiet" && (busy() || self.wake === "eager" || !draft());
+
+	// Did the human send that message from here? Every TUI hears of it, and opencode does
+	// not say. It was if the last input here found text in the box, in that conversation
+	// or on the home screen of a new one, and the box is empty now. The hook is not
+	// documented: undefined when it is missing, or no box is found.
+	const input = () => {
+		if (draft()) typed = { id: shown(), at: Date.now() };
+		return false;
+	};
+	function fromHere(id) {
+		const text = draft();
+		if (!ctx.renderer.prependInputHandler || !hasBox) return undefined;
+		if (!typed || text || Date.now() - typed.at > 10_000) return false;
+		if (typed.id ? typed.id !== id : !(session.get(id)?.time.created >= typed.at)) return false;
+		typed = undefined;
+		return true;
+	}
+
+	// ── pill ──
+	function wanted() {
+		if (!state.chat) return;
+		const asks = (id) => session.permission.list(id)?.length || session.form.list(id)?.length;
+		const now = family().some(asks) ? "notify" : busy() ? "set" : "clear";
+		// Idle from the start is nothing to report.
+		if (state.pill === undefined && now === "clear") return;
+		return now;
+	}
+	// One at a time, so that two reports cannot overtake each other.
+	async function pill() {
+		if (painting || stopped) return;
+		painting = true;
+		try {
+			for (let next = wanted(); next && next !== state.pill && !stopped; next = wanted()) {
+				state.pill = next;
+				await run(STATUS, [next], state.chat);
 			}
 		} catch {
-			// A refused message stays in `retry` for the next tick.
+		} finally {
+			painting = false;
+		}
+	}
+
+	// ── delivery ──
+	const ping = (text, resume) => text && outbox.push({ text, resume, ping: true });
+
+	// Hands over what is in the outbox, in order. What opencode does not take stays for
+	// the next tick, and goes to the same session under the same id, as it may have it.
+	async function flush() {
+		let last = 0;
+		let m;
+		try {
+			while (outbox.length && state.chat && !stopped) {
+				m = outbox[0];
+				m.sessionID ??= state.chat;
+				if (m.ping) {
+					m.id ??= `msg_${randomUUID().replaceAll("-", "")}`;
+					m.resume ??= mayWake();
+					await ctx.client.session.synthetic({
+						sessionID: m.sessionID, id: m.id, text: m.text, resume: m.resume,
+						// Without one the transcript does not show that there was a message.
+						description: m.text.split("\n").filter((l) => l.startsWith("[apex] ")).slice(0, 4).join("\n") || "[apex]",
+					});
+				} else {
+					// By line and content, so that a message which `check` hands over a second
+					// time does not arrive twice. The session is in it because opencode refuses
+					// an id that another session has had.
+					m.id = `msg_${createHash("sha256").update(`${m.sessionID}\n${m.raw}`).digest("hex").slice(0, 32)}`;
+					sent.add(m.id);
+					await ctx.client.session.prompt({ sessionID: m.sessionID, id: m.id, text: m.text, delivery: "queue" });
+					last = m.line ?? last;
+				}
+				// Not shift(): after a hot reload another flush may have been at it too.
+				if (outbox.includes(m)) outbox.splice(outbox.indexOf(m), 1);
+			}
+		} catch (err) {
+			// That conversation was deleted: it goes to the one that is here next, under
+			// another id, as this one may have been taken before that.
+			if (err?.name === "SessionNotFoundError") {
+				if (m.sessionID === state.chat) state.chat = undefined;
+				m.sessionID = m.id = undefined;
+			}
+		}
+		// One report per batch: the manager learns it reached the conversation.
+		if (last) await run(APEX, ["event", "injected", String(last)], state.chat);
+	}
+
+	async function collect() {
+		// Re-read state only when its file changed, or every RESCAN_MS.
+		const m = mtime(join(APEX_ROOT, self.manager, self.member ? `inbox/${self.member}.jsonl` : "members"));
+		if (m !== seen || Date.now() - scannedAt >= RESCAN_MS) {
+			seen = m;
+			scannedAt = Date.now();
+			due = self.member ? 1 : (await run(APEX, ["pending"], state.chat)).split("\n").filter((l) => l.startsWith("[apex] ")).length;
+		}
+		// `check` and `poll` mark what they print.
+		if (!due || !(self.member || busy() || mayWake()) || !(await ready())) return;
+		due = 0;
+		if (!self.member) return void ping(await run(NOTIFY, ["poll"], state.chat));
+		for (const raw of (await run(APEX, ["check", "--json", self.member], state.chat)).split("\n")) {
+			try {
+				const { text, line } = JSON.parse(raw);
+				if (typeof text === "string" && text) outbox.push({ text, line, raw });
+			} catch {}
+		}
+	}
+
+	async function tick() {
+		if (ticking) {
+			again = true;
+			return;
+		}
+		ticking = true;
+		try {
+			do {
+				again = false;
+				if (stopped) return;
+				if (prompted) {
+					const id = prompted;
+					prompted = undefined;
+					if (id === state.chat || (await claim(id))) greet = "prompt";
+				} else if (!state.chat && shown() && (!tried.has(shown()) || recorded(self) === shown()) && (await claim(shown())))
+					greet = "session-start";
+				void pill();
+				if (greet && (await ready())) {
+					// What comes with the human's message is part of the answer to it, in every
+					// mode and also when that turn has already ended.
+					const resume = greet === "prompt" || undefined;
+					ping(await run(NOTIFY, [greet], state.chat), resume);
+					greet = undefined;
+					// Relinking may have given or taken a role.
+					lookedAt = 0;
+				}
+				// Roles are assigned after opencode starts (init, member registration).
+				if (Date.now() - lookedAt >= 5_000) await look();
+				// While opencode refuses some, the rest is safer where it is: leave them unread.
+				if (self.manager && state.chat && !outbox.length) await collect();
+				await flush();
+			} while (again);
+		} catch {
+			// The next tick tries again.
 		} finally {
 			ticking = false;
 		}
 	}
 
-	let timer;
-	const stop = () => {
-		if (timer) clearInterval(timer);
-		timer = undefined;
-		if (advertised && pane) {
-			advertised = false;
-			try {
-				execFileSync("tmux", ["set-option", "-p", "-u", "-t", pane, "@apex_native_delivery"], { stdio: "ignore" });
-			} catch {}
-		}
-	};
-	if (pane && process.env.TMUX) {
-		timer = setInterval(() => void tick(), 1_000);
-		timer.unref?.();
-		process.once("exit", stop);
-		void tick();
-	}
+	// A server elsewhere does not get the TUI's environment from the TUI either.
+	const remote = process.argv.some((a) => a === "--server" || a.startsWith("--server="));
 
-	return {
-		"shell.env": async (input, output) => {
-			if (input?.sessionID) output.env.OPENCODE_SESSION_ID = input.sessionID;
-		},
-		"chat.message": async (input) => {
-			if (input?.sessionID && !subagents.has(input.sessionID)) chatSession = input.sessionID;
-			carry(input?.sessionID, await pending("prompt", input?.sessionID));
-		},
-		"experimental.chat.system.transform": async (input, output) => {
-			const id = input?.sessionID;
-			if (!id) return; // title generation and other side calls
-			carry(id, await pending("poll", id));
-			const text = carried.get(id);
-			if (!text) return;
-			carried.delete(id);
-			output.system.push(text);
-		},
-		"tool.execute.before": async (input) => {
-			tmuxStatus("set", input?.sessionID);
-		},
-		event: async ({ event }) => {
-			const props = event?.properties ?? {};
-			const sessionId = props.sessionID ?? props.info?.id;
-			switch (event?.type) {
-				case "server.instance.disposed":
-					stop();
-					break;
-				case "session.created":
-					if (props.info?.parentID) subagents.add(sessionId);
-					else createdSession = sessionId;
-					// A subagent's is no new start: "session-start" would drop a
-					// prompt the main conversation has open.
-					carry(sessionId, await pending(props.info?.parentID ? "poll" : "session-start", sessionId));
-					break;
-				case "permission.asked":
-					tmuxStatus("notify", sessionId);
-					break;
-				case "permission.replied":
-					tmuxStatus("set", sessionId);
-					break;
-				case "session.idle":
-				case "session.error":
-					tmuxStatus("clear", sessionId);
-					break;
+	const unlisten = ctx.data.listen(({ details: { type, data } }) => {
+		try {
+			if (type === "session.execution.started" && !remote && session.root(data.sessionID) === state.chat) {
+				const { OPENCODE_PASSWORD, OPENCODE_SERVER_PASSWORD, ...variables } = process.env;
+				ctx.client.session.environment({ sessionID: data.sessionID, variables }).catch(() => {});
 			}
-		},
+			// A message from the human. Not one that a subagent was given, that went to a
+			// session which is not on screen, or that came from here.
+			if (type === "session.inbox.enqueued" && data.item.type === "user"
+				&& data.sessionID === shown() && !sent.has(data.inboxID)) {
+				const id = data.sessionID;
+				const here = id === state.chat || fromHere(id);
+				if (here) {
+					prompted = id;
+					void tick();
+				} else if (here === undefined && state.chat) {
+					// The human may have gone on in this one, or not: neither is sure now.
+					tried.add(id);
+					state.chat = undefined;
+				}
+			}
+			if (type === "session.deleted" && data.sessionID === state.chat) state.chat = undefined;
+			if (/^(session\.execution|permission|form)\./.test(type)) setTimeout(() => void pill(), 0);
+		} catch {}
+	});
+
+	ctx.renderer.prependInputHandler?.(input);
+	// The conversation first, as a TUI that was killed here may have left one.
+	void run("tmux", [...option("@opencode_session", state.chat), ";", ...option("@apex_native_delivery", String(process.pid))]).then(() => {
+		ticking = false;
+		return tick();
+	});
+	const timer = setInterval(() => void tick(), 1_000);
+	timer.unref?.();
+
+	const stop = () => {
+		if (stopped) return;
+		stopped = true;
+		clearInterval(timer);
+		process.off("exit", stop);
+		unlisten();
+		ctx.renderer.removeInputHandler?.(input);
+		try {
+			execFileSync("tmux", [...option("@apex_native_delivery"), ";", ...option("@opencode_session")],
+				{ stdio: "ignore", timeout: 2_000 });
+		} catch {}
 	};
-};
+	process.once("exit", stop);
+	return stop;
+}
+
+export default { id: "tmux-delta", setup };
