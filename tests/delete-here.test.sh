@@ -23,7 +23,7 @@ BLOCK=$(sed -n '/^_pause() {/,/^# ─── Worktree delete/p' "$PICKER" | sed '
 [[ $BLOCK == *_delete_root* && $BLOCK == *_delete_here* ]] && ok "extracted the root-delete block" \
 	|| bad "extracted the root-delete block" "sed range did not reach both functions"
 
-ROOT=$(mktemp -d); trap 'rm -rf "$ROOT"' EXIT
+ROOT=$(mktemp -d "$TMPDIR/delete-here-test.XXXXXX"); trap 'rm -rf "$ROOT"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 mkrepo() { mkdir -p "$ROOT/$1" && git -C "$ROOT/$1" init -q -b main && git -C "$ROOT/$1" commit -q --allow-empty -m i }
 

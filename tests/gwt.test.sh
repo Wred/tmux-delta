@@ -10,7 +10,7 @@ ok()  { print -- "  ok   $1"; PASS=$(( PASS + 1 )) }
 bad() { print -u2 -- "  FAIL $1"; print -u2 -- "       $2"; FAIL=$(( FAIL + 1 )) }
 
 # A remote with an uppercase PR branch, cloned so it shows up as origin/<branch>.
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d "$TMPDIR/gwt-test.XXXXXX"); trap 'rm -rf "$TMP"' EXIT
 git init -q -b main "$TMP/remote"
 git -C "$TMP/remote" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 git -C "$TMP/remote" branch scratch/STRY1-thing

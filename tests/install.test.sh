@@ -5,7 +5,7 @@ source "${0:A:h}/lib/hermetic.zsh"
 
 set -eu
 REPO=${0:A:h:h}
-TMPROOT=$(mktemp -d)
+TMPROOT=$(mktemp -d "$TMPDIR/install-test.XXXXXX")
 trap 'rm -rf "$TMPROOT"' EXIT
 export FIXTURE="$TMPROOT" REPO
 mkdir -p "$TMPROOT/bin"

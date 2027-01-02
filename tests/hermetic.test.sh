@@ -37,8 +37,11 @@ x=\$(exit 0); (exit 0); exit 0 | :; { exit 0 } & wait
 sleep 0.5
 print -r -- "agent=\$(delta_agent_self || print none)"
 print -r -- "session=\$(delta_agent_session_id || print none)"
-print -r -- "below=\$("$T/claude" -f -c 'source "$ROOT/scripts/lib/agent-session.sh"; delta_agent_self; :')"
-print -r -- "codex=\$("$T/codex" -f -c 'source "$ROOT/scripts/lib/agent-session.sh"; delta_codex_caller; :')"
+print -r -- "below=\$("$T/claude" -f -c 'emulate zsh; source "$ROOT/scripts/lib/agent-session.sh"; delta_agent_self; :')"
+# zsh run under a name that begins with c emulates csh, where that file does not
+# parse: hence the emulate. "ran" tells a codex with nothing above it from a
+# function that was never defined.
+print -r -- "codex=\$("$T/codex" -f -c 'emulate zsh; source "$ROOT/scripts/lib/agent-session.sh"; delta_codex_caller && print -n ran; :')"
 print -r -- "vars=\${TMUX-}\${TMUX_PANE-}\${APEX_ROOT-}\${XDG_CACHE_HOME-}"
 print -r -- "home=\$HOME"
 [[ -d \$HOME ]] && print "kept=yes"
@@ -58,7 +61,7 @@ print "a suite run by an agent"
 eq "the agent above it is not found"      none   "$(got agent)"
 eq "nor its conversation"                 none   "$(got session)"
 eq "an agent the suite starts still is"   claude "$(got below)"
-eq "a codex it starts is not run by the one above" "" "$(got codex)"
+eq "a codex it starts is not run by the one above" ran "$(got codex)"
 eq "tmux and apex variables are cleared"  ""     "$(got vars)"
 eq "stdin is closed"                      ""     "$(got stdin)"
 [[ $(got home) != "$T/real" ]] && ok "HOME is replaced" || bad "HOME is replaced" "$(got home)"
@@ -85,12 +88,31 @@ removed "killed by TERM"                   'kill -TERM $$'
 # The trap stops at its failing command, before the rm.
 print -r -- "source \"$ROOT/tests/lib/hermetic.zsh\""'
 setopt err_return
-d=$(mktemp -d); print -r -- $d
+d=$(mktemp -d "$TMPDIR/made.XXXXXX"); print -r -- $d
 trap "false; rm -rf ${(q)d}" EXIT' > "$T/made.zsh"
 made=$(zsh -f "$T/made.zsh" 2>/dev/null) || true
 for i in {1..50}; do [[ -e $made ]] || break; sleep 0.1; done
 [[ $made == */dh.*/* && ! -e $made ]] && ok "and so is what it made, its own trap cut short" \
 	|| bad "and so is what it made, its own trap cut short" "left: $made"
+
+print "\na killed suite"
+cat > "$T/server.zsh" <<EOF
+source "$ROOT/tests/lib/hermetic.zsh"
+tmux -S "\$TMPDIR/s" -f /dev/null new-session -d 'sleep 60'
+tmux -S "\$TMPDIR/s" display-message -p '#{pid}' > "$T/server"
+print -r -- \$_hermetic > "$T/dir"
+# A stub the suite puts on PATH is not what stops the server.
+print '#!/bin/sh' > "\$TMPDIR/tmux"; chmod +x "\$TMPDIR/tmux"; PATH="\$TMPDIR:\$PATH"
+kill -TERM \$\$
+EOF
+: > "$T/server"
+zsh -f "$T/server.zsh" >/dev/null 2>&1 || true
+dir=$(<"$T/dir") server=$(<"$T/server")
+for i in {1..100}; do [[ -e $dir ]] || break; sleep 0.1; done
+for i in {1..20}; do kill -0 $server 2>/dev/null || break; sleep 0.1; done
+[[ $dir == */dh.* && ! -e $dir && $server == <-> ]] && ! kill -0 $server 2>/dev/null \
+	&& ok "leaves no tmux server, and no directory" \
+	|| bad "leaves no tmux server, and no directory" "server: $server, directory: $dir"
 
 print "\nevery suite"
 line='source "${0:A:h}/lib/hermetic.zsh"'
