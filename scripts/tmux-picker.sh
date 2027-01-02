@@ -600,7 +600,8 @@ _browse_repo() {
 	fi
 	if [[ -z $pr_number && -n $session_name ]]; then
 		local issue_number
-		issue_number=$(tmux show-environment -t "$session_name" CODING_AGENT_ISSUE 2>/dev/null | sed 's/CODING_AGENT_ISSUE=//')
+		local id=$(delta_session_id "$session_name")
+		[[ -z $id ]] || issue_number=$(tmux show-environment -t "$id" CODING_AGENT_ISSUE 2>/dev/null | sed 's/CODING_AGENT_ISSUE=//')
 		if [[ -n $issue_number && $issue_number != -* ]]; then
 			_gh_url "$repo_path" gh issue view "$issue_number" --json url --jq '.url' && url=$_gh_url_out
 		fi
@@ -758,16 +759,7 @@ _delete_session() {
 				# the folder of a pane, which can be another than the session's.
 				local goes=false
 				[[ -z $sid ]] || ! delta_session_in "$sid" "$check_path" || goes=true
-				_delete_wt "wt:$check_path"
-				local rc=$?
-				if [[ ! -d $check_path && -n $sid ]] && tmux has-session -t "$sid" 2>/dev/null; then
-					if $goes; then
-						tmux kill-session -t "$sid"
-					else
-						_say_stays "$sid" "$check_path"
-					fi
-				fi
-				return $rc
+				_delete_wt "wt:$check_path" "$sid" $goes
 			elif [[ -n $wt_root && $wt_root == $main_tree ]]; then
 				_delete_root "$wt_root" "$session_name"
 			else
@@ -816,16 +808,26 @@ _delete_session() {
 # ask first.
 
 _pause() {
-	[[ -t 0 ]] || return 0
+	# A spawn's output is captured, so no one would see what is waited for.
+	[[ -t 0 && -z ${_APEX_SPAWN:-} ]] || return 0
 	print -n "Press any key to close. "
 	read -k1 -s
+}
+
+# An open or a switch was refused, and it has been said why. Where someone read
+# it, the picker then ends with 0: its popup (-EE) stays open on any other status.
+_refused() {
+	[[ -t 0 && -z ${_APEX_SPAWN:-} ]] || return 1
+	_pause
+	typeset -g _refusal_read=1
+	return 1
 }
 
 # _say_stays <session id> <folder> — it has the name or was named, but is not
 # for the folder that was removed.
 _say_stays() {
 	local name=$(LC_ALL=C.UTF-8 tmux display-message -p -t "$1:" '#{session_name}' 2>/dev/null)
-	print -r -- "Session '$name' stays open: it is for $(delta_session_path "$1"), not $2."
+	print -r -- "Session '$name' stays open: it is for $(delta_session_folder "$1" "$2"), not $2."
 	_pause
 }
 
@@ -853,7 +855,8 @@ _delete_root() {
 			if (!skip) { sub(/^worktree /, "", $1); print $1 } }')}")
 	linked=("${(@)linked:#}")
 	if (( ${#linked} )); then
-		print -P "%F{red}Refusing to delete '${root:t}': it still has ${#linked} worktree(s):%f"
+		# Not print -P: it would expand what is in the folder's name.
+		print -r -- $'\e[31m'"Refusing to delete '${root:t}': it still has ${#linked} worktree(s):"$'\e[0m'
 		printf '  %s\n' "${(@)linked[1,8]}"
 		(( ${#linked} > 8 )) && print "  ... and $(( ${#linked} - 8 )) more"
 		print "\nTheir git data lives in this repo's .git, so remove them first"
@@ -884,11 +887,13 @@ _delete_root() {
 		return 0
 	fi
 	# Which sessions are the repo's: asked while it is there.
-	local -a goes=()
-	local own="" named="" other=""
-	own=$(delta_session_of "$root") && goes+=($own)
+	local -aU goes=() stays=()
+	local own="" named="" found=0
+	own=$(delta_session_of "$root") || found=$?
+	(( found != 0 )) || goes+=($own)
+	(( found != 2 )) || stays+=($own)
 	if [[ -n $session_name ]] && named=$(delta_session_id "$session_name"); then
-		if delta_session_in "$named" "$root"; then goes+=($named); else other=$named; fi
+		if delta_session_in "$named" "$root"; then goes+=($named); else stays+=($named); fi
 	fi
 	# The shell may be standing in the folder being removed.
 	cd /
@@ -906,9 +911,11 @@ _delete_root() {
 		done < "$_HIST_FILE"
 		printf '%s\n' "${lines[@]}" >| "$_HIST_FILE"
 	fi
-	[[ -z $other ]] || _say_stays "$other" "$root"
 	local s
-	for s in ${(u)goes}; do
+	for s in ${stays:|goes}; do
+		_say_stays "$s" "$root"
+	done
+	for s in $goes; do
 		tmux has-session -t "$s" 2>/dev/null && tmux kill-session -t "$s"
 	done
 	sleep 0.5
@@ -927,8 +934,10 @@ _delete_here() {
 
 # ─── Worktree delete (runs inside fzf execute) ──────────────────────
 
+# _delete_wt <row> [<session id> <true|false>] — the session that was named with
+# it, and whether that one goes along.
 _delete_wt() {
-	local raw="$1"
+	local raw="$1" named="${2:-}" goes="${3:-false}"
 	local wt_path="${raw#wt:}"
 	# The Worktrees tab lists the root checkout too.
 	local main_tree=$(delta_main_worktree "$wt_path")
@@ -975,14 +984,23 @@ _delete_wt() {
 	fi
 	# `reap` closes the sessions itself: which ones it may is more than a name.
 	if [[ -z ${TMUX_DELTA_KEEP_SESSION:-} && ! -d $wt_path ]]; then
-		if [[ -n $sid ]] && tmux has-session -t "$sid" 2>/dev/null; then
-			local session_name=$(delta_session_name "$wt_path")
-			tmux kill-session -t "$sid"
-			print -r -- "Session '$session_name' killed."
-			sleep 0.5
-		elif [[ -n $other ]]; then
-			_say_stays "$other" "$wt_path"
+		local -aU kills=() stays=()
+		[[ -z $sid ]] || kills+=($sid)
+		[[ -z $other ]] || stays+=($other)
+		if [[ -n $named ]]; then
+			if $goes; then kills+=($named); else stays+=($named); fi
 		fi
+		local s name
+		# First, while there is still a popup: the session it is in may go.
+		for s in ${stays:|kills}; do
+			tmux has-session -t "$s" 2>/dev/null && _say_stays "$s" "$wt_path"
+		done
+		for s in $kills; do
+			tmux has-session -t "$s" 2>/dev/null || continue
+			name=$(LC_ALL=C.UTF-8 tmux display-message -p -t "$s:" '#{session_name}' 2>/dev/null)
+			tmux kill-session -t "$s" && print -r -- "Session '$name' killed."
+			sleep 0.5
+		done
 	fi
 	# Report the truth to non-interactive callers: gwtrm can return 0 having
 	# removed nothing, and a caller that then discards its own bookkeeping
@@ -1011,7 +1029,7 @@ _switch_session() {
 	local id
 	if ! id=$(delta_session_id "$name"); then
 		print -u2 -r -- "Error: there is no session '$name' any more."
-		_pause
+		_refused
 		return 1
 	fi
 	local tmux_running=$(pgrep tmux)
@@ -1029,14 +1047,14 @@ _open_session() {
 	local tmux_running=$(pgrep tmux)
 	local is_git=false
 	git -C "$selected" rev-parse --git-dir &>/dev/null && is_git=true
-	delta_open_session "$selected" || { _pause; return 1 }
+	delta_open_session "$selected" || { _refused; return 1 }
 	local sid=$delta_sid selected_name=$delta_sname newly_created=$delta_made
 	if [[ -z $TMUX ]] && [[ -z $tmux_running ]]; then
 		_set_session_label "$selected_name" "$selected"
 		tmux attach-session -t "$sid"
 		if $newly_created && $is_git; then
 			sleep 0.5
-			tmux send-keys -t "$sid:" "${SCRIPTS}/tmux-dev-layout.sh" Enter
+			tmux send-keys -t "${delta_pane:-$sid:}" "${SCRIPTS}/tmux-dev-layout.sh" Enter
 		fi
 		exit 0
 	fi
@@ -1050,7 +1068,7 @@ _open_session() {
 	tmux run-shell -b -t "$sid:" "$SCRIPTS/tmux-git-status-refresh.sh"
 	if $newly_created && $is_git; then
 		sleep 0.5
-		tmux send-keys -t "$sid:" "${SCRIPTS}/tmux-dev-layout.sh" Enter
+		tmux send-keys -t "${delta_pane:-$sid:}" "${SCRIPTS}/tmux-dev-layout.sh" Enter
 	fi
 }
 
@@ -1125,15 +1143,11 @@ _open_pr_review() {
 		fi
 	fi
 
-	# Before anything is done to a session: another folder's can have the name.
-	local sid="" selected_name="" found=0
-	sid=$(delta_session_of "$selected") || found=$?
-	(( found != 1 )) || sid=""
 	local tmux_running=$(pgrep tmux)
-	# It says which folder's, and fails.
-	(( found != 2 )) || delta_open_session "$selected" || { _pause; return 1 }
-	[[ -z $sid ]] || selected_name=$(LC_ALL=C.UTF-8 tmux display-message -p -t "$sid:" '#{session_name}' 2>/dev/null)
-	[[ -n $selected_name ]] || selected_name=$(delta_session_name "$selected")
+	# One call says whether the session is new: a second start at the same time
+	# finds the other's, and adds to it.
+	delta_open_session "$selected" || { _refused; return 1 }
+	local sid=$delta_sid selected_name=$delta_sname newly_created=$delta_made
 
 	# Clear the other task var: a session name is derived from the worktree, so
 	# the same name gets reused for a worker's issue and later for a review of
@@ -1146,16 +1160,6 @@ _open_pr_review() {
 		tmux set-environment -t "$sid" CODING_AGENT_MODE "review"
 		_apply_spawn_env "$sid"
 	}
-
-	if [[ -z $TMUX ]] && [[ -z $tmux_running ]]; then
-		delta_open_session "$selected" || return 1
-		sid=$delta_sid selected_name=$delta_sname
-		_set_pr_env
-		_set_session_label "$selected_name" "$selected" "$pr_number"
-		tmux attach-session -t "$sid"
-		tmux send-keys -t "$sid:" "${SCRIPTS}/tmux-dev-layout.sh" Enter
-		exit 0
-	fi
 
 	# An apex spawn into a session that ALREADY EXISTS always gets its own new
 	# pane. Two separate failures made that necessary (github issues #8, #18):
@@ -1174,7 +1178,7 @@ _open_pr_review() {
 	#
 	# Gated on _APEX_SPAWN: a human picking a PR whose session is already open
 	# wants to switch to it, not to accumulate a pane per keypress.
-	if [[ -n $_APEX_SPAWN && -n $sid ]]; then
+	if [[ -n $_APEX_SPAWN && $newly_created == false ]]; then
 		local role=worker manager="" model="" perm="" agent=$DELTA_DEFAULT_AGENT kv
 		for kv in "${_spawn_env[@]}"; do
 			case "$kv" in
@@ -1193,9 +1197,14 @@ _open_pr_review() {
 		return
 	fi
 
-	delta_open_session "$selected" || return 1
-	sid=$delta_sid selected_name=$delta_sname
-	local newly_created=$delta_made
+	if [[ -z $TMUX ]] && [[ -z $tmux_running ]]; then
+		_set_pr_env
+		_set_session_label "$selected_name" "$selected" "$pr_number"
+		tmux attach-session -t "$sid"
+		tmux send-keys -t "${delta_pane:-$sid:}" "${SCRIPTS}/tmux-dev-layout.sh" Enter
+		exit 0
+	fi
+
 	_set_session_label "$selected_name" "$selected" "$pr_number"
 	[[ $do_switch == yes ]] && tmux switch-client -t "$sid"
 	[[ $do_switch == yes ]] && tmux run-shell -b -t "$sid:" "$SCRIPTS/tmux-kube-status-refresh.sh"
@@ -1203,7 +1212,7 @@ _open_pr_review() {
 	_set_pr_env
 	if $newly_created; then
 		sleep 0.5
-		tmux send-keys -t "$sid:" "${SCRIPTS}/tmux-dev-layout.sh" Enter
+		tmux send-keys -t "${delta_pane:-$sid:}" "${SCRIPTS}/tmux-dev-layout.sh" Enter
 	fi
 	_report_spawn "$selected_name" "$selected"
 }
@@ -1287,15 +1296,11 @@ _open_issue() {
 		is_new_worktree=1
 	fi
 
-	# Before anything is done to a session: another folder's can have the name.
-	local sid="" selected_name="" found=0
-	sid=$(delta_session_of "$selected") || found=$?
-	(( found != 1 )) || sid=""
 	local tmux_running=$(pgrep tmux)
-	# It says which folder's, and fails.
-	(( found != 2 )) || delta_open_session "$selected" || { _pause; return 1 }
-	[[ -z $sid ]] || selected_name=$(LC_ALL=C.UTF-8 tmux display-message -p -t "$sid:" '#{session_name}' 2>/dev/null)
-	[[ -n $selected_name ]] || selected_name=$(delta_session_name "$selected")
+	# One call says whether the session is new: a second start at the same time
+	# finds the other's, and adds to it.
+	delta_open_session "$selected" || { _refused; return 1 }
+	local sid=$delta_sid selected_name=$delta_sname newly_created=$delta_made
 
 	# Mirror of _set_pr_env: clear the other task var so a reused session name
 	# can't leave both set (issue #18).
@@ -1306,22 +1311,11 @@ _open_issue() {
 		_apply_spawn_env "$sid"
 	}
 
-	if [[ -z $TMUX ]] && [[ -z $tmux_running ]]; then
-		delta_open_session "$selected" || return 1
-		sid=$delta_sid selected_name=$delta_sname
-		_set_issue_env
-		_set_session_label "$selected_name" "$selected"
-		tmux attach-session -t "$sid"
-		tmux send-keys -t "$sid:" "${SCRIPTS}/tmux-dev-layout.sh" Enter
-		_report_spawn "$selected_name" "$selected"
-		exit 0
-	fi
-
 	# Same rule as _open_pr_review: an apex spawn into an already-existing
 	# session gets its own pane rather than rewriting the session's task env and
 	# (for a session that isn't newly created) launching nothing at all. See the
 	# comment there for the two failure modes this closes (issues #8, #18).
-	if [[ -n $_APEX_SPAWN && -n $sid ]]; then
+	if [[ -n $_APEX_SPAWN && $newly_created == false ]]; then
 		local role=worker manager="" model="" perm="" agent=$DELTA_DEFAULT_AGENT kv
 		for kv in "${_spawn_env[@]}"; do
 			case "$kv" in
@@ -1341,9 +1335,15 @@ _open_issue() {
 		return
 	fi
 
-	delta_open_session "$selected" || return 1
-	sid=$delta_sid selected_name=$delta_sname
-	local newly_created=$delta_made
+	if [[ -z $TMUX ]] && [[ -z $tmux_running ]]; then
+		_set_issue_env
+		_set_session_label "$selected_name" "$selected"
+		tmux attach-session -t "$sid"
+		tmux send-keys -t "${delta_pane:-$sid:}" "${SCRIPTS}/tmux-dev-layout.sh" Enter
+		_report_spawn "$selected_name" "$selected"
+		exit 0
+	fi
+
 	_set_session_label "$selected_name" "$selected"
 	if [[ $do_switch == switch ]]; then
 		tmux switch-client -t "$sid"
@@ -1353,7 +1353,7 @@ _open_issue() {
 	if $newly_created; then
 		_set_issue_env
 		sleep 0.5
-		tmux send-keys -t "$sid:" "${SCRIPTS}/tmux-dev-layout.sh" Enter
+		tmux send-keys -t "${delta_pane:-$sid:}" "${SCRIPTS}/tmux-dev-layout.sh" Enter
 	fi
 	_report_spawn "$selected_name" "$selected"
 }
@@ -1492,3 +1492,6 @@ case "$selected" in
 		;;
 	"")        [[ -n $query ]] && _create_branch "$query" ;;
 esac
+rc=$?
+(( ! ${_refusal_read:-0} )) || exit 0
+exit $rc

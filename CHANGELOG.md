@@ -15,9 +15,16 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   `docs` could remove `x/docs`, and a tag with the name of the branch could make it
   delete the branch `heads/<name>`. Where a name is both a worktree here and
   another branch, it now stops and asks for one.
-- **`gwtrm` no longer deletes the default branch** (the one `origin/HEAD` names,
-  else `main` and `master`), also not through `reap`. A worktree on it is removed
+- **`gwtrm` no longer deletes the default branch**, also not through `reap`:
+  `main`, `master`, and the one `origin/HEAD` names. A worktree on it is removed
   and the branch stays; the message says how to delete it by hand.
+- Two starts of one folder at the same time now share the session: both opens
+  succeed, and of two apex spawns each gets its agent.
+- A refused open or switch in the picker waits for a key and closes the popup. A
+  refused apex spawn never waits for one.
+- `gwta` refuses a branch name that begins with `-`, a repo's folder name is shown
+  as it is when deleting it is refused, and a session whose name ends in `;` gets
+  its label and its dev layout.
 - ctrl-x in `tmux-worktree.sh` no longer reads `\t` in a path as a tab.
 - **A repo with a space in its path now works, in the picker, `gwt`, the pills and
   apex.** The path was cut at the space, so another folder of that shorter name

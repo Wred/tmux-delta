@@ -26,13 +26,16 @@ _gwt_head_branch() {
 }
 
 # _gwt_keeps <branch> <main tree> — why gwtrm does not delete this branch, or
-# fails when it may. The default branch is the one origin/HEAD names; where that
-# is not set, `main` and `master` are both taken for it.
+# fails when it may. The default branch is the one origin/HEAD names. `main` and
+# `master` are kept whatever it says: git does not update it after the clone, so
+# after a rename it still names the old branch.
 _gwt_keeps() {
   local default=$(git -C "$2" symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null)
   default=${default#refs/remotes/origin/}
-  if [[ $1 == "$default" || ( -z $default && ( $1 == main || $1 == master ) ) ]]; then
+  if [[ $1 == "$default" || ( -z $default && $1 == (main|master) ) ]]; then
     print -r -- "the default branch"
+  elif [[ $1 == (main|master) ]]; then
+    print -r -- "a usual default branch"
   elif [[ $1 == "$(_gwt_head_branch "$2")" ]]; then
     print -r -- "checked out in the main worktree"
   else
@@ -50,6 +53,11 @@ gwta() {
   local branch=$(_gwt_branch "$1")
   if [[ -z $branch ]]; then
     echo "Usage: gwta <branch-name>"
+    return 1
+  fi
+  # git would take it for an option.
+  if [[ $branch == -* ]]; then
+    print -r -- "Error: a branch name cannot begin with '-': $branch"
     return 1
   fi
 
@@ -264,7 +272,7 @@ gwtrm() {
   elif [[ -n $branch ]] && ! _gwt_has_ref "refs/heads/$branch" "$main_tree"; then
     echo "Note: there is no branch named exactly '$branch', so none is deleted"
   elif [[ -n $branch && -z $at ]]; then
-    git -C "$main_tree" branch -D "$branch" && echo "Branch deleted: $branch"
+    git -C "$main_tree" branch -D -- "$branch" && echo "Branch deleted: $branch"
   elif [[ -n $branch ]]; then
     # update-ref compares and deletes in one step, but unlike `branch -D` does
     # not mind that another worktree has the branch.

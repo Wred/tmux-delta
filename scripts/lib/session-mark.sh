@@ -11,13 +11,16 @@
 # name or path would then match: hence LC_ALL where either is read.
 
 # delta_new_session <name> <dir> — a detached session, marked; its id is left in
-# $delta_sid. It fails only when there is no session: one that could not be
-# marked is there all the same, and to `reap` it is like one from before the mark.
+# $delta_sid and that of its pane in $delta_pane. It fails only when there is no
+# session: one that could not be marked is there all the same, and to `reap` it is
+# like one from before the mark.
 delta_new_session() {
-	local id
-	delta_sid=""
-	id=$(tmux new-session -dP -F '#{session_id}' -s "$1" -c "$2") || return
+	local out id
+	delta_sid="" delta_pane=""
+	out=$(tmux new-session -dP -F '#{session_id} #{pane_id}' -s "$1" -c "$2") || return
+	id=${out%% *}
 	delta_sid=${id:-$1}
+	[[ $out != *' '* ]] || delta_pane=${out#* }
 	# With no id, set-option would mark whichever session is current.
 	[[ -z $id ]] || tmux set-option -t "$id" @delta_session_dir "${2:A}" || true
 }
@@ -73,23 +76,42 @@ delta_session_of() {
 	delta_session_is "$id" "$1" || return 2
 }
 
+# delta_session_folder <id> <dir> — what makes it not <dir>'s: its path, or, when
+# that is <dir>, the folder in its mark.
+delta_session_folder() {
+	local at=$(delta_session_path "$1")
+	[[ ${at:A} != "${2:A}" ]] || at=$(_delta_session_mark "$1")
+	print -r -- "$at"
+}
+
 # delta_open_session <dir> — the folder's session, made if there is none. Sets
-# $delta_sid, $delta_sname (its name) and $delta_made (true or false). Fails,
-# saying why, when another folder's session has the name.
+# $delta_sid, $delta_sname (its name), $delta_made (true or false) and, for one
+# made here, $delta_pane. Fails, saying why, when another folder's session has the
+# name.
 delta_open_session() {
-	local id rc=0
-	delta_made=false delta_sname=""
+	local id="" rc=0
+	delta_made=false delta_sid="" delta_sname="" delta_pane=""
 	id=$(delta_session_of "$1") || rc=$?
-	delta_sid=$id
+	if (( rc == 1 )); then
+		if delta_new_session "${${1:t}//[.:]/_}" "$1" 2>/dev/null; then
+			delta_made=true id=$delta_sid rc=0
+			# tmux-dev-layout.sh is to be run here, also if a second start has put
+			# its agent beside this pane by then.
+			[[ -z $delta_pane ]] || tmux set-option -p -t "$delta_pane" @delta_layout_due 1 || true
+		else
+			# Another start can have made it since the look above.
+			rc=0
+			id=$(delta_session_of "$1") || rc=$?
+		fi
+	fi
 	case $rc in
-		0) ;;
-		1)
-			delta_new_session "${${1:t}//[.:]/_}" "$1" || return 1
-			delta_made=true
+		0) delta_sid=$id ;;
+		2)
+			print -u2 -r -- "Error: session '$(delta_session_name "$1")' is for $(delta_session_folder "$id" "$1"), not $1. Not switching to it; close or rename that session first."
+			return 1
 			;;
 		*)
-			delta_sid=""
-			print -u2 -r -- "Error: session '$(delta_session_name "$1")' is for $(delta_session_path "$id"), not $1. Not switching to it; close or rename that session first."
+			print -u2 -r -- "Error: tmux made no session for $1."
 			return 1
 			;;
 	esac
