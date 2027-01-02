@@ -201,7 +201,8 @@ _apex_pane_member() {
 	own=$(tmux show-option -p -t "$2" -qv @apex_member 2>/dev/null)
 	if [[ -n $own ]]; then
 		own=$(apex_member_key "$1" "$own")
-		[[ ${own#*:} == "$2" ]] || return 3
+		# Waiting for a record that was removed, every hook would try relink again.
+		[[ ${own#*:} == "$2" ]] || { apex_member_exists "$1" "$own" && return 3; return 1 }
 	else
 		task=$(tmux show-option -p -t "$2" -qv @apex_task 2>/dev/null)
 		# Listed once more when there was none: it can have moved after the list was
@@ -289,7 +290,8 @@ _member_unclear() {
 # (its own hooks and integration). For a key that is no member, or one that is
 # dead or gone, prints <key>. 1 when its pane is waiting for a record. <pane> is
 # the one that asks: about itself, a note of where a member with that key went is
-# about an earlier one.
+# about an earlier one. 1 as well when the record of that pane's member was removed,
+# and there is one by the name the pane has now: that is another member's.
 #
 # A pane in a window that several sessions share has more than one name. It keeps
 # the one it was registered under for as long as that is right.
@@ -318,6 +320,9 @@ _apex_member_current() {
 			# same pane id. So can a dead one's, and when that could not be set aside,
 			# it has this very name.
 			if _member_alive "$key"; then key=$own; fi
+		elif (( rc == 1 )) && [[ ${2#*:} == "${3:-}" ]]; then
+			own=$(tmux show-option -p -t "$3" -qv @apex_member 2>/dev/null)
+			[[ -z $own || $own == "$key" ]] || ! apex_member_exists "$manager" "$key" || rc=3
 		fi
 		(( rc == 3 )) || key=$(apex_member_key "$manager" "$key")
 	fi
@@ -2761,18 +2766,29 @@ typeset -gA _APEX_SET_ASIDE
 _apex_member_move() {
 	setopt localoptions no_err_return
 	local manager="$1" old="$2" new="$3" patch="${4:-}" filter="${5:-.}"
-	local rekey="$(apex_dir "$manager")/.rekey.lock" locked aside p rc=1
+	local rekey="$(apex_dir "$manager")/.rekey.lock" locked aside p rc=1 taken=false
 	# A rename is the one move that keeps the pane.
 	[[ ${old%%:*} != "${new%%:*}" ]] || filter="($filter) | .pane_since = $(date +%s)"
 	apex_lock_acquire "$rekey" && locked=1 || locked=0
-	(( locked )) || [[ $old == "$new" ]] || return 1
+	if (( ! locked )) && [[ $old != "$new" ]]; then
+		_apex_move_timeout "$manager" "$old" "$rekey"
+		return 1
+	fi
+	# One that was put back is no member to move or to set aside. When it cannot be
+	# removed, the locks this needs cannot be had either.
+	_apex_member_sweep "$manager" "$APEX_LOCK_WAIT"
 	# Asked under the lock: the record under <new> may be this very member, moved
 	# by another hook while this one waited.
-	if [[ -f $(apex_member_file "$manager" "$old") ]]; then
-		if [[ $old != "$new" ]] && _apex_registered "$manager" "$new"; then
+	if _apex_member_at "$manager" "$old" && ! _apex_member_put_back "$manager" "$new"; then
+		# One of the same registration is this very member, twice after a move that was
+		# killed, and is replaced.
+		[[ $old == "$new" ]] || ! _apex_registered "$manager" "$new" \
+			|| _apex_same_registration "$manager" "$old" "$new" || taken=true
+		if $taken; then
 			aside="${new}-dead"
 			while [[ -f $(apex_member_file "$manager" "$aside") ]]; do aside+=+; done
 			if apex_member_rekey "$manager" "$new" "$aside"; then
+				taken=false
 				_apex_pair_rekey "$manager" "$new" "$aside"
 				_APEX_SET_ASIDE[$new]=$aside
 				for p in ${(f)"$(_member_panes "$manager" "$new")"}; do
@@ -2783,7 +2799,7 @@ _apex_member_move() {
 			fi
 		fi
 		# Not over a record that could not be set aside.
-		if [[ $old == "$new" ]] || ! _apex_registered "$manager" "$new"; then
+		if ! $taken; then
 			apex_member_rekey "$manager" "$old" "$new" "$patch" "$filter"
 			rc=$?
 		fi
@@ -4210,15 +4226,15 @@ _pair_worker_msg() {
 		local where
 		case "$channel" in
 			inline) where="They are inline review comments, anchored to a file and line: read them with 'gh api repos/{owner}/{repo}/pulls/${pr}/comments'." ;;
-			both)   where="Some are inline review comments anchored to a file and line and some are issue-level comments on the PR: read both with 'gh api repos/{owner}/{repo}/pulls/${pr}/comments' and 'gh pr view ${pr} --comments'." ;;
-			issue)  where="They are issue-level comments on the PR, not inline ones: read them with 'gh pr view ${pr} --comments' ('gh api repos/{owner}/{repo}/pulls/${pr}/comments' returns nothing for this round, which is expected)." ;;
+			both)   where="Some are inline review comments anchored to a file and line and some are issue-level comments on the PR: read both with 'gh api repos/{owner}/{repo}/pulls/${pr}/comments' and 'gh pr view ${pr} --json comments,reviews'." ;;
+			issue)  where="They are issue-level comments on the PR, not inline ones: read them with 'gh pr view ${pr} --json comments,reviews' ('gh api repos/{owner}/{repo}/pulls/${pr}/comments' returns nothing for this round, which is expected)." ;;
 			# No channel recorded: a verdict from before verdict_channel
 			# existed, i.e. a pair linked across this upgrade. Name both
 			# endpoints and say the channel is unknown — `gh pr view
 			# --comments` does *not* surface inline review comments (see
 			# _pair_comment_counts), so claiming it covers both would
 			# relocate the very #60 failure this branch fixes.
-			*)      where="Check both 'gh pr view ${pr} --comments' and 'gh api repos/{owner}/{repo}/pulls/${pr}/comments' — which channel they are in was not recorded." ;;
+			*)      where="Check both 'gh pr view ${pr} --json comments,reviews' and 'gh api repos/{owner}/{repo}/pulls/${pr}/comments' — which channel they are in was not recorded." ;;
 		esac
 		print -r -- "PAIRED REVIEW round ${round}: the reviewer on PR #${pr} recorded ${findings} finding(s) worth addressing. ${where} If nothing readable turns up, report that back rather than assuming you're looking in the wrong place. Fix every BUG/CONCERN finding and push to the PR branch; for anything you disagree with, reply on that review thread saying why rather than silently skipping it. Do NOT message the manager or wait for a human — when your commits are pushed, just stop. The reviewer is re-invoked automatically."
 	fi
@@ -5067,14 +5083,16 @@ _pair_pushed_head() {
 	print -r -- "${sha:--}"
 }
 
-# _pair_advance <manager> <member>
+# _pair_advance <manager> <member> [last]
 #
 # Returns 0 if this idle transition was consumed by the loop (so the caller
 # must not surface it to the manager), 1 if it should fall through to normal
-# reporting.
+# reporting, and 3 when the partner's agent is there but relink could not move its
+# record to it yet: nothing was done, and the caller must hand the transition back.
+# With `last` that is a loop that is stuck, like any other.
 _pair_advance() {
-	local manager="$1" member="$2"
-	local pair role state turn round max pr
+	local manager="$1" member="$2" last="${3:-}"
+	local pair role state turn round max pr pane
 	pair=$(apex_member_get "$manager" "$member" pair)
 	[[ -n $pair ]] || return 1
 	state=$(apex_member_get "$manager" "$member" pair_state)
@@ -5094,6 +5112,14 @@ _pair_advance() {
 	pair=$(_apex_member_current "$manager" "$pair")
 	# A pane that outlives its record is no partner.
 	if ! _member_reachable "$manager" "$pair" || ! apex_member_exists "$manager" "$pair"; then
+		pane=$(_member_agent_pane "$manager" "$pair")
+		if [[ -n $pane ]] && apex_member_exists "$manager" "$pair" \
+			&& ! _member_agent_exited "$manager" "$pair" "$pane"; then
+			[[ -n $last ]] || return 3
+			_pair_escalate "$manager" "$member" stuck \
+				"PAIRED REVIEW STUCK: the ${role} on PR #${pr} finished round ${round}, but the record of its partner ($pair) could not be moved to pane $pane, where that agent is now. Its next turn does that. Then: tmux-apex.sh pair-resume ${member}"
+			return 0
+		fi
 		_pair_escalate "$manager" "$member" stuck \
 			"PAIRED REVIEW STUCK: the ${role} on PR #${pr} finished round ${round}, but its partner session ($pair) is gone. The loop cannot continue on its own."
 		return 0
@@ -5505,7 +5531,7 @@ _cmd_pair_resume() {
 # can read findings from, printed as "<issue> <inline>":
 #
 #   issue   issue-level PR comments plus non-empty review bodies — what
-#           `gh pr view N --comments` surfaces
+#           `gh pr view N --json comments,reviews` surfaces
 #   inline  inline review comments anchored to a file and line —
 #           `gh api repos/{owner}/{repo}/pulls/N/comments`
 #
@@ -5884,10 +5910,19 @@ _cmd_settle() {
 	# having just finished the relayed work — or it consumed the transition, by
 	# escalating or by deferring again, and there is nothing for the loop to
 	# advance on top of.
-	local drc=0
+	local drc=0 waits=false
 	_pair_defer_settle "$manager" "$session" || drc=$?
+	if (( ! drc )); then
+		# A linked pair relays this idle transition to its partner and marks the
+		# ping consumed, so the manager is not woken once per round-trip. The
+		# status event above is still written either way — the durable log stays
+		# complete whether or not the loop swallowed the ping.
+		_pair_advance "$manager" "$session" || drc=$?
+		waits=true
+	fi
 	if (( drc == 3 )); then
-		# Another trigger is mid-decision. Give the transition back rather than
+		# Another trigger is mid-decision, or the partner's record has yet to move to
+		# its pane (issue #158). Give the transition back rather than
 		# spending it: put settled_seq back so this seq is eligible again, and
 		# re-arm the callback. Without that the transition is gone for good —
 		# nothing else re-derives it — and the loop would sit still waiting on a
@@ -5897,21 +5932,18 @@ _cmd_settle() {
 		local _PAIR_DEFER_SECS _PAIR_DEFER_MAX _PAIR_DEFER_TICKS _PAIR_DEFER_RETRIES
 		_pair_defer_knobs
 		if (( attempt > _PAIR_DEFER_RETRIES )); then
-			_pair_defer_wedged "$manager" "$session" "$attempt"
+			if $waits; then
+				_pair_advance "$manager" "$session" last || true
+			else
+				_pair_defer_wedged "$manager" "$session" "$attempt"
+			fi
 			return 0
 		fi
 		apex_member_merge "$manager" "$session" '{"settled_seq":""}'
 		tmux run-shell -b -d "$APEX_QUIET_SECS" "$(_apex_quiet "$manager" _settle \
 			"${(q-)SELF} _settle ${(q-)session} ${(q-)manager} ${seq} ${attempt}")" 2>/dev/null || true
-		return 0
 	fi
-	if (( drc )); then return 0; fi
-
-	# A linked pair relays this idle transition to its partner and marks the
-	# ping consumed, so the manager is not woken once per round-trip. The
-	# status event above is still written either way — the durable log stays
-	# complete whether or not the loop swallowed the ping.
-	_pair_advance "$manager" "$session" || true
+	return 0
 }
 
 # ─── status ──────────────────────────────────────────────────────────
@@ -7341,7 +7373,11 @@ _reap_judge() {
 	# the agent there before the worktree goes. Not with --force either.
 	pane=$(_member_agent_pane "$manager" "$s")
 	if [[ -n $pane && $pane != "$(_member_pane "$s")" ]]; then
-		reply=(unclear "WAITING: its record could not be moved to its pane $pane yet. Run reap again after that agent's next turn, or close the pane.")
+		if _member_agent_exited "$manager" "$s" "$pane"; then
+			reply=(unclear "WAITING: its record could not be moved to its pane $pane, and the agent there has exited. Close the pane and run reap again, or bring the member back with recover.")
+		else
+			reply=(unclear "WAITING: its record could not be moved to its pane $pane yet. Run reap again after that agent's next turn, or close the pane.")
+		fi
 		return 0
 	fi
 	facts=$(_member_facts "$s")
@@ -8316,6 +8352,7 @@ _apex_client_activity() {
 _apex_watch_gone() {
 	local manager="$1" dir f rows
 	dir=$(apex_members_dir "$manager")
+	_apex_member_sweep "$manager"
 	local -a files=("$dir"/*.json(N))
 	(( ${#files} )) || return 0
 	# "m <file>" for a marked member, "u <file>" for one to check.
