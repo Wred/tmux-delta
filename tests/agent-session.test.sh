@@ -105,6 +105,21 @@ caller() {
 	PATH="$TMPROOT/ps:$PATH" PS_TABLE="$TMPROOT/table" bash -c ". '$L'; delta_codex_caller $n"
 }
 HOOK="? sh -c agent-tmux-status.sh set"
+
+# Nothing limits an argument of a process above us, so the memory used must not
+# grow faster than it does. Only ever run under a limit. Where memory cannot be
+# limited, as on macOS, this is skipped.
+if (ulimit -v 200000) 2>/dev/null; then
+	long=${(l:40000::a:)}
+	print -r -- "101 100 pts/1 codex app-server
+102 101 ? node $long
+103 102 ? sh -c hook" > "$TMPROOT/table"
+	for sh in sh bash zsh; do
+		eq "$sh: a very long argument above is read in little memory" shared \
+			"$(ulimit -v 200000; PATH="$TMPROOT/ps:$PATH" PS_TABLE="$TMPROOT/table" CODEX_THREAD_ID=x \
+				$sh -c ". '$L'; delta_codex_caller 103" 2>&1)"
+	done
+fi
 eq "a wrapper called codex, such as Volta's, is the same codex" "" \
 	"$(caller "pts/1 zsh" "pts/1 codex --no-daemon" "pts/1 /x/bin/codex --no-daemon" $HOOK)"
 eq "…also in a codex that a tool call runs" nested \

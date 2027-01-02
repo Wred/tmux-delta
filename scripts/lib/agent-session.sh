@@ -124,24 +124,15 @@ delta_codex_caller() {
 	[ -n "${CODEX_THREAD_ID:-}" ] || [ -z "${CLAUDE_PLUGIN_ROOT:-}${DELTA_AGENT_SESSION_ID:-}" ] || return 0
 	# Set by the sandbox of macOS.
 	[ -z "${CODEX_SANDBOX:-}" ] || { printf 'sandboxed'; return 0; }
-	# Taken apart by hand: `read` would need a here-document, which goes through a
-	# temp file in zsh and bash 3.2, and a shared codex then passes for an ordinary
-	# one when /tmp is full (issue #153). At most 32 lines of three words.
-	_dcc_rest=$(ps -A -ww -o pid= -o ppid= -o tty= -o args= 2>/dev/null | awk -v pid="${1:-$$}" '
-		{ up[$1] = $2; line[$1] = $3 " " $4 " " $5 }
-		END { while (pid in up && n++ < 32) { print line[pid]; pid = up[pid] } }')
-	_dcc_nl='
-'
+	# A pipe, not a here-document: that goes through a temp file in zsh and bash 3.2,
+	# and a shared codex then passes for an ordinary one when /tmp is full (issue
+	# #153). And `read`, not expansions: to take a line off a variable, zsh needs
+	# memory that grows with the square of its length, which nothing limits here.
 	_dcc_first="" _dcc_first_tty=""
-	while [ -n "$_dcc_rest" ]; do
-		_dcc_line=${_dcc_rest%%"$_dcc_nl"*}
-		case "$_dcc_rest" in
-			*"$_dcc_nl"*) _dcc_rest=${_dcc_rest#*"$_dcc_nl"} ;;
-			*) _dcc_rest="" ;;
-		esac
-		_dcc_tty=${_dcc_line%% *} _dcc_line=${_dcc_line#* }
-		_dcc_cmd=${_dcc_line%% *} _dcc_line=${_dcc_line#* }
-		_dcc_arg=${_dcc_line%% *}
+	ps -A -ww -o pid= -o ppid= -o tty= -o args= 2>/dev/null | awk -v pid="${1:-$$}" '
+		{ up[$1] = $2; line[$1] = $3 " " $4 " " $5 }
+		END { while (pid in up && n++ < 32) { print line[pid]; pid = up[pid] } }' |
+	while read -r _dcc_tty _dcc_cmd _dcc_arg; do
 		case "${_dcc_cmd##*/}:$_dcc_arg" in
 			codex:app-server) _dcc_name=server ;;
 			codex-linux-sandbox:*) _dcc_name=sandbox ;;

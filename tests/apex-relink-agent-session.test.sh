@@ -284,6 +284,16 @@ member_relink '{"role":'
 eq "a record that cannot be read gives the pane no role" "" "$(opt _apex_role)"
 eq "…and fails" 1 "$rc"
 [[ $(<"$TMPROOT/err") == *"could not read "* ]] && ok "…saying so" || bad "…saying so" "$(<"$TMPROOT/err")"
+# What `recover` and `reap` go by until the next try.
+eq "…but the pane says which member it is" "w:%3" "$(opt _apex_member)"
+eq "…and of which manager" "$SESSION" "$(opt _apex_session)"
+
+jq -nc --arg wt "$MEMBER_WT" '{role:"worker", issue:"5", worktree:$wt}' \
+	> "$APEX_ROOT/$SESSION/members/w:%3.json"
+( unset $AGENT_VARS; cd "$MEMBER_WT"
+  STUB_SESSION=w TMUX_PANE=%7 "$SCRIPTS/tmux-apex.sh" relink ) >/dev/null 2>&1
+eq "the next try links it" worker "$(opt _apex_role)"
+eq "…with its task" issue:5 "$(opt _apex_task)"
 
 print ""
 print "  $PASS passed, $FAIL failed"

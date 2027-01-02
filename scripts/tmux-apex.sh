@@ -2705,16 +2705,9 @@ _cmd_relink() {
 	local manager role issue review_pr task new_key
 	local -a rec
 	manager="${f:h:h:t}"
-	# Read once: another hook of this pane may be relinking it just now, and then
-	# the file is gone from here. That one does the rest. jq reads the file itself:
-	# a here-string goes through a temp file, and zsh does not fail when that
-	# cannot be written, which gave the pane an empty role (issue #153).
-	rec=("${(@f)$(jq -r '.role // "worker", .issue // "", .review_pr // ""' "$f" 2>/dev/null)}")
-	if [[ -z ${rec[1]} ]]; then
-		[[ -e $f ]] || return 0
-		print -u2 "tmux-apex: relink: could not read $f, so this pane was not linked to it"
-		return 1
-	fi
+	# Another hook of this pane may be relinking it just now, and then the file is
+	# gone from here. That one does the rest.
+	[[ -e $f ]] || return 0
 	# A record whose own pane still runs its agent is not looking for one: this
 	# is some other pane, such as the shell `recover` left behind.
 	old_key="${f:t:r}"
@@ -2724,6 +2717,19 @@ _cmd_relink() {
 		# Another pane that wanted it was first.
 		[[ -z $of ]] || _apex_pane_release "$pane"
 		return 0
+	fi
+	# Read once. jq reads the file itself: a here-string goes through a temp file,
+	# and zsh does not fail when that cannot be written, which gave the pane an
+	# empty role (issue #153).
+	rec=("${(@f)$(jq -r '.role // "worker", .issue // "", .review_pr // ""' "$f" 2>/dev/null)}")
+	if [[ -z ${rec[1]} ]]; then
+		[[ -e $f ]] || return 0
+		# No role to give, but the pane still says whose it is, so that `recover`
+		# and `reap` do not take the member for dead (_member_alive_elsewhere).
+		tmux set-option -p -t "$pane" @apex_member "$old_key"
+		tmux set-option -p -t "$pane" @apex_session "$manager"
+		print -u2 "tmux-apex: relink: could not read $f, so this pane was not linked to it"
+		return 1
 	fi
 	role=${rec[1]} issue=${rec[2]:-} review_pr=${rec[3]:-}
 	# One task per member. Concatenating both when a corrupted record carries
@@ -3544,7 +3550,9 @@ _inbox_take() {
 _inbox_append() {
 	local last=""
 	if [[ -s $1 ]]; then
-		last=$(tail -c 1 "$1") || return 1
+		# Gone: the member just moved. The append makes it anew, and the caller,
+		# seeing the new key, goes round again.
+		last=$(tail -c 1 "$1" 2>/dev/null) || [[ ! -e $1 ]] || return 1
 	fi
 	# A newline, which is all a whole file ends in, is gone from $last.
 	[[ -z $last ]] || last=$'\n'
@@ -3615,8 +3623,8 @@ _inbox_held() {
 # oldest first, and mark them handled unless --peek. Plain output is each
 # message's text; --json prints the inbox lines (what an extension reads), each
 # with its 1-based inbox line number added as `line`. A line that is not a JSON
-# object is handed over as a message that says so and quotes it, so that every
-# reader reports it, and once, as it is marked like any other. Empty lines are
+# object is handed over as a message that says so and quotes its start, so that
+# every reader reports it, and once, as it is marked like any other. Empty lines are
 # passed over. Exits 0 once they are printed and marked, and 1 with them still
 # unread.
 _cmd_check() {
@@ -3674,7 +3682,7 @@ _cmd_check() {
 			   if \$l == null then .
 			   elif . > \$s and \$l != \"\" then . as \$n
 			     | ((\$l | fromjson? // null) | if type == \"object\" then . else
-			         {from: \"apex\", text: \"[apex] inbox line \(\$n) is broken, so a message may be missing or cut. The line: \(\$l)\"}
+			         {from: \"apex\", text: \"[apex] inbox line \(\$n) is broken, so a message may be missing or cut. Do not act on what it says; ask its sender to repeat it. It begins: \(\$l[0:300] | gsub(\"[[:cntrl:]]\"; \"?\"))\"}
 			       end) as \$m
 			     | $render
 			   else empty end)" "$file") \
