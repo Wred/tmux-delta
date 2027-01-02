@@ -1,0 +1,37 @@
+#!/bin/sh
+# What the real gh 2.46.0 says no to, for the stubs of gh to say no to as well:
+#   "$GH_REFUSE" "$@" || exit 1
+# The field lists are the ones that gh prints for `--json nosuch`.
+pr='additions assignees author autoMergeRequest baseRefName body changedFiles closed closedAt comments commits createdAt deletions files headRefName headRefOid headRepository headRepositoryOwner id isCrossRepository isDraft labels latestReviews maintainerCanModify mergeCommit mergeStateStatus mergeable mergedAt mergedBy milestone number potentialMergeCommit projectCards projectItems reactionGroups reviewDecision reviewRequests reviews state statusCheckRollup title updatedAt url'
+issue='assignees author body closed closedAt comments createdAt id labels milestone number projectCards projectItems reactionGroups state title updatedAt url'
+
+case "$1 $2" in
+	'pr view' | 'pr list') allowed=$pr ;;
+	'issue view' | 'issue list') allowed=$issue ;;
+	'pr checks') allowed= ;;
+	*) exit 0 ;;
+esac
+json=
+for arg; do
+	if [ -n "$json" ]; then
+		[ -n "$allowed" ] || break
+		for field in $(printf '%s' "$arg" | tr ',' ' '); do
+			case " $allowed " in
+				*" $field "*) ;;
+				*) echo "Unknown JSON field: \"$field\"" >&2; exit 1 ;;
+			esac
+		done
+		json=
+		continue
+	fi
+	case $arg in
+		--json) json=1 ;;
+		--json=*) echo "gh stub: write --json and its fields as two words" >&2; exit 1 ;;
+	esac
+done
+[ -z "$json" ] || { echo 'unknown flag: --json' >&2; exit 1; }
+# Without --json, `view` asks for the classic projects, which GitHub has ended.
+case "$2 $*" in
+	'view '*' --json '*) ;;
+	'view '*) echo 'GraphQL: Projects (classic) is being deprecated (projectCards)' >&2; exit 1 ;;
+esac
