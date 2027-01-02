@@ -1685,10 +1685,17 @@ once a second by default, and a critical section here is two `jq` forks, so a
 waiter on that cadence is running a lottery it usually loses. Giving up writes
 anyway and logs `lock_timeout` to `events.jsonl`: dropping a state update is
 worse than a racy one, and the point of the lock is that a lost write is never
-silent.
+silent. The exception is moving a member to another key, which is not done without
+its locks: two moves side by side can remove the member's messages, and nothing is
+lost by not moving. The member's next hook tries again. So it does when an agent came
+back in a new pane and `relink` could not move its member there, and so does the check
+for messages that Claude Code, pi and opencode make every 30 seconds. Until then the
+member counts as alive, so `recover` and `reap` leave it alone, but `send` says it is
+not running. An idle codex makes no such check and waits for its next prompt.
 
 A zsh built without zsh/system falls back to `mkdir` of a sibling `.lock.d`.
-`mkdir` is a sound create-exclusive; what it cannot do safely is recover a lock
+`mkdir` is a sound create-exclusive, except in uutils coreutils 0.10.0, where two
+callers can both succeed. What it cannot do safely is recover a lock
 whose holder died, so the fallback never steals one. A wedged lock costs each
 later writer one `$APEX_LOCK_WAIT` stall and then an unlocked, logged write —
 degraded and noisy, never wedged, and never two holders except behind a critical
@@ -1706,8 +1713,8 @@ back. So `apex_lock_acquire` checks that what it locked is still the file at tha
 path, and starts over if not.
 
 `apex_member_rekey` is the only thing that gives a member another key. It holds the
-locks of both records and both inboxes, copies the inbox to the new key and leaves a
-note under the old one, in `moved/`, that says what the new one is. Then it renames
+locks of both records and both inboxes, links the inbox under the new key and leaves
+a note under the old one, in `moved/`, that says what the new one is. Then it renames
 the record, and that one `mv` is the move: killed before it, the member still has
 everything under the old key, and killed after it, everything under the new one.
 Whatever is left on the other side is nobody's and is replaced or cleared later.

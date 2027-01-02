@@ -5,6 +5,14 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **A message to a member whose session is renamed, or that is recovered, no longer
+  gets lost when that hangs for a few seconds.** A second attempt now leaves the member
+  as it is, instead of going on beside the first one.
+- `recover` brings a member whose agent has exited back in the session its pane is in.
+  After a rename it could make a second session, under the old name.
+- When an agent comes back in a new pane and its member cannot be moved there yet
+  (disk full, another move hanging), `recover` no longer offers a second agent and
+  `reap` no longer takes the member for dead. Its next hook or message check tries again.
 - **`reap` without `--force` keeps more that would be lost.** It waits for what
   ran in a member's pane to end, and what that wrote by then stays, with the
   branch and the record. A write after this last look can still be lost, unless

@@ -742,16 +742,24 @@ drop Ed Edr
 print "\na move that has no room for the inbox"
 pair Ee Eer
 apex send "Ee:$WP" "unread" >/dev/null
-lib 'cp() { return 1 }; _apex_member_move mgr "$1" "$2"' "Ee:$WP" "Ee2:$WP" >/dev/null 2>&1 || true
+lib 'ln() { return 1 }; cp() { return 1 }; _apex_member_move mgr "$1" "$2"' "Ee:$WP" "Ee2:$WP" >/dev/null 2>&1 || true
 eq "does not happen" "Ee:$WP" "$(records Ee Ee2)"
 eq "and the message is still there" unread "$(read_inbox "Ee:$WP")"
 # Nor when a dead member is on the new key and cannot be set aside.
 jq -c '.issue = "88"' "$MEMBERS/Ee:$WP.json" > "$MEMBERS/Ee2:$WP.json"
 command mv "$(inbox "Ee:$WP")" "$(inbox "Ee2:$WP")"
 command rm -f "$(inbox "Ee:$WP").handled"
-lib 'cp() { return 1 }; _apex_member_move mgr "$1" "$2"' "Ee:$WP" "Ee2:$WP" >/dev/null 2>&1 || true
+lib 'ln() { return 1 }; cp() { return 1 }; _apex_member_move mgr "$1" "$2"' "Ee:$WP" "Ee2:$WP" >/dev/null 2>&1 || true
 eq "a dead member there is not overwritten" "1 88" "$(of "Ee:$WP" .issue) $(of "Ee2:$WP" .issue)"
 drop Ee Eer
+
+print "\na move on a file system without hard links"
+pair Eg Egr
+apex send "Eg:$WP" "read" >/dev/null; read_inbox "Eg:$WP" >/dev/null
+apex send "Eg:$WP" "unread" >/dev/null
+lib 'ln() { return 1 }; _apex_member_move mgr "$1" "$2"' "Eg:$WP" "Eg2:$WP" >/dev/null 2>&1 || true
+eq "takes the inbox along too" "Eg2:$WP unread" "$(records Eg Eg2) $(read_inbox "Eg2:$WP")"
+drop Eg Eg2 Egr
 
 print "\na disk that is full"
 pair Ef Efr
@@ -809,7 +817,8 @@ lookup() {
 	for from to in "Fz:%901" "Fy:%901" "Fy:%901" "Fz:%901"; do
 		for at in {1..40}; do
 			rm -rf "${root:?}"/moved "${root:?}"/moved-at-*(N) "${root:?}"/members/F[yz]:%901.json(N)
-			mkdir -p "$root/members"
+			# inbox too, as taking its lock would.
+			mkdir -p "$root/members" "$root/inbox"
 			print "{\"agent\":\"claude\"}" > "$root/members/$to.json"
 			# There before, so that each of the keys leads to the other.
 			apex_member_rekey mgr "$to" "$from" >/dev/null 2>&1
@@ -1172,8 +1181,10 @@ no_room() {
 		command rm -rf "$APEX_ROOT/mgr/moved"; print > "$APEX_ROOT/mgr/moved"
 	else
 		print -r -- "#!/bin/sh
-rm -f '$BIN/cp'; exit 1" > "$BIN/cp"
-		chmod +x "$BIN/cp"
+exit 1" > "$BIN/ln"
+		print -r -- "#!/bin/sh
+rm -f '$BIN/ln' '$BIN/cp'; exit 1" > "$BIN/cp"
+		chmod +x "$BIN/ln" "$BIN/cp"
 	fi
 }
 for what in inbox note; do
@@ -1217,7 +1228,8 @@ no_room inbox
 relink() { ( cd "$WT" && TMUX_PANE=$WP apex relink --agent-session gw-conv >/dev/null 2>&1 ) || true }
 relink
 eq "leaves the record as it was" "Gw:%999" "$(records Gw)"
-eq "and the pane no member" "" "$(tmux show-option -p -t "$WP" -qv @apex_role)$(tmux show-option -p -t "$WP" -qv @apex_member)"
+eq "and the pane says whose it is" "worker Gw:%999" \
+	"$(tmux show-option -p -t "$WP" -qv @apex_role) $(tmux show-option -p -t "$WP" -qv @apex_member)"
 relink
 eq "the next one does it" "Gw:$WP unread" "$(records Gw) $(read_inbox "Gw:$WP")"
 drop Gw
@@ -1288,16 +1300,22 @@ lib 'apex_member_rekey mgr "$1" "$2"' "Hg:$WP" "now-hg:$WP" >/dev/null 2>&1 || t
 eq "leaves its inbox" unread "$(read_inbox "now-hg:$WP")"
 drop now-hg Hgr
 
-# When a lock could not be had, what is under the new key may not be the copy.
-print "\na move that fails without its locks keeps what is under the new key"
+# When a lock could not be had, what is under either key may be another move's.
+print "\na move that cannot have all its locks"
 pair Hf Hfr
 apex send "Hf:$WP" "unread" >/dev/null
 tmux rename-session -t "=Hf" now-hf
-no_room note
-lib 'apex_lock_acquire() { return 1 }; _apex_member_move mgr "$1" "$2"' "Hf:$WP" "now-hf:$WP" >/dev/null 2>&1 || true
-eq "the copy is kept" yes "$(made_of "$(inbox "now-hf:$WP")")"
-eq "and the message is where it was" unread "$(read_inbox "now-hf:$WP")"
-can_move
+print another > "$(inbox "now-hf:$WP")"
+for lock in '*/.rekey.lock' "*/inbox/Hf:$WP.*" "*/inbox/now-hf:$WP.*" "*/.Hf:$WP.*" "*/.now-hf:$WP.*"; do
+	eq "fails without $lock" "failed, 0 held" "$(lib 'not=$3
+		functions[_acquire]=$functions[apex_lock_acquire]
+		apex_lock_acquire() { [[ $1 != ${~not} ]] && _acquire "$@" }
+		_apex_member_move mgr "$1" "$2" && print -n moved || print -n failed
+		print ", ${#APEX_LOCK_FD} held"' "Hf:$WP" "now-hf:$WP" "$lock")"
+done
+eq "the record is where it was" "Hf:$WP" "$(records Hf now-hf)"
+eq "what is under the new key is not touched" another "$(<"$(inbox "now-hf:$WP")")"
+eq "the message arrives" unread "$(read_inbox "now-hf:$WP")"
 drop now-hf Hfr
 
 print "\na recover of a live member that cannot be moved"
@@ -1345,6 +1363,432 @@ tmux kill-session -t "=now-he"
 contains "takes it" "Reaped now-he:$WP" "$(reap)"
 eq "and leaves no lock of its inbox" "" "$(print -r -- "$APEX_ROOT"/mgr/inbox/*-he:"$WP".jsonl*(ND:t))"
 drop rev-he
+
+# ─── a move that hangs (issue #143) ──────────────────────────────────
+
+# A process stops between two steps, until another one is done. UNTIL is, for lib
+# too, `until_any <file>…`: wait until one of them is there, but not forever.
+UNTIL='until_any() {
+	local i f
+	for i in {1..600}; do
+		for f in "$@"; do [[ ! -e $f ]] || return 0; done
+		sleep 0.05
+	done
+}
+'
+eval "$UNTIL"
+H="$TMPROOT/hung"
+# unread <session> — a member with an unread message, its session renamed to
+# now-<session> and its record not moved yet.
+unread() {
+	pair "$1" "rev-$1"
+	apex send "$1:$WP" "unread" >/dev/null
+	tmux rename-session -t "=$1" "now-$1"
+	command rm -rf "$H"; mkdir -p "$H"
+}
+# arrives <session> [<text>] — what was sent is there, once, and so is the member.
+arrives() {
+	eq "the message arrives" "${2:-unread}" "$(read_inbox "now-$1:$WP")"
+	eq "once" "" "$(read_inbox "now-$1:$WP")$(read_inbox "$1:$WP")"
+	eq "one record, under the new name" "now-$1:$WP" "$(records "$1" "now-$1")"
+	drop "now-$1" "rev-$1"
+}
+
+print "\na move that hangs after its copy and then fails, and a second one meanwhile"
+unread Ia
+( lib "$UNTIL"'H=$3; functions[_write]=$functions[apex_write_atomic]
+	apex_write_atomic() {
+		[[ $1 == */moved/* ]] || { _write "$@"; return }
+		touch "$H/hangs"; until_any "$H/copied" "$H/second"
+		return 1
+	}
+	_apex_member_move mgr "$1" "$2"' "Ia:$WP" "now-Ia:$WP" "$H" >/dev/null 2>&1 || true
+	touch "$H/first" ) &
+until_any "$H/hangs"
+# It has its copy and is about to move the record when the first one cleans up.
+lib "$UNTIL"'old=$1 H=$3 APEX_LOCK_WAIT=1
+	mv() {
+		[[ $2 != */members/$old.json ]] || { touch "$H/copied"; until_any "$H/first" }
+		command mv "$@"
+	}
+	_apex_member_move mgr "$1" "$2"' "Ia:$WP" "now-Ia:$WP" "$H" >/dev/null 2>&1 || true
+touch "$H/second"
+wait
+arrives Ia
+
+print "\na move that hangs before it clears the new key, and a second one meanwhile"
+unread Ib
+lib "$UNTIL"'new=$2 H=$3
+	rm() {
+		[[ -e $H/hangs || "$*" != *"/inbox/$new.jsonl "* ]] || { touch "$H/hangs"; until_any "$H/second" }
+		command rm "$@"
+	}
+	_apex_member_move mgr "$1" "$2"' "Ib:$WP" "now-Ib:$WP" "$H" >/dev/null 2>&1 &
+until_any "$H/hangs"
+lib 'APEX_LOCK_WAIT=1; _apex_member_move mgr "$1" "$2"' "Ib:$WP" "now-Ib:$WP" >/dev/null 2>&1 || true
+touch "$H/second"
+wait
+arrives Ib
+
+# The sender waits for the inbox, and then stores the message without its lock.
+for had in "an inbox" "no inbox"; do
+	print "\na move that hangs before the record has its new name, and a send meanwhile, to a member with $had"
+	unread Ic
+	[[ $had == an* ]] || command rm -f "$(inbox "Ic:$WP")"
+	lib "$UNTIL"'old=$1 H=$3
+		mv() {
+			[[ $2 != */members/$old.json ]] || { touch "$H/hangs"; until_any "$H/sent" }
+			command mv "$@"
+		}
+		_apex_member_move mgr "$1" "$2"' "Ic:$WP" "now-Ic:$WP" "$H" >/dev/null 2>&1 &
+	until_any "$H/hangs"
+	lib 'APEX_LOCK_WAIT=1; _inbox_put mgr "$1" mgr "[apex from:mgr] sent meanwhile"' "Ic:$WP" \
+		&& ok "the send says it is stored" || bad "the send says it is stored" "returned $?"
+	touch "$H/sent"
+	wait
+	arrives Ic "${${had:#no*}:+unread
+}sent meanwhile"
+done
+
+print "\na sender without the lock that hangs itself, until the move is complete"
+unread Ig
+lib "$UNTIL"'old=$1 H=$3
+	mv() {
+		[[ $2 != */members/$old.json ]] || { touch "$H/hangs"; until_any "$H/looked" }
+		command mv "$@"
+	}
+	_apex_member_move mgr "$1" "$2"; touch "$H/moved"' "Ig:$WP" "now-Ig:$WP" "$H" >/dev/null 2>&1 &
+until_any "$H/hangs"
+# Between its look at the key and the append.
+lib "$UNTIL"'H=$2 APEX_LOCK_WAIT=1; functions[_take]=$functions[_inbox_take]
+	_inbox_take() {
+		local rc=0
+		_take "$@" || rc=1
+		[[ -e $H/looked ]] || { touch "$H/looked"; until_any "$H/moved" }
+		return $rc
+	}
+	_inbox_put mgr "$1" mgr "[apex from:mgr] sent meanwhile"' "Ig:$WP" "$H" \
+	&& ok "the send says it is stored" || bad "the send says it is stored" "returned $?"
+wait
+arrives Ig $'unread\nsent meanwhile'
+
+print "\na sender without the lock, to a member that moves each time"
+command rm -rf "$H"; mkdir -p "$H"
+eq "gives up, and says so" "not stored, 5 tries" "$(lib 'H=$1
+	_inbox_take() { _INBOX="$H/inbox"; return 1 }
+	_inbox_put mgr "Ih:%1" mgr text && print -n stored || print -n "not stored"
+	print ", $(( $(wc -l < "$H/inbox") )) tries"' "$H")"
+
+print "\na move while another one of the same manager hangs"
+unread Id
+lib "$UNTIL"'H=$1; apex_lock_acquire "$(apex_dir mgr)/.rekey.lock"; touch "$H/hangs"; until_any "$H/second"' "$H" &
+until_any "$H/hangs"
+eq "does not happen" failed \
+	"$(lib 'APEX_LOCK_WAIT=1; _apex_member_move mgr "$1" "$2" && print moved || print failed' "Id:$WP" "now-Id:$WP")"
+eq "the record stays" "Id:$WP" "$(records Id now-Id)"
+# What was typed into the old pane is gone all the same, and no key changes.
+lib 'APEX_LOCK_WAIT=1; _apex_member_move mgr "$1" "$1"' "Id:$WP" >/dev/null 2>&1 || true
+eq "a new pane with the same key is noted" number "$(of "Id:$WP" '.pane_since | type')"
+touch "$H/second"
+wait
+arrives Id
+
+# ─── recover in a renamed session (issue #143) ───────────────────────
+
+print "\na recover of a renamed member whose move failed before"
+pair Ie rev-ie
+apex send "Ie:$WP" "unread" >/dev/null
+tmux rename-session -t "=Ie" now-ie
+kill_agent "$WP"
+no_room inbox
+apex recover --yes >/dev/null 2>&1 || true
+eq "makes no session under the old name" now-ie "$(sessions now-ie Ie)"
+W=$(records Ie now-ie)
+eq "the member is in the renamed one" "now-ie:${W#*:} ${W#*:}" "$W $(pane "${W#*:}")"
+eq "with its message" unread "$(read_inbox "$W")"
+drop now-ie Ie rev-ie
+
+print "\na session renamed after recover made its plan"
+pair If rev-if
+kill_agent "$WP"
+# The plan looks at the other panes of the session last.
+EDITOR_PANE=$(tmux split-window -d -t "=If:" -P -F '#{pane_id}')
+print -r -- "'$REAL_TMUX' -S '$SOCK' rename-session -t '=If' now-if" > "$TMPROOT/hook"
+print -r -- "show-option -p -t $EDITOR_PANE -qv @apex_task" > "$TMPROOT/on"
+apex recover --yes >/dev/null 2>&1 || true
+[[ ! -e $TMPROOT/on ]] && ok "renamed meanwhile" || bad "renamed meanwhile" "hook never ran"
+eq "makes no session under the old name either" now-if "$(sessions now-if If)"
+W=$(records If now-if)
+eq "the member is in the renamed one" "now-if:${W#*:} ${W#*:}" "$W $(pane "${W#*:}")"
+drop now-if If rev-if
+
+print "\na recover whose renamed member has its pane closed after the plan"
+pair Ij rev-ij
+apex send "Ij:$WP" "unread" >/dev/null
+tmux rename-session -t "=Ij" now-ij
+kill_agent "$WP"
+EDITOR_PANE=$(tmux split-window -d -t "=now-ij:" -P -F '#{pane_id}')
+no_room inbox
+print -r -- "'$REAL_TMUX' -S '$SOCK' kill-pane -t '$WP'" > "$TMPROOT/hook"
+print -r -- "show-option -p -t $EDITOR_PANE -qv @apex_task" > "$TMPROOT/on"
+apex recover --yes >/dev/null 2>&1 || true
+eq "closed meanwhile" "" "$(pane "$WP")"
+eq "makes no session under the old name" now-ij "$(sessions now-ij Ij)"
+W=$(records Ij now-ij)
+eq "the member is in the renamed one" "now-ij:${W#*:} unread" "$W $(read_inbox "$W")"
+drop now-ij Ij rev-ij
+
+# ─── a relink that cannot have its locks (issue #143) ────────────────
+
+# back_in <session> [<pane>] [<folder>] — the agent of a dead member is back in a new pane of
+# it, $WP, and while another process holds the lock of all moves, it is relinked.
+# <pane> is the id it had before tmux was restarted: "editor" for the one that the
+# editor of its session has now. <folder> is where the session was started, when that
+# is not the worktree.
+back_in() {
+	local id=${2:-%999}
+	in_worktree "tree-$1"
+	tmux new-session -d -s "$1" -x 200 -y 50 -c "${3:-$TREE}"
+	WP=$(tmux display-message -p -t "=$1:" '#{pane_id}')
+	[[ $id != editor ]] || { id=$WP; WP=$(tmux split-window -d -t "=$1:" -P -F '#{pane_id}' -c "$TREE") }
+	OLD="$1:$id"
+	dead "$OLD" worker "$1-conv"
+	print '{"text":"unread"}' > "$(inbox "$OLD")"
+	start_agent "$WP"
+	hold
+	refused "$WP" "$1-conv"
+}
+# dead <key> <role> <conversation> — a record from before the restart, in $TREE.
+dead() {
+	local issue=1 pr=""
+	[[ $2 == worker ]] || { issue="" pr=2 }
+	mkdir -p "$MEMBERS" "$APEX_ROOT/mgr/inbox"
+	jq -nc --arg wt "$TREE" --arg c "$3" --arg r "$2" --arg i "$issue" --arg p "$pr" '{role:$r, worktree:$wt,
+		agent:"claude", issue:$i, review_pr:$p, status:"working", seq:3, pinged_seq:3, spawned_at:1,
+		agent_session_id:$c}' > "$MEMBERS/$1.json"
+}
+hold() {
+	command rm -rf "$H"; mkdir -p "$H"
+	lib "$UNTIL"'H=$1; apex_lock_acquire "$(apex_dir mgr)/.rekey.lock"; touch "$H/hangs"; until_any "$H/free"' "$H" &
+	until_any "$H/hangs"
+}
+refused() { ( cd "$TREE" && APEX_LOCK_WAIT=1 TMUX_PANE=$1 apex relink --agent-session "$2" >/dev/null 2>&1 ) || true }
+free() { touch "$H/free"; wait }
+# The next hook of a pane in $TREE, and what its integration does every 30 seconds.
+next_hook() { ( cd "$TREE" && TMUX_PANE=$1 apex event set >/dev/null 2>&1 ) || true }
+next_check() { ( cd "$TREE" && TMUX_PANE=$1 read_inbox "$(tmux display-message -p -t "$1" '#S'):$1" ) }
+mark() { tmux show-option -p -t "$1" -qv @apex_member }
+# left_alone — what may not happen to a running agent that was refused.
+left_alone() {
+	contains "recover offers no second agent" "Nothing to recover" "$(APEX_LOCK_WAIT=1 apex recover 2>&1 || true)"
+	lacks "reap does not take the member for dead" "Reaped" "$(APEX_LOCK_WAIT=1 reap)"
+	eq "its worktree is there" yes "$(there "$TREE")"
+	tick
+	eq "and no death is reported" "" "$(apex pending)"
+}
+
+print "\na relink while another move hangs"
+back_in Ik
+eq "leaves the record as it was" "Ik:%999" "$(records Ik)"
+left_alone
+free
+next_hook "$WP"
+eq "its next hook does it, and counts" "Ik:$WP working 4" "$(records Ik) $(of "Ik:$WP" '"\(.status) \(.seq)"')"
+eq "the pane has the new key" "Ik:$WP" "$(mark "$WP")"
+eq "the message arrives" unread "$(read_inbox "Ik:$WP")"
+drop Ik
+
+print "\nthe same, and its agent is idle"
+back_in Il
+free
+eq "the next check has the message" unread "$(next_check "$WP")"
+eq "and the record is moved" "Il:$WP idle" "$(records Il) $(of "Il:$WP" .status)"
+contains "so that a send arrives" "Il:$WP" "$(apex send "Il:%999" hello 2>&1 || true)"
+drop Il
+
+print "\nthe same, in a folder of the worktree, and a reviewer has a record there too"
+back_in In
+dead "In:%998" reviewer other
+free
+mkdir -p "$TREE/folder"
+# pi and Claude Code do not say which conversation asks.
+eq "the next check has the message" unread "$( cd "$TREE/folder" && TMUX_PANE=$WP read_inbox "In:$WP" )"
+eq "and the right record is moved" "worker reviewer" "$(of "In:$WP" .role) $(of "In:%998" .role)"
+drop In
+
+print "\nthe same, and its agent exits before the record is moved"
+back_in Im
+free
+kill_agent "$WP"
+GONE=$WP
+contains "recover offers it" "Im:%999  — role=worker" "$(apex recover --yes 2>&1 || true)"
+W=$(records Im)
+eq "and brings it back in a new pane, with its message" "yes unread" \
+	"$([[ ${W#*:} != $GONE ]] && print yes || print no) $(read_inbox "$W")"
+eq "the other pane is no longer the member" "" "$(tmux show-option -p -t "$GONE" -qv @apex_role)"
+drop Im
+
+# After a restart of tmux, the id in the record can be anyone's.
+
+print "\na refused relink, when another live member has the old pane id"
+pair Io
+BP=$WP
+apex send "Io:$BP" "for the other" >/dev/null
+back_in Ip "$BP"
+left_alone
+free
+next_hook "$WP"
+hook "$BP" set
+eq "each has its own record" "Io:$BP Io:$RP Ip:$WP" "$(records Io Ip)"
+eq "and its own message" "for the other, unread" "$(read_inbox "Io:$BP"), $(read_inbox "Ip:$WP")"
+eq "and says so" "Io:$BP Ip:$WP" "$(mark "$BP") $(mark "$WP")"
+drop Io Ip
+
+print "\nwhen a shell of the user has it"
+tmux new-session -d -s own -x 200 -y 50
+back_in Iq "$(tmux display-message -p -t "=own:" '#{pane_id}')"
+left_alone
+free
+next_hook "$WP"
+eq "the next hook moves the record" "Iq:$WP" "$(records Iq own)"
+eq "the message arrives" unread "$(read_inbox "Iq:$WP")"
+drop Iq own
+
+print "\nwhen the editor pane of the same session has it"
+back_in Ir editor
+left_alone
+contains "nothing is typed into it" "is not running" "$(APEX_LOCK_WAIT=1 apex send "$OLD" hello 2>&1 || true)"
+free
+# An agent of the user can run in it, with a pill of its own.
+tmux set-option -p -t "${OLD#*:}" @agent_working 1
+next_hook "$WP"
+eq "the next hook moves the record" "Ir:$WP" "$(records Ir)"
+eq "and leaves that pane's flags alone" 1 "$(tmux show-option -p -t "${OLD#*:}" -qv @agent_working)"
+eq "the message arrives" unread "$(read_inbox "Ir:$WP")"
+drop Ir
+back_in Is editor
+free
+kill_agent "$WP"
+tick
+contains "when its agent exits, that is reported" "No agent is running for it" "$(apex pending)"
+apex recover --yes >/dev/null 2>&1 || true
+W=$(records Is)
+eq "and recover adds one pane, and moves the record there" "yes 3 unread" \
+	"$([[ ${W#*:} != $WP && $W != $OLD ]] && print yes || print no) $(tmux list-panes -s -t "=Is" | wc -l | tr -d ' ') $(read_inbox "$W")"
+drop Is
+
+print "\nwhen the old pane is still there, with its agent gone"
+back_in It editor
+tmux set-option -p -t "${OLD#*:}" @apex_session mgr
+tmux set-option -p -t "${OLD#*:}" @apex_role worker
+tmux set-option -p -t "${OLD#*:}" @apex_member "$OLD"
+left_alone
+free
+next_hook "$WP"
+eq "the next hook moves the record" "It:$WP" "$(records It)"
+eq "and the old pane is no longer the member" "" "$(mark "${OLD#*:}")"
+drop It
+
+print "\na refused relink of two agents that both pass for the member"
+back_in Iu
+SP=$(tmux split-window -d -t "=Iu:" -P -F '#{pane_id}' -c "$TREE")
+start_agent "$SP"
+refused "$SP" someone
+left_alone
+free
+next_hook "$WP"
+eq "the first to try again has it" "Iu:$WP" "$(records Iu)"
+eq "the other one does not get its messages" "" "$(next_check "$SP")"
+next_hook "$SP"
+eq "nor the record" "Iu:$WP" "$(records Iu)"
+eq "and it is no member" "" "$(mark "$SP")$(tmux show-option -p -t "$SP" -qv @apex_role)"
+eq "the message arrives" unread "$(next_check "$WP")"
+drop Iu
+
+print "\na refused relink of a worker and its reviewer, which have each other's pane id now"
+in_worktree tree-Iv
+tmux new-session -d -s Iv -x 200 -y 50 -c "$TREE"
+WP=$(tmux display-message -p -t "=Iv:" '#{pane_id}')
+RP=$(tmux split-window -d -t "=Iv:" -P -F '#{pane_id}' -c "$TREE")
+dead "Iv:$RP" worker worker-conv
+dead "Iv:$WP" reviewer reviewer-conv
+print '{"text":"for the worker"}' > "$(inbox "Iv:$RP")"
+print '{"text":"for the reviewer"}' > "$(inbox "Iv:$WP")"
+start_agent "$WP"; start_agent "$RP"
+hold
+refused "$WP" worker-conv
+refused "$RP" reviewer-conv
+left_alone
+contains "a message does not go to the wrong one" "is not running" "$(APEX_LOCK_WAIT=1 apex send "Iv:$RP" hello 2>&1 || true)"
+free
+eq "the worker gets its message" "for the worker" "$(next_check "$WP")"
+left_alone
+eq "the reviewer too" "for the reviewer" "$(next_check "$RP")"
+eq "and each has its record" "Iv:$WP Iv:$RP worker reviewer" \
+	"$(records Iv) $(of "Iv:$WP" .role) $(of "Iv:$RP" .role)"
+drop Iv
+
+# spared <session> <output of reap> — it left the refused member as it is.
+spared() {
+	contains "it says why" "WAITING" "$2"
+	eq "the worktree is there" yes "$(there "$TREE")"
+	eq "and the record, with the message" "$OLD 1" "$(records "$1") $(grep -c unread "$(inbox "$OLD")")"
+}
+
+print "\nreap of a refused member whose PR is merged, in a session started elsewhere"
+back_in Ja editor "$WT"
+free
+spared Ja "$(reap_merged)"
+eq "its agent still runs" claude "$(tmux display-message -p -t "$WP" '#{pane_current_command}')"
+next_hook "$WP"
+contains "after its next hook it is reaped" "Reaped Ja:$WP" "$(reap_merged)"
+eq "with its worktree and its pane, but not the editor's" "no ${OLD#*:}" "$(there "$TREE") $(pane "$WP")$(pane "${OLD#*:}")"
+drop Ja
+
+print "\nin a session of the worktree"
+back_in Jb
+free
+spared Jb "$(reap_merged)"
+drop Jb
+
+print "\nwhose PR is open, and whose agent was killed"
+back_in Jc
+free
+kill_agent "$WP"
+spared Jc "$(reap)"
+spared Jc "$( cd "$TMPROOT/repo" && apex reap --yes --force 2>&1 || true )"
+tmux kill-pane -t "$WP"
+contains "once its pane is closed it is reaped" "Reaped $OLD" "$(reap)"
+drop Jc
+
+print "\nreap of the reviewer of such a member"
+back_in Jd editor "$WT"
+free
+kill_agent "$WP"
+tmux new-session -d -s rev-jd -x 200 -y 50 -c "$WT"
+RP=$(tmux display-message -p -t "=rev-jd:" '#{pane_id}')
+register "$RP" reviewer reviewer-conv
+patch "rev-jd:$RP" ".worktree = \"$TREE\""
+out=$(reap_merged)
+contains "it is reaped" "Reaped rev-jd:$RP" "$out"
+spared Jd "$out"
+drop Jd rev-jd
+
+print "\npending, when a refused member is at work again after a prompt"
+pair Jf
+BP=$WP
+back_in Je "$BP"
+free
+patch "$OLD" '.status = "attention" | .seq = 4'
+tmux set-option -p -t "$WP" @agent_working 1
+# The other one waits on a dialog that the manager has not heard of.
+patch "Jf:$BP" '.status = "attention" | .seq = 2'
+tmux set-option -p -t "$BP" @agent_needs_attention 1
+contains "the member that has its old pane id is reported" "session=Jf:$BP" "$(apex pending --mark-delivered)"
+eq "and its flags stay" "1 " \
+	"$(tmux show-option -p -t "$BP" -qv @agent_needs_attention) $(tmux show-option -p -t "$BP" -qv @agent_working)"
+eq "the refused one is working" "working attention" "$(of "$OLD" .status) $(of "Jf:$BP" .status)"
+drop Je Jf
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))
