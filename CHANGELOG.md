@@ -11,6 +11,27 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   after Return in a new conversation no longer leaves the pane on the old one.
   `doctor` finds an opencode started as `opencode2` or through `npx`, and no longer
   reports a second one in the manager's session as having no conversation.
+- **Removing or opening a worktree no longer touches another folder's session.**
+  Sessions went by the folder's name alone, so two folders with one name (or
+  `app:0` and `app`, `a.b` and `a_b`) shared a session. The session's path is now
+  compared too. When another folder's session has the name, opening says so and
+  does nothing; close or rename that session first. A session of a folder inside
+  a worktree counts as another folder's.
+- **`gwtrm` removes only what was named.** `gwtrm docs` beside an ordinary folder
+  `docs` could remove `x/docs`, and a tag with the name of the branch could make it
+  delete the branch `heads/<name>`. Where a name is both a worktree here and
+  another branch, it now stops and asks for one.
+- **`gwtrm` no longer deletes the default branch**, also not through `reap`:
+  `main`, `master`, and the one `origin/HEAD` names. A worktree on it is removed
+  and the branch stays; the message says how to delete it by hand.
+- Two starts of one folder at the same time now share the session: both opens
+  succeed, and of two apex spawns each gets its agent.
+- A refused open or switch in the picker waits for a key and closes the popup. A
+  refused apex spawn never waits for one.
+- `gwta` refuses a branch name that begins with `-`, a repo's folder name is shown
+  as it is when deleting it is refused, and a session whose name ends in `;` gets
+  its label and its dev layout.
+- ctrl-x in `tmux-worktree.sh` no longer reads `\t` in a path as a tab.
 - **A pane no longer drops into view mode by itself.** What tmux-delta ran in the
   background could print over a pane, which then took your keys, and apex's
   messages, until you left the mode. Starting the watcher twice at once did that.
@@ -71,9 +92,19 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - A broken inbox line is now reported to the member, by pi and opencode too. One
   that a full disk left without its newline no longer takes the next message
   with it.
-- **`recover` no longer waits at codex's question whether to trust the folder.**
+- **apex no longer types into the box codex shows while it starts, resumes or forks
+  a session.** A question can replace that box, and typed text could decline the
+  one whether to trust the folder. apex now waits for a box with a conversation
+  behind it, and pastes its text into codex, which its questions do not take for
+  an answer. A codex pane in copy mode or another tmux mode is not typed into: tmux
+  would paste without what marks a paste, and keep the Enter. A long message
+  typed into codex now arrives; it could be reported as sent and be lost.
+- **`recover` no longer waits at codex's questions**: whether to trust the folder
+  or to open an untrusted one, which directory to resume in, and hooks to review.
   It goes on to the next member and says what is waiting, and `status` shows that
-  member as needing attention. The question is never answered for you.
+  member as needing attention, as at "Submit with unanswered questions?". `recover`
+  does not answer them.
+- A codex question is also recognised when the interrupt key is remapped.
 - A codex member whose draft or reply quotes the footer of a question's notes
   field is no longer shown as waiting for an answer.
 - **A message to a member whose session is renamed, or that is recovered, no longer

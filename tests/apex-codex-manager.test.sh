@@ -41,7 +41,7 @@ cat > "$T/bin/tmux" <<'STUB'
 case "$1" in
 	capture-pane)
 		cat "$LOG/screen"
-		[[ "$*" == *'; display-message'*cursor_y* ]] && cat "$LOG/cursor" ;;
+		[[ "$*" == *'; display-message'*cursor_y* ]] && print -r -- "$(<"$LOG/cursor") 2 %1" ;;
 	list-clients) cat "$LOG/clients" ;;
 	list-panes)   [[ "$*" == *session_name* ]] && print 'w:%7' || print '%1' ;;
 	display-message)
@@ -59,6 +59,10 @@ case "$1" in
 			*@opencode_session*) print -r -- "${CHAT:-}" ;;
 		esac ;;
 	send-keys)    shift; print -r -- "$*" >> "$LOG/keys" ;;
+	# A paste, which tmux's guard finds in no mode.
+	load-buffer)  print -r -- "paste -- $(cat)" >> "$LOG/keys"; print pasted ;;
+	# tmux's guard on the Enter, which finds the cursor where it was.
+	if-shell)     print -r -- "-t $4 Enter" >> "$LOG/keys"; print sent ;;
 esac
 exit 0
 STUB

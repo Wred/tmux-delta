@@ -46,8 +46,7 @@ while IFS= read -r wt_line; do
 	wt_path=${wt_line#*$'\t'}
 	if [[ $branch =~ -issue-([0-9]+)$ ]]; then
 		num=$match[1]
-		session=$(basename "$wt_path" | tr . _)
-		tmux has-session -t="$session" 2>/dev/null && active_issue_nums+=($num)
+		delta_session_of "$wt_path" >/dev/null && active_issue_nums+=($num)
 	fi
 done < <(delta_worktrees)
 
@@ -134,29 +133,22 @@ if [[ $is_new_worktree == 1 ]]; then
 	fi
 fi
 
-selected_name=$(basename "$selected" | tr . _)
 tmux_running=$(pgrep tmux)
+delta_open_session "$selected" || exit 1
 
 set_issue_env() {
-	tmux set-environment -t "$selected_name" CODING_AGENT_ISSUE "$issue_number"
-	tmux set-environment -t "$selected_name" CODING_AGENT_MODE "$mode"
+	tmux set-environment -t "$delta_sid" CODING_AGENT_ISSUE "$issue_number"
+	tmux set-environment -t "$delta_sid" CODING_AGENT_MODE "$mode"
 }
 
 if [[ -z $TMUX ]] && [[ -z $tmux_running ]]; then
-	delta_new_session "$selected_name" "$selected"
 	set_issue_env
-	tmux attach-session -t "$selected_name"
+	tmux attach-session -t "$delta_sid"
 	exit 0
 fi
 
-newly_created=false
-if ! tmux has-session -t="$selected_name" 2>/dev/null; then
-	delta_new_session "$selected_name" "$selected"
-	newly_created=true
-fi
+tmux switch-client -t "$delta_sid"
 
-tmux switch-client -t "$selected_name"
-
-if $newly_created; then
+if $delta_made; then
 	set_issue_env
 fi
