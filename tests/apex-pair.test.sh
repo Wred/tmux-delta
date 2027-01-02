@@ -1469,7 +1469,7 @@ contains "and named on the verdict event" '"channel":"inline"' "$(ev pair-verdic
 settle "$REVIEWER" >/dev/null
 relayed=$(sent_to %1)
 contains "the fixer is pointed at the inline endpoint" "pulls/42/comments" "$relayed"
-lacks "and not at the channel that has nothing this round" "gh pr view 42 --comments" "$relayed"
+lacks "and not at the channel that has nothing this round" "gh pr view 42 --json comments,reviews" "$relayed"
 contains "the fixer is told they are inline comments" "inline review comments, anchored to a file and line" "$relayed"
 unset STUB_GH_COMMENTS STUB_GH_INLINE
 
@@ -1487,7 +1487,7 @@ eq "verdict is recorded from an issue comment alone" 2 "$(mget "$REVIEWER" verdi
 eq "the issue channel is recorded" issue "$(mget "$REVIEWER" verdict_channel)"
 settle "$REVIEWER" >/dev/null
 relayed=$(sent_to %1)
-contains "the fixer is pointed at gh pr view --comments" "gh pr view 42 --comments" "$relayed"
+contains "the fixer is pointed at gh pr view" "gh pr view 42 --json comments,reviews" "$relayed"
 contains "and told the inline endpoint is empty by design" "returns nothing for this round" "$relayed"
 unset STUB_GH_COMMENTS STUB_GH_INLINE
 
@@ -1504,7 +1504,7 @@ eq "both channels are recorded" both "$(mget "$REVIEWER" verdict_channel)"
 settle "$REVIEWER" >/dev/null
 relayed=$(sent_to %1)
 contains "the fixer is pointed at the inline endpoint" "pulls/42/comments" "$relayed"
-contains "and at the issue-level one" "gh pr view 42 --comments" "$relayed"
+contains "and at the issue-level one" "gh pr view 42 --json comments,reviews" "$relayed"
 unset STUB_GH_COMMENTS STUB_GH_INLINE
 
 print "\n...and each channel keeps its own per-round baseline"
@@ -1573,7 +1573,7 @@ verdict --findings 2 >/dev/null
 mdrop "$REVIEWER" verdict_channel      # as a pre-upgrade member file would be
 settle "$REVIEWER" >/dev/null
 relayed=$(sent_to %1)
-contains "the fixer is pointed at the issue-level channel" "gh pr view 42 --comments" "$relayed"
+contains "the fixer is pointed at the issue-level channel" "gh pr view 42 --json comments,reviews" "$relayed"
 contains "and at the inline one" "pulls/42/comments" "$relayed"
 contains "and told the channel is unknown" "was not recorded" "$relayed"
 unset STUB_GH_COMMENTS STUB_GH_INLINE

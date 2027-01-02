@@ -12,6 +12,13 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   id it left behind belongs to something else by now, and apex also recognises an
   opencode called `opencode2` or `opencode.exe`, so it does not type into one without
   the plugin.
+- **With the `gh` that Ubuntu packages (2.46), the PR pill has its CI icon again.**
+  It says what GitHub's own state says: a cancelled or failed run counts even when
+  a later run of the same name passed.
+- **The picker asks about an issue's existing PR.** It looked for it in a way that
+  no tested `gh` answers (2.46, 2.108), so it made a second branch without asking.
+  The agent prompts and the review skill no longer use `gh` commands that 2.46
+  fails on. `doctor` warns about an older `gh`.
 - **The picker leaves out folders with a control character in their name**, such
   as a tab, a newline or an escape sequence. Such a name was cut or changed in its
   row, so delete and open could act on the folder beside it that the rest names.

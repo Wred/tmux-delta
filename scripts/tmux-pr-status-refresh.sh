@@ -11,9 +11,8 @@
 # Per-session @pr_icons is set via `set-option -t <session>` (not -g), so it
 # resolves correctly per-session inside the #{S/n:...} format iterator.
 #
-# CI status is derived from the check-suites REST endpoint for the PR's HEAD
-# commit — this captures queued/in-progress suites that haven't started
-# individual runs yet (what GitHub UI shows as "Expected" / orange).
+# CI status is sorted here from the PR's statusCheckRollup: GitHub Actions check
+# runs and commit statuses. Not with `gh pr checks --json`, which gh 2.46 lacks.
 #
 # Icon key (Nerd Font FontAwesome range, 3-byte UTF-8):
 #   pencil       U+F040  — draft PR (muted grey)
@@ -54,6 +53,26 @@ COLOR_LAVENDER=$(tmux show-option -gqv @tmux_delta_color_pr_lavender 2>/dev/null
 
 CACHE_TTL=60   # seconds between GitHub API re-fetches per session+branch
 
+# One of none | failing | pending | passing, from `gh pr view --json
+# statusCheckRollup`. Every run in it counts, also one whose name a later run has:
+# GitHub's own state counts them all, and leaves the earlier attempt of a re-run
+# out by itself. Values sort as in `gh pr checks`, but a cancelled run and a
+# failed startup are failures.
+JQ_CI_STATUS='
+  (.statusCheckRollup // [])
+  | map(
+      (if .__typename != "CheckRun" then .state
+       elif .status == "COMPLETED" then .conclusion
+       else .status end)
+      | if IN("SUCCESS", "NEUTRAL", "SKIPPED") then "passing"
+        elif IN("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") then "failing"
+        else "pending" end)
+  | if length == 0 then "none"
+    elif index("failing") then "failing"
+    elif index("pending") then "pending"
+    else "passing" end
+'
+
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/worktree.sh"
@@ -85,20 +104,18 @@ compute_pr_icons() {
     fi
   fi
 
-  # ── Fetch PR state + CI checks in parallel (two independent API calls) ─────
-  local tmp_pr tmp_checks tmp_err
-  tmp_pr=$(mktemp) tmp_checks=$(mktemp) tmp_err=$(mktemp)
-  ( cd "$pane_path" && gh pr view --json isDraft,reviewDecision,number,title,url,state,author 2>"$tmp_err" > "$tmp_pr" ) &
-  local pid_pr=$!
-  ( cd "$pane_path" && gh pr checks --json bucket 2>/dev/null > "$tmp_checks" ) &
-  local pid_checks=$!
-  wait "$pid_pr" "$pid_checks" 2>/dev/null
-
-  local pr_json checks_json pr_err
-  pr_json=$(cat "$tmp_pr" 2>/dev/null || true)
-  checks_json=$(cat "$tmp_checks" 2>/dev/null || true)
+  # ── Fetch PR state and CI checks, in one call ──────────────────────────────
+  local tmp_err pr_json pr_err
+  local fields=isDraft,reviewDecision,number,title,url,state,author
+  tmp_err=$(mktemp)
+  pr_json=$(cd "$pane_path" && gh pr view --json "$fields,statusCheckRollup" 2>"$tmp_err")
   pr_err=$(cat "$tmp_err" 2>/dev/null || true)
-  rm -f "$tmp_pr" "$tmp_checks" "$tmp_err"
+  # A token that may not read checks is refused the whole query.
+  if [[ -z "$pr_json" && "$pr_err" == *"not accessible"* ]]; then
+    pr_json=$(cd "$pane_path" && gh pr view --json "$fields" 2>"$tmp_err")
+    pr_err=$(cat "$tmp_err" 2>/dev/null || true)
+  fi
+  rm -f "$tmp_err"
 
   if [[ -z "$pr_json" ]]; then
     # Offline and rate-limited give the same empty output as "no PR". Only
@@ -124,23 +141,8 @@ compute_pr_icons() {
   state=$(printf '%s' "$pr_json"           | jq -r '.state        // ""')
   author=$(printf '%s' "$pr_json"          | jq -r '.author.login // ""')
 
-  # ── CI status via gh pr checks ─────────────────────────────────────────────
-  # gh pr checks covers both GitHub Actions check runs AND commit-status
-  # checks (e.g. Argo ci/* jobs). The `bucket` field is gh's own rollup:
-  # pass | fail | pending | skipping
-  local ci_status="none"
-
-  if [[ -n "$checks_json" ]]; then
-    ci_status=$(printf '%s' "$checks_json" | jq -r '
-      if length == 0 then "none"
-      elif (map(select(.bucket == "fail"))    | length) > 0 then "failing"
-      elif (map(select(.bucket == "pending")) | length) > 0 then "pending"
-      elif (map(select(.bucket == "pass" or .bucket == "skipping")) | length) == length
-        then "passing"
-      else "unknown"
-      end
-    ')
-  fi
+  local ci_status
+  ci_status=$(printf '%s' "$pr_json" | jq -r "$JQ_CI_STATUS")
 
   # ── Build icon string ───────────────────────────────────────────────────────
   local icons=""

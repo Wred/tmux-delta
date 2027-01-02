@@ -68,6 +68,8 @@ _need required jq "PR/issue formatting and all of apex mode"
 if _need recommended gh "the Issues/PRs tabs, PR status pills and browser open"; then
 	gh auth status >/dev/null 2>&1 \
 		|| _warn "gh is not logged in (recommended) — without it: issues, PRs and PR pills cannot load. fix: gh auth login"
+	gv=$(gh --version 2>/dev/null)
+	_too_old "$gv" 2 46 && _warn "${gv%%$'\n'*} is older than 2.46 (recommended) — GitHub features may fail. fix: upgrade gh"
 fi
 _need optional kubectl "the kube pill"
 _need optional direnv "per-directory KUBECONFIG and agent launch"
