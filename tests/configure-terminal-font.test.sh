@@ -205,6 +205,29 @@ count "$TMPROOT/output" 'Nothing to change' 2
 no_backup
 ok 'two terminals are each shown and confirmed; a second run changes nothing'
 
+# ── A failing tool ───────────────────────────────────────────────────
+# An awk that fails must not leave a config empty or half written.
+real_awk=$(readlink "$TMPROOT/tools/awk")
+rm "$TMPROOT/tools/awk"
+print -r -- $'#!/usr/bin/env bash\nexit 2' > "$TMPROOT/tools/awk"
+chmod +x "$TMPROOT/tools/awk"
+for number file content in $KITTY .config/kitty/kitty.conf 'font_family Hack' \
+    $KITTY .config/kitty/kitty.conf 'font_size 12' \
+    $GHOSTTY .config/ghostty/config 'font-family = Hack' \
+    $ALACRITTY .config/alacritty/alacritty.toml $'[font.normal]\nfamily = "Hack"' \
+    $ALACRITTY .config/alacritty/alacritty.toml $'[window]'; do
+    fresh
+    mkdir -p "$HOME/${file:h}"
+    print -r -- "$content" > "$HOME/$file"
+    run $number y
+    holds "$HOME/$file" "$content"
+    silent 'To undo'
+    no_backup
+done
+rm "$TMPROOT/tools/awk"
+ln -s "$real_awk" "$TMPROOT/tools/awk"
+ok 'when awk fails, configs are left as they were'
+
 # ── Sample configs: existing setting, symlink, permissions, undo ─────
 # check <number> <path under HOME> <content> <expected content>
 check() {

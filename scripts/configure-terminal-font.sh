@@ -84,7 +84,7 @@ ends_in_newline() { [[ ! -s $1 || -z $(tail -c 1 "$1") ]]; }
 replace_line() {
     NEW_LINE=$4 LC_ALL=C awk -v n="$3" '
         NR == n { cr = sub(/\r$/, ""); $0 = ENVIRON["NEW_LINE"] (cr ? "\r" : "") }
-        { print }' "$1" > "$2"
+        { print }' "$1" > "$2" || return 1
     ends_in_newline "$1" || printf '%s' "$(cat "$2")" > "$2"
 }
 
@@ -96,7 +96,7 @@ add_lines() {
     if [[ -n ${4:-} ]]; then
         NEW_LINE=$3 LC_ALL=C awk -v n="$4" -v crlf="$crlf" '
             { print }
-            NR == n { printf "%s%s\n", ENVIRON["NEW_LINE"], crlf ? "\r" : "" }' "$1" > "$2"
+            NR == n { printf "%s%s\n", ENVIRON["NEW_LINE"], (crlf ? "\r" : "") }' "$1" > "$2"
         return
     fi
     : > "$2"
@@ -104,8 +104,11 @@ add_lines() {
         cat "$1" > "$2"
         ends_in_newline "$1" || { (( crlf )) && printf '\r\n' >> "$2" || printf '\n' >> "$2"; }
     fi
-    printf '%s\n' "$3" | CRLF=$crlf awk '{ printf "%s%s\n", $0, ENVIRON["CRLF"] == 1 ? "\r" : "" }' >> "$2"
+    printf '%s\n' "$3" | awk -v crlf="$crlf" '{ printf "%s%s\n", $0, (crlf ? "\r" : "") }' >> "$2"
 }
+
+# The new content could not be built, so there is nothing safe to write.
+unprepared() { say '  Could not prepare the change. Not changed.'; return 1; }
 
 # Show what changes in file $1, ask, back it up and write the content of $2.
 # $3 is the old value as shown to the user, $4 the new one.
@@ -199,12 +202,12 @@ setup_ghostty() {
     done
     if [[ -n $g_file ]]; then
         [[ $g_value == "$FONT" ]] && { say "  $g_file already has the font. Nothing to change."; return 0; }
-        replace_line "$g_file" "$tmp/new" "$g_line" "font-family = \"$FONT\""
+        replace_line "$g_file" "$tmp/new" "$g_line" "font-family = \"$FONT\"" || unprepared || return 1
         apply_file "$g_file" "$tmp/new" "font-family = $g_value" "font-family = \"$FONT\"" || return 1
     else
         # "config" is read by every version; "config.ghostty" only since 1.2.3.
         file=${last:-${XDG_CONFIG_HOME:-$HOME/.config}/ghostty/config}
-        add_lines "$file" "$tmp/new" "font-family = \"$FONT\""
+        add_lines "$file" "$tmp/new" "font-family = \"$FONT\"" || unprepared || return 1
         apply_file "$file" "$tmp/new" '(font-family is not set)' "font-family = \"$FONT\"" || return 1
     fi
     say '  Reload Ghostty with ctrl+shift+, (cmd+shift+, on macOS) or restart it.'
@@ -264,10 +267,10 @@ setup_kitty() {
         return 1
     fi
     if [[ -n $k_file ]]; then
-        replace_line "$k_file" "$tmp/new" "$k_line" "font_family $FONT"
+        replace_line "$k_file" "$tmp/new" "$k_line" "font_family $FONT" || unprepared || return 1
         apply_file "$k_file" "$tmp/new" "font_family $k_value" "font_family $FONT" || return 1
     else
-        add_lines "$file" "$tmp/new" "font_family $FONT"
+        add_lines "$file" "$tmp/new" "font_family $FONT" || unprepared || return 1
         apply_file "$file" "$tmp/new" '(font_family is not set)' "font_family $FONT" || return 1
     fi
     say '  kitty reloads the file by itself; older versions need ctrl+shift+F5 or a restart.'
@@ -312,7 +315,7 @@ alacritty_plan() {
         }
         END {
             if (manual) print "manual 0"
-            else if (line) print (old == want ? "same " : "replace ") line
+            else if (line) print (old == want ? "same" : "replace"), line
             else if (header) print "after " header
             else if (dotted) print "manual 0"
             else print "append 0"
@@ -354,14 +357,14 @@ setup_alacritty() {
                     tail = substr($0, RSTART + RLENGTH)
                     match(hit, /=[ \t]*/)
                     print head substr(hit, 1, RSTART + RLENGTH - 1) "\"" ENVIRON["WANT"] "\"" tail
-                }' "$file")
-            replace_line "$file" "$tmp/new" "$line" "$new_line"
+                }' "$file") && [[ -n $new_line ]] || { unprepared; return 1; }
+            replace_line "$file" "$tmp/new" "$line" "$new_line" || unprepared || return 1
             apply_file "$file" "$tmp/new" "$old" "$new_line" || return 1 ;;
         after)
-            add_lines "$file" "$tmp/new" "$setting" "$line"
+            add_lines "$file" "$tmp/new" "$setting" "$line" || unprepared || return 1
             apply_file "$file" "$tmp/new" '([font.normal] has no family)' "$setting under [font.normal]" || return 1 ;;
         append)
-            add_lines "$file" "$tmp/new" "[font.normal]"$'\n'"$setting"
+            add_lines "$file" "$tmp/new" "[font.normal]"$'\n'"$setting" || unprepared || return 1
             apply_file "$file" "$tmp/new" '(font.normal is not set)' "[font.normal] $setting" || return 1 ;;
         *)
             say "  $file sets the font in a way this script does not edit. Set it there:"
@@ -622,7 +625,7 @@ setup_konsole() {
         if [[ -n $found ]]; then
             line=${found%% *} font=${found#* }
             [[ ${font%%,*} == "$FONT" ]] && { say "  $file already has the font. Nothing to change."; return 0; }
-            replace_line "$file" "$tmp/new" "$line" "Font=$FONT,${font#*,}"
+            replace_line "$file" "$tmp/new" "$line" "Font=$FONT,${font#*,}" || unprepared || return 1
             [[ $font == *,* ]] || line=''
         else
             # No font of its own: take the size from KDE's fixed-width font.
@@ -632,9 +635,9 @@ setup_konsole() {
                 font='(the profile uses the system font)'
                 header=$(grep -n $'^\\[Appearance\\]\r\\{0,1\\}$' "$file" | head -n 1)
                 if [[ -n $header ]]; then
-                    add_lines "$file" "$tmp/new" "Font=$FONT,${fixed#*,}" "${header%%:*}"
+                    add_lines "$file" "$tmp/new" "Font=$FONT,${fixed#*,}" "${header%%:*}" || unprepared || return 1
                 else
-                    add_lines "$file" "$tmp/new" $'[Appearance]\n'"Font=$FONT,${fixed#*,}"
+                    add_lines "$file" "$tmp/new" $'[Appearance]\n'"Font=$FONT,${fixed#*,}" || unprepared || return 1
                 fi
                 line=0 fixed="Font=$FONT,${fixed#*,}"
             fi
