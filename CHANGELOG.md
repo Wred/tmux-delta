@@ -21,6 +21,13 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   stops.
 - **`ctrl-e` in the picker works again on Linux.** It lost its `PATH` before it
   could open the file manager.
+- **apex no longer types into a pane that is in copy mode, or in the tree of
+  `choose-tree`.** A `send` there could wait for ever, or report success while
+  nothing arrived, and its letters acted on the mode. It is now refused with the
+  reason, and the mode is left as it is. The watcher nudges a manager later. A
+  paired review that meets one stops as stuck until `pair-resume`.
+- A message of some 16,000 characters or more to an agent other than codex was not
+  typed at all. It now arrives.
 - With opencode, a command no longer gets another pane's `TMUX_PANE` when a second
   TUI opens the conversation during a turn; the pill no longer stays on "working"
   after the conversation is deleted, or lost to another pane; and typing on right

@@ -941,6 +941,9 @@ So:
   stderr and as `cleared_input` on the `send` event in `status --json`), so the
   next delivery cannot be spliced onto it. Set `APEX_SEND_CLEAR=0` to keep the
   old append-anyway behaviour if you ever need it.
+- **A pane in copy mode or another tmux mode is not typed into**, and `send` says
+  so: somebody may be reading there. Send again later. A pair loop that met one is
+  stuck until `pair-resume`.
 - **codex members are the exception.** `send` does not clear their box: with
   text in it nothing is typed, and someone has to clear it in the pane first.
   Only apex's own leftover (`[apex from:…`) is cleared.

@@ -16,6 +16,7 @@ emulate -L zsh
 setopt err_return
 
 SCRIPTS="${0:A:h:h}/scripts"
+export FAKE_TYPING="${0:A:h}/lib/fake-typing.zsh"
 TMPROOT=$(mktemp -d "${TMPDIR:-/tmp}/apex-send-test.XXXXXX")
 trap 'rm -rf "$TMPROOT"' EXIT
 
@@ -57,6 +58,7 @@ lacks() { if [[ $3 != *$2* ]]; then ok "$1"; else bad "$1" "expected NOT to cont
 BIN="$TMPROOT/bin"; mkdir -p "$BIN"
 cat > "$BIN/tmux" <<'STUB'
 #!/usr/bin/env zsh
+source "$FAKE_TYPING"
 zmodload zsh/datetime 2>/dev/null
 drain() {
 	if [ -n "${DRAIN_DELAY:-}" ]; then
@@ -257,7 +259,7 @@ eq "empty box: reports nothing cleared" "" "$APEX_SEND_CLEARED"
 pane "$EMPTY_BOX"
 DROP_FIRST_ENTER=1 _send_to_pane %1 "do a; then b;" >/dev/null 2>&1 || true
 eq "a message that ends in a semicolon is typed whole, and so when typed again" \
-	$'-t %1 -l -- do a; then b\\;\n-t %1 -l -- do a; then b\\;' "$(keys | grep -F -- '-l --')"
+	$'-t %1 -l -- do a; then b;\n-t %1 -l -- do a; then b;' "$(keys | grep -F -- '-l --')"
 
 # The issue's actual failure: ghost autosuggestion text in an idle box. Left
 # alone, the delivered instruction is appended to it and the worker gets one
