@@ -9124,20 +9124,32 @@ _opencode_too_old() {
 
 # _opencode_plugin_report — whether opencode can use the plugin. That it is linked says
 # nothing about that: opencode 1.x has no such plugins, and 2.x may fail to load one.
-# Only the plugin itself can tell, by what it sets on the pane it runs in.
+# Only the plugin itself can tell, by what it sets on the pane it runs in. tmux does not
+# name every such pane after opencode: under npx it says `npm`, so the process that the
+# plugin names there counts too.
 _opencode_plugin_report() {
-	local v pane cmd pid role chat
+	local v pane cmd pid role chat agent comm names='opencode(|2|.exe)'
 	local -a with=() without=() idle=()
 	if v=$(_opencode_too_old); then
 		print -r -- "opencode plugin: opencode $v is NOT SUPPORTED, tmux-delta needs 2.x. fix: opencode upgrade"
 		return
 	fi
-	while IFS='|' read -r pane cmd pid role chat; do
-		[[ $cmd == opencode ]] || continue
-		if [[ $pid != <-> ]] || ! kill -0 "$pid" 2>/dev/null; then without+=($pane); continue; fi
+	while IFS='|' read -r pane cmd pid role chat agent; do
+		if [[ $pid != <-> ]] || ! kill -0 "$pid" 2>/dev/null; then
+			[[ $cmd != $~names ]] || without+=($pane)
+			continue
+		fi
+		if [[ $cmd != $~names ]]; then
+			comm=$(ps -o comm= -p "$pid" 2>/dev/null)
+			[[ ${comm:t} == $~names ]] || continue
+		fi
 		with+=($pane)
+		# As in the plugin: another opencode in the manager's session is not the manager.
+		[[ $role == manager && -n $agent && $agent != $pane ]] && continue
 		[[ -z $role || -n $chat ]] || idle+=($pane)
-	done < <(tmux list-panes -a -F '#{pane_id}|#{pane_current_command}|#{@apex_native_delivery}|#{@apex_role}|#{@opencode_session}' 2>/dev/null)
+	done < <(tmux list-panes -a -F '#{pane_id}|#{pane_current_command}|#{@apex_native_delivery}|#{@apex_role}|#{@opencode_session}|#{@agent_pane}' 2>/dev/null)
+	# Nothing to say where there is neither the command, as under npx, nor a pane.
+	(( $+commands[opencode] || ${#with} || ${#without} )) || return 0
 	(( ! ${#with} )) || print -r -- "opencode plugin: loaded in ${(j:, :)with}."
 	(( ! ${#idle} )) || print -r -- "opencode plugin: NO CONVERSATION in ${(j:, :)idle}, so apex messages stay unread there.
   None was opened yet, or another pane has the one it shows. fix: start or open one there."
@@ -9174,7 +9186,7 @@ _cmd_doctor() {
 	local -a missing=() present=()
 	local e
 	local oc_line=""
-	(( ! $+commands[opencode] )) || oc_line=$(_opencode_plugin_report)
+	oc_line=$(_opencode_plugin_report)
 	if [[ -n $mgr_agent && $mgr_agent != claude ]]; then
 		local root="$(_apex_repo_root_hint)" why="" fix="" oc_pane="" oc_v
 		if ! _apex_ext_wired "$mgr_agent"; then

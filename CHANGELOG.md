@@ -18,6 +18,14 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   stops.
 - **`ctrl-e` in the picker works again on Linux.** It lost its `PATH` before it
   could open the file manager.
+- With opencode, a command no longer gets another pane's `TMUX_PANE` when a second
+  TUI opens the conversation during a turn; the pill no longer stays on "working"
+  after the conversation is deleted, or lost to another pane; and typing on right
+  after Return in a new conversation no longer leaves the pane on the old one. A pane
+  where text was just deleted no longer takes a conversation because of a message sent
+  from another pane. `doctor` finds an opencode started as `opencode2` or through
+  `npx`, also with no `opencode` on the PATH, and no longer reports a second one in the
+  manager's session as having no conversation.
 - **Removing or opening a worktree no longer touches another folder's session.**
   Sessions went by the folder's name alone, so two folders with one name (or
   `app:0` and `app`, `a.b` and `a_b`) shared a session. The session's path is now
