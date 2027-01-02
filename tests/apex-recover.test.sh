@@ -469,7 +469,7 @@ eq "…and plants no suppression env var" 0 \
 
 source "$SCRIPTS/lib/agent-launch.sh"
 contains "launch command exports the managed flag" "DELTA_AGENT_MANAGED=1" \
-	"$(delta_agent_launch_cmd claude '' '' '' p /tmp/w /a/adapter.sh sid-9 1)"
+	"$(delta_agent_launch_cmd claude '' '' '' p "$WT" /a/adapter.sh sid-9 1)"
 contains "launch command exports an empty managed flag when omitted" \
 	"DELTA_AGENT_MANAGED=''" \
 	"$(delta_agent_launch_cmd claude '' '' '' p /tmp/w /a/adapter.sh)"
@@ -579,6 +579,24 @@ ev=$(grep -F '"event":"recover"' "$APEX_ROOT/$MANAGER/events.jsonl" | tail -1)
 eq "the recover event records that it resumed" true "$(print -r -- "$ev" | jq -r '.resumed')"
 eq "the recover event names the pane it replaced" "repo-fix-issue-42:%7" \
 	"$(print -r -- "$ev" | jq -r '.previous_session')"
+
+# Nobody is there to ask, and the code there is a stranger's.
+FORK_WT="$TMPROOT/wt/repo-fork-pr-5"
+mkdir -p "$FORK_WT" "$TMPROOT/fork-gitdir"
+print -r -- "gitdir: $TMPROOT/fork-gitdir" > "$FORK_WT/.git"
+git config -f "$TMPROOT/fork-gitdir/tmux-delta.config" tmux-delta.forkPr 5
+member "repo-fork-pr-5:%8" "$(jq -nc --arg wt "$FORK_WT" \
+	'{role:"worker", worktree:$wt, issue:"5", review_pr:"", agent:"claude"}')"
+before=$(grep -c '' "$STUB/panes")
+for yes in "" --yes; do
+	rc=0
+	out=$(apex recover $yes "repo-fork-pr-5:%8" 2>&1) || rc=$?
+	contains "recover $yes refuses the worktree of a PR from another repository" "it is the worktree of PR #5" "$out"
+	eq "…and fails" 1 "$rc"
+done
+eq "…and makes no session" "" "$(grep -x repo-fork-pr-5 "$STUB/sessions" || true)"
+eq "…and no pane" "$before" "$(grep -c '' "$STUB/panes")"
+rm -f "$APEX_ROOT/$MANAGER/members/repo-fork-pr-5:%8.json"
 
 # Running it again must not stack a second pane on the same task.
 before=$(grep -c '' "$STUB/panes")
@@ -813,7 +831,7 @@ print "\napex spawn into an existing session"
 cat > "$BIN/gh" <<'EOF'
 #!/bin/sh
 case "$*" in
-	*"pr list"*number*) echo 43 ;;
+	*"pr view 43 "*) echo '{"number":43,"headRefName":"fix-issue-42","headRefOid":"0123456789012345678901234567890123456789","headRepository":{"name":"r"},"headRepositoryOwner":{"login":"o"},"url":"https://x/o/r/pull/43"}' ;;
 	*) echo "" ;;
 esac
 EOF
@@ -821,6 +839,8 @@ cat > "$BIN/git" <<EOF
 #!/bin/sh
 case "\$*" in
 	*"worktree list"*) printf 'worktree %s\\nHEAD 0\\nbranch refs/heads/%s\\n\\n' "$WT" fix-issue-42 ;;
+	*"remote get-url origin"*) echo https://x/o/r.git ;;
+	*"merge-base --is-ancestor"*) exit 0 ;;
 	*) exit 1 ;;
 esac
 EOF
@@ -833,7 +853,7 @@ printf '%%50\t%s\t\n' "$SESSION_NAME" >> "$STUB/panes"
 print -r -- 42 > "$STUB/env.$(print -r -- "${SESSION_NAME//[^a-zA-Z0-9]/_}").CODING_AGENT_ISSUE"
 
 before=$(grep -c '' "$STUB/panes")
-out=$("$SCRIPTS/tmux-picker.sh" --spawn-pr-review fix-issue-42 no-switch \
+out=$("$SCRIPTS/tmux-picker.sh" --spawn-pr-review 43 no-switch \
 	CODING_AGENT_ROLE=monitor "CODING_AGENT_APEX_SESSION=$MANAGER" 2>&1)
 eq "the reviewer gets its own new pane" $(( before + 1 )) "$(grep -c '' "$STUB/panes")"
 contains "…and the spawn reports it as a pane-scoped member" "$SESSION_NAME:%" "$out"
@@ -856,7 +876,7 @@ contains "the new pane is launched with the managed marker" \
 
 # Re-spawning the same review reuses the pane rather than stacking another.
 before=$(grep -c '' "$STUB/panes")
-"$SCRIPTS/tmux-picker.sh" --spawn-pr-review fix-issue-42 no-switch \
+"$SCRIPTS/tmux-picker.sh" --spawn-pr-review 43 no-switch \
 	CODING_AGENT_ROLE=monitor "CODING_AGENT_APEX_SESSION=$MANAGER" >/dev/null 2>&1
 eq "re-spawning the same review adds no pane" "$before" "$(grep -c '' "$STUB/panes")"
 

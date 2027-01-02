@@ -3215,16 +3215,15 @@ _cmd_spawn() {
 	if [[ -n $issue ]]; then
 		out=$("${SCRIPTS}/tmux-picker.sh" --spawn-issue "$issue" "$mode" "$switch" "${envs[@]}") || _die "spawn failed"
 	else
-		local found branch
-		found=$(gh pr view "$review_pr" --json number,isCrossRepository,headRefName \
-			--jq '"\(.number)\t\(.isCrossRepository)\t\(.headRefName)"' 2>/dev/null)
-		branch=${found#*$'\t'*$'\t'}
-		[[ -z $branch ]] && _die "spawn: could not resolve branch for PR #$review_pr"
-		# Its branch is not one of this repo: the worktree would hold other code.
-		[[ $found != *$'\ttrue\t'* ]] \
-			|| _die "spawn: PR #$review_pr is from a fork, so there is no branch of this repository to review it in. That is not supported yet."
-		# With the number, as a branch of digits would pass for one.
-		out=$("${SCRIPTS}/tmux-picker.sh" --spawn-pr-review "$branch" "$switch" "CODING_AGENT_PR=${found%%$'\t'*}" "${envs[@]}") || _die "spawn failed"
+		local found
+		found=$(gh pr view "$review_pr" --json number,isCrossRepository \
+			--jq '"\(.number)\t\(.isCrossRepository)"' 2>/dev/null)
+		[[ -z $found ]] && _die "spawn: could not read PR #$review_pr"
+		# An agent can run what the folder brings as soon as it starts, and here
+		# nobody is asked first, as tmux-dev-layout.sh does.
+		[[ $found != *$'\ttrue' ]] \
+			|| _die "spawn: PR #$review_pr is from a fork. Starting an agent in one unattended is not supported: open it in the picker."
+		out=$("${SCRIPTS}/tmux-picker.sh" --spawn-pr-review "${found%%$'\t'*}" "$switch" "${envs[@]}") || _die "spawn failed"
 	fi
 
 	local line session worktree
@@ -8110,6 +8109,7 @@ _cmd_recover() {
 	source "${SCRIPTS}/lib/agent-launch.sh"
 
 	local -a plan=()
+	local -i refused=0
 	# Declared here, not in the loops: a bare `local` for a name that already
 	# is one prints its value.
 	local s exited wt role mode model perm agent profile issue pr sid task session note recorded p dup
@@ -8147,6 +8147,11 @@ _cmd_recover() {
 
 		if [[ -z $wt || ! -d $wt ]]; then
 			print -r -- "  $s  — SKIP: worktree gone (${wt:-<unrecorded>}); nothing to recover into"
+			continue
+		fi
+		if ! note=$(delta_unattended_ok "$wt" 2>&1); then
+			print -ru2 -- "  $s  — SKIP: $note"
+			refused=1
 			continue
 		fi
 
@@ -8207,12 +8212,12 @@ _cmd_recover() {
 
 	if (( ${#plan} == 0 )); then
 		print "Nothing to recover."
-		return
+		return $refused
 	fi
 
 	if ! $yes; then
 		print "\n${#plan} dead member(s) recoverable. Re-run with --yes to recreate their panes."
-		return
+		return $refused
 	fi
 
 	local row system prompt inner pane born
@@ -8254,7 +8259,7 @@ _cmd_recover() {
 		local adapter="${SCRIPTS}/lib/agent-adapter.sh"
 		system=$(delta_managed_prompt "$role" "$manager")
 		prompt=$(delta_task_prompt "$issue" "$pr" "$mode" "$agent")
-		inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$wt" "$adapter" "$sid" 1)
+		inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$wt" "$adapter" "$sid" 1) || { refused=1; continue }
 		pane=$(tmux split-window -t "$(delta_tmux_arg "$session")" -h -p $pct -c "$(delta_tmux_literal "$wt")" -P -F '#{pane_id}' \
 			direnv exec "$(delta_tmux_arg "$wt")" zsh -ic "$inner" 2>/dev/null)
 		if [[ -z $pane ]]; then
@@ -8311,6 +8316,7 @@ _cmd_recover() {
 	done
 
 	tmux refresh-client -S 2>/dev/null
+	return $refused
 }
 
 _cmd_profiles() {

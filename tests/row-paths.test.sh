@@ -49,9 +49,12 @@ cat >"$T/bin/fzf" <<EOF
 cat >/dev/null
 cat '$T/fzf-out'
 EOF
+# The issue and its PR in one.
 cat >"$T/bin/gh" <<'EOF'
 #!/bin/sh
-echo '{"title":"t","linkedPullRequests":[{"number":2,"state":"OPEN","title":"x","headRefName":"odd1-issue-1"}]}'
+echo '{"title":"t","linkedPullRequests":[{"number":2,"state":"OPEN","title":"x","headRefName":"odd1-issue-1"}],
+"headRefName":"odd1-issue-1","headRefOid":"0123456789012345678901234567890123456789","url":"https://x/o/r/pull/2",
+"headRepository":{"name":"r"},"headRepositoryOwner":{"login":"o"}}'
 EOF
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH"
@@ -60,6 +63,7 @@ tmux -f /dev/null new-session -d -s base -c "$T" sleep 300 || exit 1
 # ─── folders: each odd one beside the one with the shorter name ───────────────
 REPO=$T/work/p/repo
 git init -q -b main "$REPO" && git -C "$REPO" commit -q --allow-empty -m i || exit 1
+git -C "$REPO" remote add origin "$T/o/r"
 
 P=$T/work/p
 # The last two are what fzf would make of the odd name beside them.

@@ -35,9 +35,16 @@
 typeset -g DELTA_AGENT_PANE_PCT_NEW=50
 typeset -g DELTA_AGENT_PANE_PCT_EXTRA=33
 
+# <managed>, after that, says that nobody is there to ask. Every start of an agent by
+# apex goes through here with it, so this fails, having said why, in the worktree of a
+# PR from another repo. The callers check that earlier too, before they make a session.
+
+source "${${(%):-%x}:A:h}/worktree.sh"
+
 delta_agent_launch_cmd() {
 	local agent_expr="$1" model="$2" flags="$3" system="$4" prompt="$5" dir="$6" adapter="$7"
 	local resume="${8:-}" managed="${9:-}"
+	[[ -z $managed ]] || delta_unattended_ok "$dir" || return 1
 	local -a agent_env=(
 		"DELTA_AGENT_MODEL=${(q)model}"
 		"DELTA_AGENT_FLAGS=${(q)flags}"

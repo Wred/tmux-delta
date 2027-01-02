@@ -10,7 +10,9 @@
 
 set -u
 
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-literal.sh"
+LIB="$(dirname "${BASH_SOURCE[0]}")/lib"
+source "$LIB/tmux-literal.sh"
+source "$LIB/worktree.sh"
 
 pane_path=$(tmux display-message -p -F '#{pane_current_path}' 2>/dev/null || true)
 [[ -n "${pane_path:-}" && -d "$pane_path" ]] || pane_path="$HOME"
@@ -30,7 +32,11 @@ pane_path=$(tmux display-message -p -F '#{pane_current_path}' 2>/dev/null || tru
 # .envrc resolve relative to the pane's directory, matching what the user
 # sees from an interactive shell. stderr is preserved so we can classify
 # failures below.
-if command -v direnv >/dev/null 2>&1; then
+#
+# Without direnv in the worktree of a PR from another repo, or where that cannot be
+# told (2): nobody has looked at the .envrc there, and a whitelist can have it loaded
+# unasked.
+if command -v direnv >/dev/null 2>&1 && { delta_fork_pr "$pane_path" >/dev/null; (( $? == 1 )); }; then
   run_in_dir() { (cd "$pane_path" && direnv exec "$pane_path" "$@"); }
 else
   run_in_dir() { (cd "$pane_path" && "$@"); }

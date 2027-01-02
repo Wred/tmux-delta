@@ -53,7 +53,9 @@ Read each linked issue (`gh issue view M --json title,body,comments`), the ones
 the last command lists among them. Its
 acceptance criteria are the bar you review against.
 
-Read code at the PR head. Fetch it with `git fetch origin <headRefName>`. If
+Read code at the PR head. Fetch it with `git fetch origin refs/pull/N/head`, not by
+its branch name, which in a PR from a fork is not one of this repository. In a clone
+of a fork, the remote that has the PR is not `origin` but usually `upstream`. If
 `git rev-parse HEAD` is the head SHA **and** `git status --porcelain` is empty,
 read files in place. Otherwise the worker is mid-change, and its uncommitted
 edits are not in the PR: read `git show <headRefOid>:<path>` instead. Never

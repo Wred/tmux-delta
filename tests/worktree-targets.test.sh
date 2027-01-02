@@ -136,12 +136,13 @@ has "and from tmux-worktree.sh" "Not switching" "$out"
 eq "still nothing" "" "$(switched)"
 
 # An apex spawn would put an agent into that session.
+git remote add origin "$T/o/r"
 cat >"$T/bin/gh" <<'EOF'
 #!/bin/sh
-case "$*" in *"pr view"*) echo 7 ;; *) exit 1 ;; esac
+case "$*" in *"pr view"*) echo '{"number":7,"headRefName":"feat","headRefOid":"0123456789012345678901234567890123456789","headRepository":{"name":"r"},"headRepositoryOwner":{"login":"o"},"url":"https://x/o/r/pull/7"}' ;; *) exit 1 ;; esac
 EOF
 chmod +x "$T/bin/gh"
-out=$(picker --spawn-pr-review feat no-switch CODING_AGENT_APEX_SESSION=m)
+out=$(picker --spawn-pr-review 7 no-switch CODING_AGENT_APEX_SESSION=m)
 rc=$?
 eq "a spawn fails" 1 $rc
 eq "and adds no pane there" 1 "$(tmux list-panes -s -t "=rep-feat:" | wc -l | tr -d ' ')"
@@ -387,6 +388,7 @@ print "\ntwo opens of one folder at once"
 drop_sessions
 mkrepo "$T/race"
 cd "$T/race"
+git remote add origin "$T/o/r"
 git worktree add -q -b thing-issue-7 "$T/race-thing-issue-7"
 WT=$T/race-thing-issue-7
 print -r -- $'\n\n'"$WT"$'\t'"x" >"$T/fzf-out"
@@ -404,14 +406,14 @@ cat >"$T/bin/gh" <<'EOF'
 #!/bin/sh
 "$GH_REFUSE" "$@" || exit 1
 case "$*" in
-	*"pr list"*number*) echo 7 ;;
+	*"pr view"*) echo '{"number":7,"headRefName":"thing-issue-7","headRefOid":"0123456789012345678901234567890123456789","headRepository":{"name":"r"},"headRepositoryOwner":{"login":"o"},"url":"https://x/o/r/pull/7"}' ;;
 	*"issue view"*) echo '{"title":"thing","url":"https://x/o/r/issues/7"}' ;;
 	"api graphql"*) echo '{"data":{"repository":{"issue":{"closedByPullRequestsReferences":{"nodes":[]}}}}}' ;;
 	*) exit 1 ;;
 esac
 EOF
 worker=(--spawn-issue 7 autonomous no-switch CODING_AGENT_APEX_SESSION=m)
-reviewer=(--spawn-pr-review thing-issue-7 no-switch CODING_AGENT_APEX_SESSION=m)
+reviewer=(--spawn-pr-review 7 no-switch CODING_AGENT_APEX_SESSION=m)
 agent_panes() { tmux list-panes -s -t "=race-thing-issue-7:" -F '#{pane_id}' | LC_ALL=C sort -V }
 layout() {
 	(cd "$WT" && TMUX=x TMUX_PANE=$1 DEV_EDITOR=true "$SCRIPTS/tmux-dev-layout.sh" </dev/null >/dev/null 2>&1)
@@ -449,7 +451,7 @@ in_pane() {
 	tmux new-window -d -t base: -n refused -c "$WT" "$T/bin/in-pane" "$@"
 }
 await() { local i; for i in {1..$1}; do [[ -s $T/status ]] && return 0; sleep 0.1; done; return 1 }
-in_pane "$SCRIPTS/tmux-picker.sh" --spawn-pr-review thing-issue-7 no-switch
+in_pane "$SCRIPTS/tmux-picker.sh" --spawn-pr-review 7 no-switch
 await 100 && ok "a spawn does not wait for a key" || bad "a spawn does not wait for a key" "still running"
 eq "and fails" 1 "$(<$T/status)"
 tmux kill-window -t base:refused 2>/dev/null

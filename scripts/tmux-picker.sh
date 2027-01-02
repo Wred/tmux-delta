@@ -19,6 +19,7 @@ source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/agent-default.sh"
 source "${SCRIPTS}/lib/session-mark.sh"
 source "${SCRIPTS}/lib/run-shell.sh"
+source "${SCRIPTS}/lib/fork-pr.sh"
 
 # _run_status_refresh <session> <script> — through run-shell, in that session.
 _run_status_refresh() {
@@ -192,11 +193,59 @@ _list_issues() {
 	done
 }
 
+# A PR goes by its number, in the rows and in all that follows from one: its branch
+# can have the name of another PR's, of one of yours, or of a number.
+#
+# `local_branch`, for jq, is the branch a PR is opened in here. That is its own only
+# if it is a branch of $here, the repo `origin` is. isCrossRepository does not say: gh
+# can list the PRs of an `upstream`, and a branch of that one is not in origin.
+_PR_FIELDS=number,headRefName,headRepository,headRepositoryOwner,url
+_JQ_PR='def from_here: ("\(.headRepositoryOwner.login)/\(.headRepository.name)" | ascii_downcase) == $here;
+	def local_branch: if from_here then .headRefName else "fork-pr-\(.number)" end;
+'
+
+# _repo_of_url <url> — its last two parts, `owner/name`, in lower case.
+_repo_of_url() {
+	local url=${${${1%/}%.git}:l}
+	local owner=${url%/*}
+	print -r -- "${owner##*[:/]}/${url##*/}"
+}
+# _origin_repo <url of a PR> — the repo `origin` is, in the same way. If that is not
+# the one with the PR, GitHub is asked: after a rename, origin can have the old name.
+_origin_repo() {
+	local now host=${${1#*://}%%/*} repo=$(_repo_of_url "$(git remote get-url origin 2>/dev/null)")
+	if [[ $repo != "$(_repo_of_url "${1%/pull/*}")" ]]; then
+		now=$(gh repo view "$host/$repo" --json nameWithOwner --jq .nameWithOwner 2>/dev/null)
+		repo=${${now:l}:-$repo}
+	fi
+	print -r -- "$repo"
+}
+# _here_for <PRs, as JSON> — _origin_repo, for a list.
+_here_for() { _origin_repo "$(print -r -- "$1" | jq -r '.[0].url // empty')" }
+
+# _mark_active — of rows `<branch here><TAB><key><TAB><text>`, the last two, in
+# yellow where a session is open for a worktree of that branch.
+_mark_active() {
+	local line active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
+	local -A active_branches=()
+	while IFS= read -r line; do
+		print -r -- "$active_paths" | grep -qxF "${line#*$'\t'}" 2>/dev/null && active_branches[${line%%$'\t'*}]=1
+	done < <(delta_worktrees)
+	while IFS= read -r line; do
+		local branch=${line%%$'\t'*} row=${line#*$'\t'}
+		if (( ${+active_branches[$branch]} )); then
+			printf '%s\t\033[33m%s\033[0m\n' "${row%%$'\t'*}" "${row#*$'\t'}"
+		else
+			printf '%s\n' "$row"
+		fi
+	done
+}
+
 _list_prs_closed() {
 	_gh_check_auth || return
 	local prs_json
 	prs_json=$(gh pr list --state closed --limit 1000 \
-		--json number,title,headRefName,author,mergedAt 2>/dev/null)
+		--json number,title,author,mergedAt 2>/dev/null)
 	if [[ -z $prs_json || $prs_json == "[]" ]]; then
 		printf '\t\033[2mNo closed PRs\033[0m\n'
 		return
@@ -207,7 +256,7 @@ _list_prs_closed() {
 		(.author.login | clean) as $author |
 		(if .mergedAt != null then "  [32m⎇ merged[0m"
 		 else "  [31m✗ closed[0m" end) as $status |
-		"pr:\(.headRefName)\t#\(.number)  \(.title | clean)  [2m@\($author)[0m\($status)"
+		"pr:\(.number)\t#\(.number)  \(.title | clean)  [2m@\($author)[0m\($status)"
 	'
 }
 
@@ -215,14 +264,14 @@ _list_prs_ready() {
 	_gh_check_auth || return
 	local prs_json
 	prs_json=$(gh pr list --state open --limit 1000 \
-		--json number,title,headRefName,author,isDraft,reviewDecision,statusCheckRollup 2>/dev/null)
+		--json "$_PR_FIELDS,title,author,isDraft,reviewDecision,statusCheckRollup" 2>/dev/null)
 	if [[ -z $prs_json || $prs_json == "[]" ]]; then
 		printf '\t\033[2mNo open PRs\033[0m\n'
 		return
 	fi
 
 	local filtered
-	filtered=$(print -r -- "$prs_json" | jq -r "$DELTA_JQ_CLEAN"'
+	filtered=$(print -r -- "$prs_json" | jq -r --arg here "$(_here_for "$prs_json")" "$DELTA_JQ_CLEAN$_JQ_PR"'
 		.[] |
 		select(
 			.isDraft == false and
@@ -239,7 +288,7 @@ _list_prs_ready() {
 		(.author.login | clean) as $author |
 		(if .reviewDecision == "CHANGES_REQUESTED" then "  [31m✗[0m"
 		 else "" end) as $review |
-		"pr:\(.headRefName)\t#\(.number)  \(.title | clean)  [2m@\($author)[0m\($review)"
+		"\(local_branch)\tpr:\(.number)\t#\(.number)  \(.title | clean)  [2m@\($author)[0m\($review)"
 	')
 
 	if [[ -z $filtered ]]; then
@@ -247,66 +296,28 @@ _list_prs_ready() {
 		return
 	fi
 
-	# Highlight branches with active tmux sessions
-	local active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
-	local -A active_branches=()
-	while IFS= read -r wt_line; do
-		local branch=${wt_line%%$'\t'*}
-		local wt_path=${wt_line#*$'\t'}
-		print -r -- "$active_paths" | grep -qxF "$wt_path" 2>/dev/null && active_branches[$branch]=1
-	done < <(delta_worktrees)
-
-	print -r -- "$filtered" | while IFS= read -r line; do
-		local branch=${line#pr:}
-		branch=${branch%%$'\t'*}
-		if (( ${+active_branches[$branch]} )); then
-			local key=${line%%$'\t'*}
-			local display=${line#*$'\t'}
-			printf '%s\t\033[33m%s\033[0m\n' "$key" "$display"
-		else
-			printf '%s\n' "$line"
-		fi
-	done
+	print -r -- "$filtered" | _mark_active
 }
 
 _list_prs() {
 	_gh_check_auth || return
 	local prs_json
 	prs_json=$(gh pr list --state open --limit 1000 \
-		--json number,title,headRefName,author,isDraft,reviewDecision 2>/dev/null)
+		--json "$_PR_FIELDS,title,author,isDraft,reviewDecision" 2>/dev/null)
 	if [[ -z $prs_json || $prs_json == "[]" ]]; then
 		printf '\t\033[2mNo open PRs\033[0m\n'
 		return
 	fi
 
-	# Build set of branches with active tmux sessions (via worktree paths)
-	local active_paths=$(tmux list-sessions -F '#{session_path}' 2>/dev/null || true)
-	local -A active_branches=()
-	while IFS= read -r wt_line; do
-		local branch=${wt_line%%$'\t'*}
-		local wt_path=${wt_line#*$'\t'}
-		print -r -- "$active_paths" | grep -qxF "$wt_path" 2>/dev/null && active_branches[$branch]=1
-	done < <(delta_worktrees)
-
-	print -r -- "$prs_json" | jq -r "$DELTA_JQ_CLEAN"'
+	print -r -- "$prs_json" | jq -r --arg here "$(_here_for "$prs_json")" "$DELTA_JQ_CLEAN$_JQ_PR"'
 		.[] |
 		(.author.login | clean) as $author |
 		(if .isDraft then "[2m[draft][0m " else "" end) as $draft |
 		(if .reviewDecision == "APPROVED" then "  [32m✓[0m"
 		 elif .reviewDecision == "CHANGES_REQUESTED" then "  [31m✗[0m"
 		 else "" end) as $review |
-		"pr:\(.headRefName)\t#\(.number)  \($draft)\(.title | clean)  [2m@\($author)[0m\($review)"
-	' | while IFS= read -r line; do
-		local branch=${line#pr:}
-		branch=${branch%%$'\t'*}
-		if (( ${+active_branches[$branch]} )); then
-			local key=${line%%$'\t'*}
-			local display=${line#*$'\t'}
-			printf '%s\t\033[33m%s\033[0m\n' "$key" "$display"
-		else
-			printf '%s\n' "$line"
-		fi
-	done
+		"\(local_branch)\tpr:\(.number)\t#\(.number)  \($draft)\(.title | clean)  [2m@\($author)[0m\($review)"
+	' | _mark_active
 }
 
 # ─── Tab header ──────────────────────────────────────────────────────
@@ -643,30 +654,11 @@ _browse_repo() {
 	_open_url "$url" "$branch"
 }
 
-# _pr_of_branch <branch> <number | url> — of this branch's PR: the open one, or
-# else the one there is. Fails and says why when there is none, or more than one.
-# Not with `gh pr view <branch>`, which takes a branch of digits for a PR's number.
-# A PR from a fork is left out, as there: its branch is not one of this repo.
-_pr_of_branch() {
-	local out
-	out=$(gh pr list --head="$1" --state=all --limit=1000 --json number,url,state,isCrossRepository --jq '
-		map(select(.isCrossRepository | not))
-		| (map(select(.state == "OPEN")) | select(. != [])) // .
-		| .[] | .'"$2") || return 1
-	local -a found=(${(f)out})
-	case ${#found} in
-		1) print -r -- "$found[1]"; return ;;
-		0) print -ru2 -- "no pull request found for branch '$1'" ;;
-		*) print -ru2 -- "branch '$1' has more than one pull request: ${(j:, :)found}" ;;
-	esac
-	return 1
-}
-
 _open_browser() {
 	local selected="$1"
 	case "$selected" in
 		issue:*) _open_gh_url "issue #${selected#issue:}" . gh issue view "${selected#issue:}" --json url --jq '.url' ;;
-		pr:*)    _open_gh_url "PR #${selected#pr:}" . _pr_of_branch "${selected#pr:}" url ;;
+		pr:*)    _open_gh_url "PR #${selected#pr:}" . gh pr view "${selected#pr:}" --json url --jq '.url' ;;
 		session:*)
 			local rest="${selected#session:}"
 			local session_name="${rest%%:*}"
@@ -748,7 +740,7 @@ _add_agent_pane() {
 	# CODING_AGENT_APEX_SESSION is the load-bearing one. The gate is kept for
 	# defence in depth, so a future non-apex caller cannot silently inherit the
 	# marker and turn prompt suggestions off in a pane a human types into (#45).
-	inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$worktree" "$adapter" "" "${_APEX_SPAWN:+1}")
+	inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$worktree" "$adapter" "" "${_APEX_SPAWN:+1}") || return 1
 
 	local pane
 	pane=$(tmux split-window -t "$session" -h -p $DELTA_AGENT_PANE_PCT_EXTRA \
@@ -1190,55 +1182,99 @@ _create_branch() {
 	_open_session "$selected"
 }
 
-_open_pr() {
-	local branch="$1"
-	[[ -z $branch ]] && exit 0
-
-	# Check if a worktree already exists for this branch
-	local existing=$(delta_worktree_of_branch "$branch")
-
-	if [[ -n $existing ]]; then
-		_open_session "$existing"
-	else
-		local made=$(_gwt_branch "$branch")
-		gwta "$branch"
-		local selected=$(delta_worktree_of_branch "$made")
-		if [[ -z $selected ]]; then
-			echo "Error: Failed to find newly created worktree"
-			exit 1
+# _make_pr_branch <branch> <number> <head> <remote> — make this branch of origin here,
+# at the PR's head commit. It tracks origin's, if that has not been deleted. Fails,
+# having said why and with no branch made.
+_make_pr_branch() {
+	local branch=$1 number=$2 head=$3 remote=$4 why tracks=true
+	local -a get=(git fetch -q --no-tags --no-recurse-submodules)
+	if ! why=$($get origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" 2>&1); then
+		git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null 2>&1
+		if (( $? != 2 )); then
+			print -ru2 -- "$why"
+			print -ru2 -- "Error: could not fetch '$branch', the branch of PR #$number, from origin. Nothing opened."
+			return 1
 		fi
-		_open_session "$selected"
+		tracks=false
 	fi
+	# The branch can have been deleted, or rewritten since GitHub was asked.
+	git cat-file -e "$head^{commit}" 2>/dev/null || $get "$remote" "refs/pull/$number/head"
+	if ! git cat-file -e "$head^{commit}" 2>/dev/null; then
+		print -ru2 -- "Error: could not get commit ${head[1,12]}, the head of PR #$number, from '$remote'. Nothing opened."
+		return 1
+	fi
+	git branch --no-track "$branch" "$head" || return 1
+	# Not with --track, which fails if remote.origin.fetch leaves this branch out.
+	! $tracks || { git config "branch.$branch.remote" origin && git config "branch.$branch.merge" "refs/heads/$branch" }
+}
+
+# _pr_worktree <number> — the worktree of this PR, made if there is none, in $_pr_wt.
+# Fails, having said why. A branch of origin is opened by its name, and what is there
+# already under that name is kept. So it can be at other code, and then that is said.
+_pr_worktree() {
+	local number="$1"
+	typeset -g _pr_wt=""
+	# Nobody sees git ask for a password in a spawn. In the picker it can.
+	[[ -z $_APEX_SPAWN ]] || local -x GIT_TERMINAL_PROMPT=0
+	# Its head commit, page, the repo of its branch, and the branch.
+	local -a pr=("${(@f)$([[ $number == <1-> ]] && gh pr view "$number" --json "$_PR_FIELDS,headRefOid" \
+		| jq -r '(.headRefOid, .url, "\(.headRepositoryOwner.login)/\(.headRepository.name)", .headRefName) | tostring')}")
+	# To stderr, as apex captures the rest.
+	if [[ ${#pr} != 4 || ! $pr[1] =~ '^[0-9a-f]{40,64}$' ]]; then
+		print -ru2 -- "Error: could not read PR #$number. Nothing opened."
+		return 1
+	fi
+	local head=$pr[1] url=$pr[2] from=${pr[3]:l} branch=$pr[4]
+
+	# gh can take its PRs from another remote than origin.
+	local remote=origin name repo=$(_repo_of_url "${url%/pull/*}")
+	for name in ${(f)"$(git remote 2>/dev/null)"}; do
+		[[ $(_repo_of_url "$(git remote get-url "$name" 2>/dev/null)") != "$repo" ]] || { remote=$name; break }
+	done
+
+	if [[ $from != "$(_origin_repo "$url")" ]]; then
+		if [[ -n $_APEX_SPAWN ]]; then
+			print -ru2 -- "Error: PR #$number is from another repository than origin. No agent is started in one unattended."
+			return 1
+		fi
+		delta_fork_worktree "$number" "$head" "$remote" || return 1
+		_pr_wt=$delta_fork_wt
+		[[ -z $delta_fork_note ]] || { print -r -- "$delta_fork_note"; _pause }
+		return 0
+	fi
+
+	if ! _pr_wt=$(delta_worktree_of_branch "$branch"); then
+		local made=false
+		# gwta refuses such a name.
+		if [[ $branch != -* ]] && ! _gwt_has_ref "refs/heads/$branch"; then
+			_make_pr_branch "$branch" "$number" "$head" "$remote" || return 1
+			made=true
+		fi
+		gwta "$branch"
+		if ! _pr_wt=$(delta_worktree_of_branch "$branch"); then
+			! $made || git branch -q -D -- "$branch"
+			print -ru2 -- "Error: could not make a worktree for PR #$number. Nothing opened."
+			return 1
+		fi
+	fi
+	if ! git -C "$_pr_wt" merge-base --is-ancestor "$head" HEAD 2>/dev/null; then
+		print -ru2 -- "PR #$number's head commit, ${head[1,12]}, is not in this worktree, which is at $(git -C "$_pr_wt" rev-parse --short=12 HEAD). It is left as it is. To get the PR's commits, run in it: git pull --ff-only ${(q)remote} refs/pull/$number/head"
+		_pause
+	fi
+	return 0
+}
+
+_open_pr() {
+	_pr_worktree "$1" || { _refused; return 1 }
+	_open_session "$_pr_wt"
 }
 
 _open_pr_review() {
-	local branch="$1"
+	local pr_number="$1"
 	local do_switch="${2:-yes}"
-	[[ -z $branch ]] && exit 0
-
-	# The PR's number for the skill invocation, from who knows it (apex), or looked up
-	local pr_number=${${(M)_spawn_env:#CODING_AGENT_PR=*}#*=}
-	if [[ -z $pr_number ]] && ! pr_number=$(_pr_of_branch "$branch" number); then
-		print -r -- "Error: Could not find PR for branch '$branch'"
-		sleep 1
-		exit 1
-	fi
-
-	# Find or create worktree
-	local existing=$(delta_worktree_of_branch "$branch")
-
-	local selected
-	if [[ -n $existing ]]; then
-		selected="$existing"
-	else
-		local made=$(_gwt_branch "$branch")
-		gwta "$branch"
-		selected=$(delta_worktree_of_branch "$made")
-		if [[ -z $selected ]]; then
-			echo "Error: Failed to find newly created worktree"
-			exit 1
-		fi
-	fi
+	_pr_worktree "$pr_number" || { _refused; return 1 }
+	local selected=$_pr_wt
+	[[ -z $_APEX_SPAWN ]] || delta_unattended_ok "$selected" || return 1
 
 	local tmux_running=$(pgrep tmux)
 	# One call says whether the session is new: a second start at the same time
@@ -1315,20 +1351,19 @@ _open_pr_review() {
 }
 
 _open_all_pr_reviews() {
-	local -a branches=()
+	local -a numbers=()
 	while IFS=$'\t' read -r key _; do
 		[[ $key == pr:* ]] || continue
-		branches+=("${key#pr:}")
+		numbers+=("${key#pr:}")
 	done < <(_list_prs_ready)
 
-	[[ ${#branches} -eq 0 ]] && return
-
+	local number first=""
 	# Create all sessions in the background first
-	for branch in "${branches[@]}"; do
-		_open_pr_review "$branch" no-switch
+	for number in "${numbers[@]}"; do
+		_open_pr_review "$number" no-switch && first=${first:-$number}
 	done
 	# Then switch to the first one
-	_open_pr_review "${branches[1]}" yes
+	[[ -z $first ]] || _open_pr_review "$first" yes
 }
 
 # _open_pr_of_issue <issue url> — "number<TAB>branch<TAB>branch to show<TAB>title"
@@ -1393,6 +1428,7 @@ _open_issue() {
 		selected="$existing"
 		is_new_worktree=0
 		print -r -- "Reusing existing worktree: $selected"
+		[[ -z $_APEX_SPAWN ]] || delta_unattended_ok "$selected" || return 1
 	else
 		# Before creating a new branch, check if this issue already has an open PR
 		local linked_pr_data
@@ -1418,7 +1454,7 @@ _open_issue() {
 			else
 				print -r -- "$notice"
 				if _confirm "Open the existing PR branch ($pr_shown) instead?"; then
-					_open_pr "$pr_branch"
+					_open_pr "$pr_num"
 					return
 				fi
 			fi
@@ -1517,10 +1553,10 @@ case "${1:-}" in
 	--spawn-pr-review)
 		_APEX_SPAWN=1
 		shift
-		_fl_branch="$1"; _fl_switch="${2:-no-switch}"
+		_fl_pr="$1"; _fl_switch="${2:-no-switch}"
 		(( $# > 2 )) && shift 2 || shift $#
 		_spawn_env=("$@")
-		_open_pr_review "$_fl_branch" "$_fl_switch"
+		_open_pr_review "$_fl_pr" "$_fl_switch"
 		exit ;;
 	--delete-session) _delete_session "$2";        exit ;;
 	--delete-wt)      _delete_wt "$2";             exit ;;

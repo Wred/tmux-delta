@@ -615,6 +615,65 @@ export DEV_EDITOR="hunk diff --watch"
 | `ctrl-o` | Open in browser (on a headless/SSH host: shows a clickable link and copies it via OSC 52) |
 | `ctrl-x` | Delete session / worktree / root repo (see `session_delete` below for the rules) |
 
+### Pull requests from another repository
+
+This is about each PR whose branch is not in the repository that your `origin` is. In
+most cases that is a PR from a fork. If your `origin` is your own fork and `gh` lists
+the PRs of its `upstream`, a PR from a branch of `upstream` is one too.
+
+The picker opens such a PR at its head commit, in a branch `fork-pr-<number>` and a
+folder `<repo>-fork-pr-<number>`, whether it is from a fork or not. If it can't, it
+says why and opens nothing. `git pull` there gets the PR's new commits. A plain `git push`
+fails, so it can't put the branch into your repo by accident. Opening the PR again
+finds the same worktree. If the PR has moved on since, the picker says so and changes
+nothing.
+
+Somebody else wrote what is in that folder, so nothing of it runs because you open it:
+
+- **Git hooks, `core.fsmonitor` and filters are off in that worktree**, yours too.
+  With a relative `core.hooksPath`, as husky sets it, or a relative filter command,
+  git would run the fork's files, even on `git status`. Git LFS stays on, but its
+  files are pointers until you run `git lfs pull`.
+- **direnv doesn't load its `.envrc` and `.env` files**, in subfolders too, also where
+  your `direnv.toml` whitelists the folder. Each of them is blocked with `direnv deny`,
+  and `direnv allow` turns one on, until you open the PR again. tmux-delta itself
+  never runs direnv there. Your main worktree's `.envrc` is not copied. The PR is not
+  opened if it has more than 100 such files, or if your direnv is older than 2.33 and
+  the folder is whitelisted, as such a direnv can't block them.
+- **The editor and the agent start only after you say yes** in the new session. With a
+  main repository that you trust, Claude Code runs hooks and codex starts MCP servers
+  from the fork without asking, and opencode loads its plugins and MCP servers in any
+  folder.
+- **apex starts no agent there**, as nobody is asked: `tmux-apex.sh spawn` and
+  `recover` refuse such a PR and such a worktree, whatever branch is checked out in it.
+
+The last two, and that tmux-delta doesn't run direnv, also count in a repository inside
+the worktree, such as a submodule that you fetch. They count as well where tmux-delta
+can't find out whose folder it is, for example in the worktrees of a repository that
+you have moved. `git worktree repair` in the repository puts that right.
+
+Look at the changes before you say yes, on the PR's page or with
+`git diff --no-ext-diff --no-textconv <base branch>...`.
+
+What is not covered:
+
+- **Commands for diffs in your git config are not off**: `diff.external`, and
+  `diff.<name>.command` and `textconv`. With a relative path, a plain `git diff` or
+  `git log -p` can run the fork's file. The two options above prevent that.
+- **Files for direnv that come later.** In a whitelisted folder, an `.envrc` that `git
+  pull` brings loads until you open the PR again. After `git worktree move`, all of them
+  do, as `direnv deny` goes by the path.
+- **A repository inside the worktree.** Its hooks are its own, and your shell can load an
+  `.envrc` from it in a whitelisted folder.
+- **What you run there yourself**, and all that happens after your yes: an agent reads
+  the fork's `AGENTS.md` or `CLAUDE.md` and can run its code.
+- **Other programs that your shell starts for a folder**, such as mise.
+
+A PR from a branch of your `origin` opens in that branch, as a branch of yours, with
+none of the above. If you don't have the branch yet, it is fetched and made at the PR's
+head commit, and if that fails, nothing is opened. A branch or a worktree that you have
+already is left as it is. If it doesn't have the PR's head commit, the picker says so.
+
 ### Preset (opt-in)
 
 tmux-delta is built for many sessions, one per worktree or agent, and that is
