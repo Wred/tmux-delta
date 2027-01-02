@@ -4,7 +4,8 @@
 # Picks up CODING_AGENT_ISSUE / CODING_AGENT_PR and CODING_AGENT_MODE
 # from tmux session env vars to drive the agent.
 #
-# Idempotent — does nothing if the window already has multiple panes.
+# Idempotent — does nothing if the window already has multiple panes, except in
+# the first pane of a session just made, which gets its layout all the same.
 # Called via send-keys from the picker after session creation.
 #
 # Requires: direnv, nvim
