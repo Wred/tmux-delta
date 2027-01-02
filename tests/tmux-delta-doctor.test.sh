@@ -26,7 +26,8 @@ fresh() {
 	for t in zsh fzf git jq kubectl direnv nvim; do stub $t 'echo "$0"'; done
 	stub gh 'exit ${GH_RC:-0}'
 	stub node 'echo v22.3.0'
-	for t in claude pi codex opencode; do stub $t "echo $t-1.2.3"; done
+	for t in claude pi codex; do stub $t "echo $t-1.2.3"; done
+	stub opencode 'echo "opencode v2.7.0"'
 	stub tmux 'echo "$*" >> "$TLOG"
 case "$1" in
 	-V) echo "tmux ${TVER:-3.6a}" ;;
@@ -113,6 +114,14 @@ quiet "CODING_AGENT=claude does not need pi" "pi" CODING_AGENT=claude
 rm "$D/bin/claude"
 expect "CODING_AGENT=claude, missing" 0 warn "dev layout will launch claude" CODING_AGENT=claude
 expect "CODING_AGENT with args checks the command" 0 warn "launch claude" CODING_AGENT="claude --foo"
+
+print "opencode version"
+fresh
+expect "2.x is fine" 0 ok "opencode opencode v2.7.0"
+stub opencode 'echo 1.18.3'
+expect "1.x is not supported" 0 warn "opencode 1.18.3 is not supported (2.x is)"
+stub opencode 'echo dev'
+expect "an unreadable version says nothing" 0 ok "opencode dev"
 
 print "node for pi"
 fresh

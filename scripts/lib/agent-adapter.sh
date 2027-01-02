@@ -29,6 +29,9 @@
 # `agent_argv_fresh` in that case: the same invocation without the resume flags,
 # used if the resume attempt exits non-zero.
 #
+# An adapter that cannot make the launch it was asked for puts the reason, line by
+# line, in `agent_refusal`; the agent is then not started.
+#
 # DELTA_AGENT_MANAGED marks a launch made by the apex manager rather than by a
 # human. Such a launch must carry a task (DELTA_AGENT_PROMPT) or a conversation
 # to resume (DELTA_AGENT_RESUME); delta_agent_exec refuses it otherwise instead
@@ -118,10 +121,14 @@ delta_agent_exec() {
 		return 78
 	fi
 
-	typeset -ga agent_argv=() agent_argv_fresh=()
+	typeset -ga agent_argv=() agent_argv_fresh=() agent_refusal=()
 	unset agent_argv_fresh_set agent_resume_id_honored
 	source "$lib"
-	delta_agent_argv
+	delta_agent_argv || true
+	if (( ${#agent_refusal} )); then
+		_delta_agent_refuse "delta_agent_exec: not starting '${agent}'." "  ${^agent_refusal[@]}"
+		return 78
+	fi
 
 	# DELTA_AGENT_RESUME names one specific conversation, and only an adapter
 	# that actually reads it can honour that. The others resume "whatever ran

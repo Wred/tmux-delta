@@ -41,12 +41,13 @@ case "$1" in
 		case "$*" in
 			*'#S'*) print -r -- "mgr" ;;
 			*@apex_wake_mode*) ;;
-			*)      print -r -- node ;;
+			*)      print -r -- "${PANE_CMD:-node}" ;;
 		esac ;;
 	show-option)
 		case "$*" in
 			*@apex_native_delivery*) print -r -- "${NATIVE_PID:-}" ;;
 			*@apex_waiter*)          print -r -- "${WAITER_PID:-}" ;;
+			*@opencode_session*)     print -r -- "${CHAT-ses_1}" ;;
 			*@apex_session*)         print -r -- mgr ;;
 			*"-t %5 "*@apex_role*)   print -r -- worker ;;
 			*@apex_role*)            print -r -- manager ;;
@@ -59,7 +60,7 @@ esac
 exit 0
 STUB
 chmod +x "$BIN/tmux"
-# A stub opencode so a `run -s` fallback is visible rather than executed.
+# A stub opencode: whatever is run through it is visible rather than executed.
 print -r -- '#!/usr/bin/env zsh
 print -r -- "$*" >> "$RUN_LOG"' > "$BIN/opencode"
 chmod +x "$BIN/opencode"
@@ -72,8 +73,6 @@ MGR=mgr M='w:%5'
 INBOX=$(apex_inbox_file "$MGR" "$M")
 typeset -i cases=0
 reset() {
-	# Its own run log: `opencode run` is backgrounded, so a case's line may
-	# arrive during the next one.
 	export RUN_LOG="$TMPROOT/run.$(( ++cases ))"
 	rm -rf "$(apex_dir "$MGR")"; apex_init_dirs "$MGR"; : > "$KEYS_LOG"
 	: > "$RUN_LOG"
@@ -135,15 +134,8 @@ eq "…and is never typed" "" "$(keys)"
 
 # ── send to an opencode member ───────────────────────────────────────
 print "\nsend to an opencode member"
-_opencode_session_for() { print -r -- ses_1 }
-# `run -s` is backgrounded; give it a moment to log.
+# Something in the background may still be about to log.
 run_log() { sleep 0.3; cat "$RUN_LOG" }
-# For a line that must appear: wait for it, however loaded the machine is.
-run_log_line() {
-	local i
-	for i in {1..100}; do [[ -s $RUN_LOG ]] && break; sleep 0.1; done
-	cat "$RUN_LOG"
-}
 
 reset opencode
 out=$(_cmd_send "$M" "fix the tests" 2>&1)
@@ -152,12 +144,30 @@ eq "…never typed" "" "$(keys)"
 eq "…and never sent through opencode run" "" "$(run_log)"
 contains "…and the channel is the inbox" "inbox: opencode" "$out"
 
+# Its plugin leaves the inbox unread while the pane has no conversation of its own.
 reset opencode
-NATIVE_PID= _deliver "$M" mgr "hello" || true
-eq "a non-advertising opencode member still uses run -s" "run -s ses_1 -c [apex from:mgr] hello" "$(run_log_line)"
+out=$(CHAT= _cmd_send "$M" "hello" 2>&1)
+contains "send says that it is not delivered to a pane without a conversation" "NOT DELIVERED: the opencode there has no conversation of its own" "$out"
+contains "…and that it is not to be repeated" "do not send it again" "$out"
+eq "…as it is stored" "[apex from:mgr] hello" "$(jq -r .text "$INBOX")"
+
+# Its plugin is not loaded. Typed text could answer a permission dialog there, and
+# `opencode run` is not for a conversation that a TUI has open.
+reset opencode
+rc=0; out=$(unsetopt err_return; NATIVE_PID= _cmd_send "$M" "hello" 2>&1) || rc=$?
+(( rc )) && ok "send to an opencode member whose plugin is not loaded fails" || bad "send to an opencode member whose plugin is not loaded fails" "$out"
+contains "…and says so" "has not loaded tmux-delta's plugin" "$out"
+contains "…and that nothing arrived" "nothing was typed" "$out"
 [[ ! -e $INBOX ]] && ok "…and gets no inbox" || bad "…and gets no inbox" "inbox exists"
 eq "…and is not typed into" "" "$(keys)"
-contains "…whose channel is still native, not inbox" "native: opencode" "$(NATIVE_PID= _cmd_send "$M" "x" 2>&1)"
+eq "…and nothing goes through opencode run" "" "$(run_log)"
+rc=0; NATIVE_PID= _pair_relay "$MGR" "$M" "PAIRED REVIEW round 1" >/dev/null 2>&1 || rc=$?
+(( rc )) && ok "…and a pair relay does not count as delivered" || bad "…and a pair relay does not count as delivered" "rc=0"
+contains "…with the same reason" "has not loaded tmux-delta's plugin" "$_PAIR_RELAY_WHY"
+
+reset opencode
+rc=0; NATIVE_PID= PANE_CMD=zsh _deliver "$M" mgr "hello" 2>/dev/null || rc=$?
+eq "one whose opencode has exited is reported as that" 3 "$rc"
 
 reset opencode
 mkdir -p "${INBOX:h}"; chmod 500 "${INBOX:h}"

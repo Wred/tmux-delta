@@ -5,6 +5,18 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **opencode 2.x is supported, and 1.x no longer is.** With 2.x the plugin did not load,
+  so there was no pill, and apex messages did not reach the open conversation. Now they
+  do, also with several opencode panes open, and an opencode manager gets its pings
+  without typing, by `@apex_wake_mode`. The installer replaces the old link; restart an
+  opencode that does not show a pill after that.
+- `spawn --agent opencode` works with opencode 2.x, which has no `--model`. A model
+  that opencode does not have is refused in the pane, instead of leaving a worker that
+  never starts.
+- `send` to an opencode whose plugin is not loaded fails and says so, and nothing is
+  typed there. `tmux-apex.sh doctor` names the panes where it is loaded and where it is
+  not, and both doctors say when opencode is too old. `send` and `tmux-apex.sh doctor`
+  also say when a pane has no conversation of its own, and so leaves its messages unread.
 - **Turning apex mode on in a repo for the first time now shows its settings and
   asks you to accept them**, in a tmux popup when an agent turns it on.
   Auto-merge and auto-reap are preselected, and count only once you type `accept`;

@@ -77,7 +77,11 @@ _need optional $editor "the dev layout's editor pane (DEV_EDITOR, default nvim)"
 for a in claude pi codex opencode; do
 	if _have $a; then
 		words=("${(@f)$($a --version 2>&1 </dev/null)}")
-		_ok "$a ${words[1]:-(version unknown)}"
+		if [[ $a == opencode ]] && _too_old "$words[1]" 2 0; then
+			_warn "opencode ${words[1]##opencode } is not supported (2.x is) — without it: no pill and no apex delivery there. fix: opencode upgrade"
+		else
+			_ok "$a ${words[1]:-(version unknown)}"
+		fi
 	else
 		_note "$a not installed"
 	fi
