@@ -77,14 +77,17 @@ EOF
 # request is found as the real gh does it: `pr view` takes digits for a number, and
 # leaves out forks when it goes by a branch; `pr list --head` does neither, and
 # stops at 30 if it gets no limit.
-export ON_GH=$T/gh
+export ON_GH=$T/gh GH_REFUSE=${SCRIPTS:h}/tests/lib/gh-refuse
 cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env zsh
 print -r -- "${(qq)@}" >>"$ON_GH.log"
+"$GH_REFUSE" "$@" || exit 1
 pick=.
 case "$*" in
 	'auth status'*) exit 0 ;;
-	*linkedPullRequests*) f=linked ;;
+	'api graphql'*)
+		[[ ! -f $ON_GH/linked-fails ]] || { print -u2 'gh: something went wrong'; exit 1 }
+		f=linked ;;
 	'issue list'*) f=issues ;;
 	'issue view'*) f=issue ;;
 	'pr list'*)
@@ -185,7 +188,7 @@ jq -n --arg t "$TITLE" --arg b "$BRANCH" --arg a "$AUTHOR" '
 	  statusCheckRollup:[{__typename:"StatusContext", state:"SUCCESS"}], mergedAt:null},
 	 {number:42, title:"plain", headRefName:"plain", author:{login:"me"}, isDraft:false, reviewDecision:"",
 	  statusCheckRollup:[{__typename:"StatusContext", state:"SUCCESS"}], mergedAt:null}]' >"$T/gh/prs"
-jq '.[0]' "$T/gh/issues" >"$T/gh/issue"
+jq '.[0] + {url:"https://x/o/r/issues/7"}' "$T/gh/issues" >"$T/gh/issue"
 jq '.[0] + {url:"https://x/41", state:"OPEN"}' "$T/gh/prs" >"$T/gh/pr"
 C1_BRANCH="seq${C1}31m"
 jq --arg c1 "$C1_BRANCH" '
@@ -196,7 +199,14 @@ jq --arg c1 "$C1_BRANCH" '
 	   (pr(48; "forked"), pr(52; "old"), pr(53; "main"), (range(100; 140) as $n | pr($n; "patch"))
 	    | .isCrossRepository = true), pr(60; "patch")]
 	' "$T/gh/prs" >"$T/gh/all"
-print '{"linkedPullRequests":[]}' >"$T/gh/linked"
+# linked <jq list of the PRs that close the issue>
+linked() {
+	jq -n --arg t "$TITLE" --arg b "$BRANCH" '
+		def pr(n; b): {number:n, title:$t, headRefName:b, state:"OPEN", isCrossRepository:false,
+			repository:{nameWithOwner:"o/r"}};
+		{data:{repository:{issue:{closedByPullRequestsReferences:{nodes:('"$1"')}}}}}' >"$T/gh/linked"
+}
+linked '[]'
 
 # ─── the lists ────────────────────────────────────────────────────────────────
 print "a title in the picker's lists"
@@ -210,16 +220,28 @@ for list key in --list-issues issue:7 --list-prs "pr:$BRANCH" --list-prs-ready "
 done
 
 print "\nan issue's own pull request is offered"
-jq -n --arg t "$TITLE" --arg b "$BRANCH" \
-	'{linkedPullRequests:[{number:41, title:$t, headRefName:$b, state:"OPEN"}]}' >"$T/gh/linked"
+linked '[pr(48; "forked") + {isCrossRepository:true},
+	pr(44; "elsewhere") + {repository:{nameWithOwner:"o/other"}},
+	pr(50; "old") + {state:"MERGED"},
+	pr(41; $b)]'
+: >"$T/gh.log"
 out=$(picker --spawn-issue 7 autonomous no-switch "X_OUTSIDE=a;")
 has "under its branch" "Open the existing PR branch ($BRANCH) instead?" "$out"
 eq "its title is fit to print" "$'" "${$(controls "$out")%\'}"
 ISSUE_S=${(M)${(f)"$(tmux list-sessions -F '#{session_name}')"}:#*-issue-7}
 has "its own branch is named after its title" "-fix-it-and-n-so-hit-a" "$ISSUE_S"
 eq "what a spawn sets is set whole" "X_OUTSIDE=a;" "$(tmux show-environment -t "=$ISSUE_S:" X_OUTSIDE 2>&1)"
+has "asked of the host and repo that gh named" "'--hostname' 'x' '-f' 'owner=o' '-f' 'name=r' '-F' 'number=7'" "$(<"$T/gh.log")"
 tmux kill-session -t "=$ISSUE_S"
-print '{"linkedPullRequests":[]}' >"$T/gh/linked"
+
+print "\nwhen gh cannot say whether there is one"
+: >"$T/gh/linked-fails"
+out=$(picker --spawn-issue 8 autonomous no-switch)
+has "its reason is shown" "gh: something went wrong" "$out"
+has "and what could not be done" "Could not check issue #8 for an open PR" "$out"
+rm -f "${T:?}/gh/linked-fails"
+tmux kill-session -t "=${ISSUE_S%-7}-8"
+linked '[]'
 
 print "\ntmux-issue.sh"
 : >"$T/fzf-out"

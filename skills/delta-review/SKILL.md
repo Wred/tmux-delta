@@ -41,14 +41,15 @@ reviewer.
 ## 1. Gather
 
 ```bash
-gh pr view N --json number,title,body,author,baseRefName,headRefName,headRefOid,isDraft,files,commits,closingIssuesReferences
+gh pr view N --json number,title,body,author,baseRefName,headRefName,headRefOid,isDraft,files,commits
 gh pr diff N
 gh pr checks N
-gh pr view N --comments
+gh pr view N --json comments,reviews
 gh api repos/{owner}/{repo}/pulls/N/comments
 ```
 
-Read each linked issue (`gh issue view M --json title,body,comments`). Its
+Read each linked issue (`gh issue view M --json title,body,comments`), the ones
+the PR's body says it closes among them. Its
 acceptance criteria are the bar you review against.
 
 Read code at the PR head. Fetch it with `git fetch origin <headRefName>`. If

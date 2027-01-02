@@ -89,11 +89,12 @@ case "$*" in
 esac
 exit 0
 EOF
+export GH_REFUSE="${SCRIPTS:h}/tests/lib/gh-refuse"
 cat > "$BIN/gh" <<'EOF'
 #!/bin/sh
+"$GH_REFUSE" "$@" || exit 1
 case "$*" in
 	"pr view --json"*) echo '{"number":108,"state":"OPEN","isDraft":true,"title":"t"}' ;;
-	"pr checks"*) echo '[]' ;;
 	*) exit 1 ;;
 esac
 EOF
@@ -138,6 +139,72 @@ eq "…and its pill" "$(jq -r '.icons' "$ENTRY")" "$(cat "$PILL" 2>/dev/null)"
 stub_gh_fail 'no pull requests found for branch "topic"'
 PATH="$BIN:$PATH" bash "$SCRIPTS/tmux-pr-status-refresh.sh" >/dev/null 2>&1
 eq "gh saying there is no PR does replace it" null "$(jq '.pr_number' "$ENTRY")"
+
+print "\nCI status"
+
+# run <name> <status> [conclusion] [startedAt] [workflow]
+run() {
+	jq -cn --arg n "$1" --arg s "$2" --arg c "${3:-}" --arg t "${4:-2026-01-01T00:00:00Z}" --arg w "${5:-w}" \
+		'{__typename:"CheckRun", name:$n, status:$s, conclusion:$c, startedAt:$t, workflowName:$w}'
+}
+context() { jq -cn --arg s "$1" '{__typename:"StatusContext", context:"ci/x", state:$s}' }
+cat > "$BIN/gh" <<'EOF'
+#!/bin/sh
+"$GH_REFUSE" "$@" || exit 1
+case "$*" in
+	"pr view --json"*statusCheckRollup*)
+		[ -z "$NO_CHECKS_ACCESS" ] || { echo 'GraphQL: Resource not accessible by personal access token' >&2; exit 1; }
+		cat "$PR_JSON" ;;
+	"pr view --json"*) echo '{"number":108,"state":"OPEN","isDraft":true,"title":"t"}' ;;
+	*) exit 1 ;;
+esac
+EOF
+export PR_JSON="$TMPROOT/pr.json"
+refresh() {
+	touch -t 202001010000 "$ENTRY"
+	PATH="$BIN:$PATH" bash "$SCRIPTS/tmux-pr-status-refresh.sh" >/dev/null 2>&1
+}
+# ci <desc> <status> <entry of the rollup>...
+ci() {
+	local desc=$1 want=$2; shift 2
+	print -r -- "{\"number\":108,\"state\":\"OPEN\",\"isDraft\":true,\"statusCheckRollup\":[${(j:,:)@}]}" >"$PR_JSON"
+	refresh
+	eq "$desc" "$want" "$(jq -r '.ci_status' "$ENTRY")"
+}
+
+ci "no checks" none
+for c in SUCCESS NEUTRAL SKIPPED; do ci "a run that ended $c" passing "$(run a COMPLETED $c)"; done
+for c in FAILURE CANCELLED TIMED_OUT ACTION_REQUIRED STARTUP_FAILURE; do
+	ci "a run that ended $c" failing "$(run a COMPLETED $c)"
+done
+ci "a run that ended STALE" pending "$(run a COMPLETED STALE)"
+for c in QUEUED IN_PROGRESS WAITING PENDING REQUESTED; do ci "a run that is $c" pending "$(run a $c)"; done
+ci "a status SUCCESS" passing "$(context SUCCESS)"
+for c in FAILURE ERROR; do ci "a status $c" failing "$(context $c)"; done
+for c in PENDING EXPECTED; do ci "a status $c" pending "$(context $c)"; done
+ci "one failure among others" failing "$(run a COMPLETED SUCCESS)" "$(run b IN_PROGRESS)" "$(context FAILURE)"
+ci "one unfinished among passes" pending "$(run a COMPLETED SUCCESS)" "$(context PENDING)"
+icons=$(jq -r '.icons' "$ENTRY")
+[[ $icons == *$'\xef\x80\x97'* ]] && ok "the pill has the CI icon" || bad "the pill has the CI icon" "${(qqqq)icons}"
+old=2026-01-01T00:00:00Z new=2026-01-02T00:00:00Z
+ci "a later run replaces a cancelled one" passing \
+	"$(run a COMPLETED CANCELLED $old)" "$(run a COMPLETED SUCCESS $new)"
+ci "one not started yet is the latest" pending \
+	"$(run a COMPLETED FAILURE $old)" "$(run a QUEUED '' 0001-01-01T00:00:00Z)"
+ci "the same name in another workflow does not replace it" failing \
+	"$(run a COMPLETED FAILURE $old v)" "$(run a COMPLETED SUCCESS $new w)"
+
+export NO_CHECKS_ACCESS=1
+pr_cache_write "$REPO" topic '{"pr_number":null,"icons":"","title":""}'
+refresh
+eq "a token that may not read checks still gets the PR" "108 none" "$(jq -r '"\(.pr_number) \(.ci_status)"' "$ENTRY")"
+unset NO_CHECKS_ACCESS
+
+print "\nthe stub refuses what gh 2.46.0 refuses"
+for call in "pr checks --json bucket" "issue view 1 --json linkedPullRequests"; do
+	"$GH_REFUSE" ${=call} 2>/dev/null
+	eq "$call" 1 $?
+done
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

@@ -1258,13 +1258,40 @@ _open_all_pr_reviews() {
 	_open_pr_review "${branches[1]}" yes
 }
 
+# _open_pr_of_issue <issue url> — "number<TAB>branch<TAB>title" of an open PR
+# that closes the issue and whose branch is in this repository, or nothing.
+# Through the API: no `gh issue view --json` field in gh 2.46 says it. The URL
+# names the host and repository that gh itself resolved.
+_open_pr_of_issue() {
+	[[ $1 =~ '^https?://([^/]+)/([^/]+)/([^/]+)/issues/([0-9]+)$' ]] || {
+		print -ru2 -- "gh gave no issue URL"
+		return 1
+	}
+	local host=$match[1] owner=$match[2] name=$match[3] number=$match[4] out
+	out=$(gh api graphql --hostname "$host" -f owner="$owner" -f name="$name" -F number="$number" -f query='
+		query($owner: String!, $name: String!, $number: Int!) {
+			repository(owner: $owner, name: $name) {
+				issue(number: $number) {
+					closedByPullRequestsReferences(first: 100) {
+						nodes { number title headRefName state isCrossRepository repository { nameWithOwner } }
+					}
+				}
+			}
+		}') || return 1
+	print -r -- "$out" | jq -r --arg repo "$owner/$name" "$DELTA_JQ_CLEAN"'
+		[.data.repository.issue.closedByPullRequestsReferences.nodes[]
+		 | select(.state == "OPEN" and (.isCrossRepository | not)
+			and (.repository.nameWithOwner | ascii_downcase) == ($repo | ascii_downcase))]
+		| first // empty | "\(.number)\t\(.headRefName)\t\(.title | clean)"'
+}
+
 _open_issue() {
 	local issue_number="$1" mode="$2"
 	local do_switch="${3:-switch}"
 	[[ $do_switch == yes ]] && do_switch=switch
 	[[ ! $issue_number =~ ^[0-9]+$ ]] && exit 0
 
-	local issue_json=$(gh issue view "$issue_number" --json title 2>/dev/null)
+	local issue_json=$(gh issue view "$issue_number" --json title,url 2>/dev/null)
 	if [[ -z $issue_json ]]; then
 		echo "Error: Failed to fetch issue #$issue_number"
 		exit 1
@@ -1296,9 +1323,15 @@ _open_issue() {
 	else
 		# Before creating a new branch, check if this issue already has an open PR
 		local linked_pr_data
-		linked_pr_data=$(gh issue view "$issue_number" --json linkedPullRequests 2>/dev/null | \
-			jq -r "$DELTA_JQ_CLEAN"'.linkedPullRequests[] | select(.state == "OPEN") | "\(.number)\t\(.headRefName)\t\(.title | clean)"' | \
-			head -1)
+		if ! linked_pr_data=$(_open_pr_of_issue "$(print -r -- "$issue_json" | jq -r '.url // ""')"); then
+			# gh has said why. The popup closes with this script, so wait there.
+			print -r -- "⚠  Could not check issue #$issue_number for an open PR."
+			if [[ -t 0 && -z $_APEX_SPAWN ]]; then
+				print -rn -- "   press any key to make a new branch "
+				read -k 1
+				print
+			fi
+		fi
 		if [[ -n $linked_pr_data ]]; then
 			local pr_num=${linked_pr_data%%$'\t'*}
 			local pr_rest=${linked_pr_data#*$'\t'}

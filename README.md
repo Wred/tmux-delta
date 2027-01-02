@@ -24,7 +24,7 @@ A tmux plugin providing a unified session/worktree/issue/PR picker and a dynamic
 
 **Soft (features degrade gracefully when absent):**
 - [catppuccin/tmux](https://github.com/catppuccin/tmux) v2 — when present, tmux-delta auto-detects it (any load order, any flavor) and matches its active palette exactly; when absent, tmux-delta uses its own built-in palette (Catppuccin Mocha-equivalent by default, fully configurable — see Configuration below)
-- `gh` — GitHub CLI (issues, PRs, browser open)
+- `gh` — GitHub CLI (issues, PRs, browser open), 2.46 or newer (the oldest tested; Ubuntu packages it)
 - `kubectl` — Kubernetes context pill
 - `direnv` — per-directory KUBECONFIG support (kube pill falls back to global config)
 - `nvim` — dev layout left pane
@@ -457,7 +457,7 @@ tmux-delta-doctor.sh
 ```
 
 Reports, one line per check (`ok`, `warn`, `MISSING`, `note`), the required
-tools (tmux ≥ 3.6, zsh, fzf, git, jq), `gh` and whether it is logged in, the
+tools (tmux ≥ 3.6, zsh, fzf, git, jq), `gh`, whether it is logged in and 2.46 or newer, the
 optional ones (kubectl, direnv, your editor), which of claude / pi / codex /
 opencode are installed and whether the one the dev layout will launch is
 (pi also needs Node ≥ 22, and opencode has to be 2.x), and the tmux settings tmux-delta relies on:

@@ -399,11 +399,14 @@ has "as does the first" "exit 0" "$(<$T/rival)"
 eq "both switch to the one session" "$WT $WT" "$(switched)"
 eq "which is one" "race-thing-issue-7 " "$(names)"
 
+export GH_REFUSE=${SCRIPTS:h}/tests/lib/gh-refuse
 cat >"$T/bin/gh" <<'EOF'
 #!/bin/sh
+"$GH_REFUSE" "$@" || exit 1
 case "$*" in
 	*"pr list"*number*) echo 7 ;;
-	*"issue view"*) echo '{"title":"thing"}' ;;
+	*"issue view"*) echo '{"title":"thing","url":"https://x/o/r/issues/7"}' ;;
+	"api graphql"*) echo '{"data":{"repository":{"issue":{"closedByPullRequestsReferences":{"nodes":[]}}}}}' ;;
 	*) exit 1 ;;
 esac
 EOF

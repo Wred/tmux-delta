@@ -5,6 +5,12 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **With the `gh` that Ubuntu packages (2.46), the PR pill has its CI icon again.**
+  A cancelled check now shows as failed.
+- **The picker asks about an issue's existing PR.** It looked for it in a way that
+  no tested `gh` answers (2.46, 2.108), so it made a second branch without asking.
+  The agent prompts and the review skill no longer use `gh` commands that 2.46
+  fails on. `doctor` warns about an older `gh`.
 - **apex no longer types into a pane that is in copy mode, or in the tree of
   `choose-tree`.** A `send` there could wait for ever, or report success while
   nothing arrived, and its letters acted on the mode. It is now refused with the
