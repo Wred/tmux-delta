@@ -77,6 +77,7 @@ self_dir=$(dirname "$(readlink -f "$0")")
 # conversation in the payload decides which pane this is for, and when it does not,
 # nothing happens: not even a look at which events are pending.
 . "$self_dir/lib/agent-session.sh"
+. "$self_dir/lib/tmux-literal.sh"
 codex_caller=$(delta_codex_caller)
 case "$codex_caller" in nested | sandboxed) exit 0 ;; esac
 
@@ -127,7 +128,7 @@ case "$event" in
 		;;
 esac
 
-[ "$(tmux show-option -t "$session" -qv @apex_role 2>/dev/null)" = manager ] || exit 0
+[ "$(tmux show-option -t "$(delta_tmux_arg "$session")" -qv @apex_role 2>/dev/null)" = manager ] || exit 0
 
 # From here on this session is a manager, so a misconfiguration is worth
 # saying out loud. Print to stdout as well as stderr: an exit-0 hook's stderr

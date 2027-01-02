@@ -402,7 +402,7 @@ eq "which is one" "race-thing-issue-7 " "$(names)"
 cat >"$T/bin/gh" <<'EOF'
 #!/bin/sh
 case "$*" in
-	*"pr view"*) echo 7 ;;
+	*"pr list"*number*) echo 7 ;;
 	*"issue view"*) echo '{"title":"thing"}' ;;
 	*) exit 1 ;;
 esac

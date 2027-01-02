@@ -67,6 +67,8 @@ set -u
 
 [ -z "${TMUX:-}" ] && exit 0
 
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tmux-literal.sh"
+
 # Nerd Font Material Design icons (supplementary PUA, 4-byte UTF-8)
 ICON_IDLE='󰚩'         # U+F06A9 nf-md-robot — idle, selected pill (filled)
 ICON_IDLE_OUTLINE='󱙺' # U+F167A nf-md-robot_outline — idle, unselected pill
@@ -159,7 +161,8 @@ _is_dead_shell() {
 # icons_for <session> — prints the filled icon string, a TAB, then the outline
 # icon string for one session. Either may be empty.
 icons_for() {
-	local session="$1" line pane role present working attention cmd
+	local session line pane role present working attention cmd
+	session=$(delta_tmux_arg "$1")
 	local icons="" outline="" shown=0 extra=0 extra_state=idle pruned=0
 
 	while IFS='|' read -r pane role present working attention cmd; do
@@ -261,9 +264,10 @@ icons_for() {
 # refresh <session> — recompute and store, writing only on change so tmux
 # doesn't repaint the whole status line on every hook tick.
 refresh() {
-	local session="$1" both icons outline prev prev_outline
-	[ -n "$session" ] || return 0
-	both=$(icons_for "$session")
+	local session both icons outline prev prev_outline
+	[ -n "$1" ] || return 0
+	session=$(delta_tmux_arg "$1")
+	both=$(icons_for "$1")
 	icons="${both%%	*}"
 	outline="${both#*	}"
 	prev=$(tmux show-option -t "$session" -qv @agent_icons 2>/dev/null || true)
@@ -279,8 +283,9 @@ refresh() {
 # session's *current* window only: attention is per-agent now, and an agent
 # blocked in a window the user hasn't looked at has not been seen.
 ack() {
-	local session="$1" pane
-	[ -n "$session" ] || return 0
+	local session pane
+	[ -n "$1" ] || return 0
+	session=$(delta_tmux_arg "$1")
 	tmux set-option -u -t "$session" @agent_needs_attention 2>/dev/null || true
 	while read -r pane; do
 		[ -n "$pane" ] || continue
