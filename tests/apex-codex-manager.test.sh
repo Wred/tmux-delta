@@ -59,7 +59,8 @@ case "$1" in
 			*@opencode_session*) print -r -- "${CHAT:-}" ;;
 		esac ;;
 	send-keys)    shift; print -r -- "$*" >> "$LOG/keys" ;;
-	load-buffer)  print -r -- "paste -- $(cat)" >> "$LOG/keys" ;;
+	# A paste, which tmux's guard finds in no mode.
+	load-buffer)  print -r -- "paste -- $(cat)" >> "$LOG/keys"; print pasted ;;
 	# tmux's guard on the Enter, which finds the cursor where it was.
 	if-shell)     print -r -- "-t $4 Enter" >> "$LOG/keys"; print sent ;;
 esac

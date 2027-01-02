@@ -687,7 +687,9 @@ _codex_input() {
 
 # _codex_look <pane> — what a codex pane shows, for the watcher:
 #   codex_box    1 when its input box is on screen, has the keyboard and belongs to
-#                a conversation
+#                a conversation, and the pane is in no tmux mode
+#   codex_in_mode  1 when the pane is in one, as copy mode: tmux then pastes without
+#                the brackets that codex's questions ignore, and keeps the Enter
 #   codex_starting  1 when the box is there before that (_codex_session_shown)
 #   codex_at     "<pane id> <cursor column> <cursor row>" of a box that has the
 #                keyboard, for _codex_enter
@@ -698,16 +700,18 @@ _codex_input() {
 _codex_look() {
 	setopt localoptions extendedglob
 	typeset -g codex_box="" codex_starting="" codex_draft="" codex_turn="" codex_at=""
+	typeset -g codex_in_mode=""
 	local cap cursor line REPLY
 	# In one call, so that the cursor belongs to the screen.
 	cap=$(tmux capture-pane -e -p -t "$1" \; \
-		display-message -p -t "$1" '#{cursor_flag} #{cursor_y} #{cursor_x} #{pane_id}' 2>/dev/null) || return 0
+		display-message -p -t "$1" '#{cursor_flag} #{cursor_y} #{cursor_x} #{pane_id} #{pane_in_mode}' 2>/dev/null) || return 0
 	local -a at=(${=cap##*$'\n'})
 	cap=${cap%$'\n'*}
+	[[ ${at[5]:-} != <1-> ]] || codex_in_mode=1
 	cursor=0
 	[[ ${at[1]:-} != 1 || ${at[2]:-} != <-> ]] || cursor=$(( at[2] + 1 ))
 	_codex_input "$cap" $cursor || return 0
-	(( ${#at} != 4 )) || codex_at="$at[4] $at[3] $at[2]"
+	(( ${#at} < 4 )) || codex_at="$at[4] $at[3] $at[2]"
 	codex_draft=$(_box_join)
 	local -a lines=("${(@f)cap}")
 	# Only an empty box: one with a draft is refused anyway, and in a very narrow
@@ -724,6 +728,8 @@ _codex_look() {
 		codex_turn=$REPLY
 		break
 	done
+	# Only now: the turn and the draft are still what they are.
+	[[ -z $codex_in_mode ]] || codex_box=""
 }
 
 # _codex_session_shown <what is below the box> — does it belong to a conversation?
@@ -1347,6 +1353,8 @@ _pane_may_be_codex() {
 	[[ $hints == *enter* && $hints == *esc* ]] && (( ${lines[(I)›*]} ))
 }
 
+typeset -g _APEX_IN_MODE="that pane is in copy mode or another tmux mode"
+
 # _pane_refuses <pane> [<agent>] — 0 when nothing may be typed into <pane> now,
 # with why in APEX_SEND_BLOCKED when there is more to say than "a dialog is open".
 #
@@ -1365,7 +1373,9 @@ _pane_refuses() {
 	[[ -z $codex_box ]] || return 1
 	local REPLY
 	# One look, so that a question that comes up now is not taken for another.
-	if _pane_codex_dialog "$1"; then
+	if [[ -n $codex_in_mode ]]; then
+		APEX_SEND_BLOCKED=$_APEX_IN_MODE
+	elif _pane_codex_dialog "$1"; then
 		if [[ $REPLY == "$_APEX_CODEX_TRUST" ]]; then
 			APEX_SEND_BLOCKED="codex is asking there whether to trust the folder"
 		else
@@ -1476,9 +1486,17 @@ _pane_activity_sig() {
 # In pieces, since a paste of more than 1000 characters shows as "[Pasted Content
 # 1517 chars]", which is not known as apex's own text. Without control characters,
 # one of which could end the paste early.
+#
+# In a tmux mode, as copy mode, tmux leaves the brackets out, so tmux itself checks
+# for one as it pastes. 0 pasted, 1 tmux failed, 2 a mode came up with some of the
+# text in the box, 3 it was there and nothing was pasted.
 _codex_paste() {
 	setopt localoptions extendedglob
-	local text=$2 buf="apex-$$-$RANDOM"
+	local text=$2 buf="apex-$$-$RANDOM" out to=$1
+	local -i pieces=0
+	# The pane's id, which can be quoted in a tmux command whatever the session is
+	# called.
+	[[ -z ${codex_at:-} ]] || to=${codex_at%% *}
 	# So that a piece ends between two characters. Where the locale counts bytes,
 	# no fewer than there are characters, a text this short is one piece anyway.
 	if (( ${#text} > 900 )); then
@@ -1489,12 +1507,18 @@ _codex_paste() {
 	text=${text//[[:cntrl:]]/ }
 	while [[ -n $text ]]; do
 		# One call to tmux: the idle send is not to get slower.
-		print -rn -- "${text[1,900]}" \
-			| tmux load-buffer -b $buf - \; paste-buffer -p -d -b $buf -t "$1" || {
-			# -d has not run, as when the pane is gone.
+		out=$(print -rn -- "${text[1,900]}" \
+			| tmux load-buffer -b $buf - \; if-shell -F -t "$to" '#{==:#{pane_in_mode},0}' \
+				"paste-buffer -p -d -b $buf -t $to ; display-message -p pasted" \
+				"display-message -p held") || out=failed
+		if [[ $out != pasted ]]; then
+			# -d has not run.
 			tmux delete-buffer -b $buf 2>/dev/null
-			return 1
-		}
+			[[ $out == held ]] || return 1
+			(( pieces )) && return 2
+			return 3
+		fi
+		(( pieces += 1 ))
 		text=${text[901,-1]}
 	done
 }
@@ -1509,7 +1533,8 @@ _pane_type() {
 }
 
 # _codex_enter <pane> — look, then Enter, only while the cursor is visible and
-# where that look saw it (codex_at). tmux checks that and sends the key in one go,
+# where that look saw it (codex_at), and the pane in no tmux mode, which would keep
+# the key. tmux checks that and sends the key in one go,
 # so nothing comes between. codex 0.180 hides the cursor at its questions at the
 # start and at approvals, and puts it elsewhere in a form's text field, so this
 # also holds for a screen that passed as a box. 0 sent, 1 tmux failed, 2 not sent.
@@ -1529,7 +1554,7 @@ _codex_enter() {
 		at=(${=codex_at})
 		(( ${#at} == 3 )) || continue
 		out=$(tmux if-shell -F -t "$at[1]" \
-			"#{&&:#{cursor_flag},#{&&:#{==:#{cursor_x},$at[2]},#{==:#{cursor_y},$at[3]}}}" \
+			"#{&&:#{==:#{pane_in_mode},0},#{&&:#{cursor_flag},#{&&:#{==:#{cursor_x},$at[2]},#{==:#{cursor_y},$at[3]}}}}" \
 			"send-keys -t $at[1] Enter ; display-message -p sent" \
 			"display-message -p held") || return 1
 		[[ $out != sent ]] || return 0
@@ -1599,7 +1624,7 @@ _send_to_pane() {
 	APEX_SEND_CLEARED=""
 	APEX_SEND_SPLICED=""
 	APEX_SEND_UNCONFIRMED=""
-	local codex_box="" codex_starting="" codex_draft="" codex_turn="" codex_at=""
+	local codex_box="" codex_starting="" codex_draft="" codex_turn="" codex_at="" codex_in_mode=""
 	if _pane_refuses "$pane" "$agent"; then
 		print -u2 "tmux-apex: pane $pane: ${APEX_SEND_BLOCKED:-a dialog is open}; not typing into it"
 		return 3
@@ -1650,7 +1675,17 @@ _send_to_pane() {
 		fi
 	fi
 
-	_pane_type "$pane" "$text" "$agent" || return 1
+	local typed=0
+	_pane_type "$pane" "$text" "$agent" || typed=$?
+	# Only _codex_paste says 2 or 3: a tmux mode came up since the look.
+	if [[ $agent == codex ]] && (( typed == 3 )); then
+		APEX_SEND_BLOCKED=$_APEX_IN_MODE
+		print -u2 "tmux-apex: pane $pane: $APEX_SEND_BLOCKED; not typing into it"
+		return 3
+	elif [[ $agent == codex ]] && (( typed == 2 )); then
+		return 2
+	fi
+	(( typed == 0 )) || return 1
 	sleep 0.2
 	_pane_enter "$pane" "$agent" || return $?
 
@@ -1746,7 +1781,11 @@ _send_to_pane() {
 		fi
 		# A dialog that replaced the box meanwhile reads as cleared.
 		_pane_refuses "$pane" "$agent" && return 2
-		_pane_type "$pane" "$text" "$agent" || return 1
+		typed=0
+		_pane_type "$pane" "$text" "$agent" || typed=$?
+		# The first try typed it, so a tmux mode here is not "nothing was typed".
+		[[ $agent != codex ]] || (( typed < 2 )) || return 2
+		(( typed == 0 )) || return 1
 		# Hazard 2 applies to the retype exactly as it does to the first
 		# send: without this gap every retry fires its Enter mid-paste, and
 		# the retry loop is systematically less likely to land than the

@@ -74,10 +74,16 @@ case "$1" in
 	send-keys|load-buffer)
 		[[ $1 != load-buffer || ! -e $LOG/paste-fails ]] || exit 1
 		verb=$1; shift
-		# A paste loads the buffer and pastes it in one call. It is logged with
-		# paste-buffer's flags and what was pasted.
-		[[ $verb == send-keys ]] && print -r -- "$*" >> "$LOG/keys" \
-			|| print -r -- "paste ${*[(r)-p]:-unbracketed} -t ${*[-1]} -- $(cat)" >> "$LOG/keys"
+		# A paste is one call: load the buffer, then `if-shell -F -t <pane>
+		# <no mode> <paste> <else>`. It is logged with the bracket flag, the pane and
+		# what was pasted.
+		if [[ $verb == send-keys ]]; then
+			print -r -- "$*" >> "$LOG/keys"
+		else
+			flag=unbracketed; [[ ${@[-2]} != 'paste-buffer -p '* ]] || flag=-p
+			print -r -- "paste $flag -t ${@[-4]} -- $(cat)" >> "$LOG/keys"
+			print pasted
+		fi
 		[[ ( $verb == load-buffer || "$*" == *' -l '* ) && -e $LOG/then-screen ]] && {
 			mv "$LOG/then-screen" "$LOG/screen"; mv "$LOG/then-cursor" "$LOG/cursor" }
 		[[ "$*" == *' C-u' && -e $LOG/clear-screen ]] && {

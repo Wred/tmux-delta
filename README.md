@@ -1126,7 +1126,8 @@ Checked against codex 0.180.0. Things to know:
   that box and take single keys. What apex types into codex is pasted, which those
   questions and approvals do not take for an answer. The Enter after it is a key, so
   tmux sends it only while the cursor is visible and where apex last saw it, which
-  it is not at those questions and approvals.
+  it is not at those questions and approvals. A codex pane in copy mode or another tmux
+  mode is not typed into until it has left the mode.
 - When neither way works, for another reason than a draft or a running turn, `doctor`
   says so and why, the event log gets one `watch-degraded`, and after three minutes
   the tmux clients of the manager show a message, once.
