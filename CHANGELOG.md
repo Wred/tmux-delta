@@ -5,6 +5,9 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **The help popup shows the right keys on a Mac without a newer bash.** With
+  macOS's bash 3.2, `M-/` showed `M-/` for every preset key and began with a
+  `declare: -A: invalid option` error.
 - **A question before a delete says when it could not check for uncommitted
   changes, and why.** With a broken index, a `.git` that cannot be read or no git,
   `M-x`, `ctrl-x`, `M-d` and `gwtrm` asked as for a clean worktree, or, `M-d`, as

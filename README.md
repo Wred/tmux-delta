@@ -21,6 +21,7 @@ A tmux plugin providing a unified session/worktree/issue/PR picker and a dynamic
 - git
 - jq (PR/issue formatting, most scripts, and all of apex mode)
 - zsh (picker and gwt scripts use zsh-specific syntax)
+- bash 3.2 or newer — the one macOS comes with is enough
 
 **Soft (features degrade gracefully when absent):**
 - [catppuccin/tmux](https://github.com/catppuccin/tmux) v2 — when present, tmux-delta auto-detects it (any load order, any flavor) and matches its active palette exactly; when absent, tmux-delta uses its own built-in palette (Catppuccin Mocha-equivalent by default, fully configurable — see Configuration below)
@@ -1669,6 +1670,11 @@ their thread ids are recorded but not yet wired to a resume flag.
 
 
 ## Tests
+
+The scripts with a bash or sh first line have to work in bash 3.2, which is
+what macOS has: no `declare -A`, `mapfile`, `${x^^}` or `local -n`.
+`tests/system-bash.test.sh` parses each of them with `/bin/bash`, on a Mac in
+CI; set `SYSTEM_BASH` to try another one.
 
 Each suite is a zsh script; run one, or all of them a few at a time:
 
