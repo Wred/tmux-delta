@@ -62,6 +62,7 @@ SCRIPTS="${SELF:h}"
 
 source "${SCRIPTS}/lib/apex-state.sh"
 source "${SCRIPTS}/lib/apex-authority.sh"
+source "${SCRIPTS}/lib/apex-confirm.sh"
 source "${SCRIPTS}/lib/apex-profiles.sh"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/agent-default.sh"
@@ -2010,63 +2011,15 @@ _apex_grant_allowed() {
 	[[ -n ${APEX_AUTHORITY_UNATTENDED_GRANT:-} ]]
 }
 
-# _apex_ask_merge_authority <repo-key> <session> <main-tree>
-# Only ever called behind _apex_interactive. Every non-answer — a bare newline,
-# an unrecognised word, EOF from a terminal that went away mid-question — is
-# recorded as `no`, because the point of asking is to reach a decision and the
-# only safe decision without one is the ungranted default.
-_apex_ask_merge_authority() {
-	local rkey="$1" session="$2" main="$3" reply="" ans=no self=no
-	print ""
-	print "Apex merge authority is not set for this repo. It defaults to NOT granted."
-	print "  repo: $main"
-	print "  key : $rkey"
-	print ""
-	print "Granted, apex may merge a PR that meets every criterion in its skill without"
-	print "asking you first. Ungranted, it reports such a PR as ready-and-ineligible and"
-	print "you merge it yourself; nothing else about apex changes."
-	print ""
-	print "Say yes only if merging here is genuinely yours to delegate. On a repo with"
-	print "other contributors, an agent merge cuts across review expectations that no"
-	print "mechanical criterion can see."
-	print -n "Grant apex merge authority in this repo? [y/N] "
-	if ! read -r reply; then print ""; reply=""; fi
-	ans=$(apex_authority_normalise "$reply" 2>/dev/null) || ans=no
-
-	# The second axis is only worth a question once the first is yes: ungranted,
-	# self-review authorises nothing, and asking about it would be asking a
-	# human to rule on a hypothetical.
-	if [[ $ans == yes ]]; then
-		print ""
-		print "Second question. Apex can review a PR two ways: spawn an independent"
-		print "reviewer, or read it itself. The grant above covers merging a PR a"
-		print "reviewer signed off on. Merging on the strength of apex's own reading"
-		print "is separate, and it is the weaker of the two — a reviewer that shares"
-		print "the author's blind spots finds nothing the author missed."
-		print -n "Also allow merging on apex's own review, with no second agent? [y/N] "
-		if ! read -r reply; then print ""; reply=""; fi
-		self=$(apex_authority_normalise "$reply" 2>/dev/null) || self=no
-	fi
-
-	apex_authority_set "$rkey" "$ans" "$session" "$main" "$self" \
-		|| print -u2 "tmux-apex: warning — could not record the answer; it will be asked again"
-	apex_event "$session" "$(jq -nc --arg k "$rkey" --arg a "$ans" --arg s "$self" \
-		'{event:"merge-authority", repo_key:$k, merge:($a == "yes"),
-		  self_review:($s == "yes"), source:"prompt"}')"
-	print ""
-	print "Recorded: $(apex_authority_describe "$ans" "$self")"
-	print "Change it any time with '${SELF##*/} authority --grant|--revoke'"
-	print "and '${SELF##*/} authority --self-review yes|no'."
-}
-
-# _cmd_authority [--grant|--revoke] [--self-review yes|no] [--ask] [--json]
+# _cmd_authority [--grant|--revoke] [--self-review yes|no] [--auto-reap yes|no]
+#                [--ask] [--json]
 #
 # The read-back path the feature needs in order to be usable at all: an authority
 # the agent cannot see is one it will forget it does not have. Keys on the repo
 # rather than on a manager session, so a worker pane can check it too, and works
 # from a linked worktree since every worktree shares the repo's origin.
 _cmd_authority() {
-	local want="" self="" ask=false as_json=false
+	local want="" self="" reap="" ask=false as_json=false
 	while (( $# )); do
 		case "$1" in
 			--grant)   want=yes; shift ;;
@@ -2080,6 +2033,11 @@ _cmd_authority() {
 					|| _die "authority: --self-review takes yes|no (got '$2')"; shift 2 ;;
 			--self-review=*) self=$(apex_authority_normalise "${1#--self-review=}" 2>/dev/null) \
 				|| _die "authority: --self-review takes yes|no (got '${1#--self-review=}')"; shift ;;
+			--auto-reap) _need_val authority --auto-reap $#
+				reap=$(apex_authority_normalise "$2" 2>/dev/null) \
+					|| _die "authority: --auto-reap takes yes|no (got '$2')"; shift 2 ;;
+			--auto-reap=*) reap=$(apex_authority_normalise "${1#--auto-reap=}" 2>/dev/null) \
+				|| _die "authority: --auto-reap takes yes|no (got '${1#--auto-reap=}')"; shift ;;
 			--grant-self-review)  self=yes; shift ;;
 			--revoke-self-review) self=no; shift ;;
 			--ask)     ask=true; shift ;;
@@ -2087,8 +2045,8 @@ _cmd_authority() {
 			*) _die "authority: unknown option '$1'" ;;
 		esac
 	done
-	[[ -n $want || -n $self ]] && $ask \
-		&& _die "authority: --ask cannot be combined with --grant/--revoke/--self-review"
+	[[ -n $want || -n $self || -n $reap ]] && $ask \
+		&& _die "authority: --ask cannot be combined with --grant/--revoke/--self-review/--auto-reap"
 
 	local main rkey
 	main=$(_main_tree) || true
@@ -2098,9 +2056,9 @@ _cmd_authority() {
 	local session
 	session=$(_cur_session 2>/dev/null) || session=""
 
-	if [[ -n $want || -n $self ]]; then
-		# Only grants are gated; either axis moving to `yes` is a grant.
-		if [[ $want == yes || $self == yes ]] && ! _apex_grant_allowed; then
+	if [[ -n $want || -n $self || -n $reap ]]; then
+		# Only grants are gated; any setting moving to `yes` is a grant.
+		if [[ $want == yes || $self == yes || $reap == yes ]] && ! _apex_grant_allowed; then
 			_die "authority: granting needs a terminal — the grant is the human's to give,\
  and granting it to yourself empties it of meaning. Run this from a shell\
  prompt, or set APEX_AUTHORITY_UNATTENDED_GRANT=1 if a provisioning script\
@@ -2117,8 +2075,8 @@ _cmd_authority() {
 		# gained authority, but a `no` nobody said is indistinguishable from one
 		# they did, which is the whole failure this feature exists to avoid.
 		if [[ -z $want ]] && ! apex_authority_answered "$rkey"; then
-			_die "authority: --self-review needs the merge question answered first —
- nobody has been asked about this repo, and --self-review must not answer for
+			_die "authority: ${${self:+--self-review}:---auto-reap} needs the merge question answered first —
+ nobody has been asked about this repo, and ${${self:+--self-review}:---auto-reap} must not answer for
  them. Run 'authority --ask', or pass --grant/--revoke alongside it."
 		fi
 		# Caught here rather than left to `apex_authority_set`'s return code, which
@@ -2142,18 +2100,22 @@ _cmd_authority() {
 		if [[ -z $wmerge ]]; then
 			wmerge=$(apex_authority_get "$rkey")
 		fi
-		apex_authority_set "$rkey" "$wmerge" "$session" "$main" "$self" \
+		local person=""
+		! _apex_interactive || person=person
+		apex_authority_set "$rkey" "$wmerge" "$session" "$main" "$self" "$reap" "" "$person" \
 			|| _die "authority: could not write $(APEX_AUTHORITY_FILE)"
 		[[ -n $session ]] && apex_event "$session" \
-			"$(jq -nc --arg k "$rkey" --arg a "$wmerge" --arg s "$self" \
+			"$(jq -nc --arg k "$rkey" --arg a "$wmerge" --arg s "$self" --arg r "$reap" \
 				'{event:"merge-authority", repo_key:$k, merge:($a == "yes"),
-				  self_review:$s, source:"cli"}')"
+				  self_review:$s, auto_reap:$r, source:"cli"}')"
 	elif $ask; then
 		_apex_interactive || _die "authority: --ask needs a terminal (use --grant or --revoke)"
-		_apex_ask_merge_authority "$rkey" "$session" "$main"
+		apex_confirm_ask "$rkey" "$session" "$main" "${CODING_AGENT:-$DELTA_DEFAULT_AGENT}" || true
 	fi
 
-	local ans sans answered=false
+	local ans sans rans answered=false confirmed=false
+	rans=$(apex_authority_get "$rkey" auto_reap)
+	apex_authority_confirmed "$rkey" && confirmed=true
 	ans=$(apex_authority_get "$rkey")
 	sans=$(apex_authority_get "$rkey" self_review)
 	apex_authority_answered "$rkey" && answered=true
@@ -2163,8 +2125,10 @@ _cmd_authority() {
 			--argjson merge "$([[ $ans == yes ]] && print true || print false)" \
 			--argjson self_review "$([[ $sans == yes ]] && print true || print false)" \
 			--argjson answered "$answered" \
+			--argjson auto_reap "$([[ $rans == yes ]] && print true || print false)" \
+			--argjson confirmed "$confirmed" \
 			'{repo:$r, repo_key:$k, merge:$merge, self_review:$self_review,
-			  answered:$answered, file:$f}'
+			  auto_reap:$auto_reap, answered:$answered, confirmed:$confirmed, file:$f}'
 		return 0
 	fi
 
@@ -2172,6 +2136,9 @@ _cmd_authority() {
 	print "repo key : $rkey"
 	print "authority: $(apex_authority_describe "$ans" "$sans")"
 	$answered || print "           (never answered for this repo — the default stands)"
+	print "           $(apex_auto_reap_describe "$(apex_authority_reap_state "$rkey")" "$confirmed")"
+	print "           $(apex_confirmed_describe "$confirmed")"
+	print "change   : ${SELF##*/} authority --ask   (in a shell: every setting at once)"
 	print "recorded : $(APEX_AUTHORITY_FILE)"
 	if [[ $ans == yes ]]; then
 		print "revoke   : ${SELF##*/} authority --revoke"
@@ -2212,6 +2179,15 @@ _apex_status_authority() {
 	key=$(apex_repo_key "$repo" 2>/dev/null) || key=""
 	[[ -n $key ]] || { print -r -- unknown; return 0 }
 	apex_authority_get "$key" "$axis"
+}
+
+# _apex_status_confirmed <manager> — `true` or `false`.
+_apex_status_confirmed() {
+	setopt localoptions no_err_return
+	local repo key
+	repo=$(_apex_authority_repo "$1") && key=$(apex_repo_key "$repo" 2>/dev/null) \
+		&& apex_authority_confirmed "$key" && { print true; return 0 }
+	print false
 }
 
 # ─── init / stop ─────────────────────────────────────────────────────
@@ -2292,14 +2268,14 @@ _cmd_init() {
 			'{session:$s, repo:$r, agent_pane:$p, agent:$ag, agent_session:$a, created_at:$t}')"
 	apex_event "$session" "$(jq -nc --arg s "$session" '{event:"manager-init", session:$s}')"
 
-	# Merge authority is a per-repo decision with a default of "not granted"
-	# (issue #41). Settled here because init is where a human is most likely to
-	# be watching, but it must never *depend* on one: init also runs from hooks
-	# on session recreation, and a prompt that hangs an unattended start is worse
-	# than not having the feature. So: an explicit --merge wins, an
-	# already-answered repo is left alone, and a question we cannot ask
-	# interactively is simply not asked — the unanswered default is no authority.
-	local rkey rans rself
+	# What apex may do unasked is a per-repo decision (issues #41, #138), and
+	# nothing is granted until a person has answered. Asked here because init is
+	# where one is most likely to be watching, but it must never *depend* on one:
+	# init also runs from an agent's tool call, and a question that hangs it is
+	# worse than none. So: an explicit --merge wins, an answered repo is left
+	# alone, a terminal is asked right here, and anything else gets a popup on the
+	# person's own client, which init does not wait for.
+	local rkey rans rself rreap=unset confirmed=false asked=""
 	rkey=$(apex_repo_key "$main") || rkey=""
 	if [[ -n $rkey ]]; then
 		if [[ -n $grant ]]; then
@@ -2308,11 +2284,17 @@ _cmd_init() {
 			apex_event "$session" "$(jq -nc --arg k "$rkey" --arg a "$grant" --arg s "$selfgrant" \
 				'{event:"merge-authority", repo_key:$k, merge:($a == "yes"),
 				  self_review:$s, source:"flag"}')"
-		elif ! apex_authority_answered "$rkey" && _apex_interactive; then
-			_apex_ask_merge_authority "$rkey" "$session" "$main"
+		elif apex_authority_pending "$rkey"; then
+			if _apex_interactive; then
+				apex_confirm_ask "$rkey" "$session" "$main" "${CODING_AGENT:-$DELTA_DEFAULT_AGENT}" only-pending || true
+			elif [[ -z ${APEX_ASSUME_NONINTERACTIVE:-} ]]; then
+				asked=$(apex_confirm_popup "$rkey" "$session" "$main" "${CODING_AGENT:-$DELTA_DEFAULT_AGENT}") || true
+			fi
 		fi
 		rans=$(apex_authority_get "$rkey")
 		rself=$(apex_authority_get "$rkey" self_review)
+		rreap=$(apex_authority_reap_state "$rkey")
+		apex_authority_confirmed "$rkey" && confirmed=true
 	else
 		rans=no
 		rself=no
@@ -2325,10 +2307,13 @@ _cmd_init() {
 	print "  pane    : ${TMUX_PANE:-<unknown>}"
 	print "  state   : $(apex_dir "$session")"
 	print "  authority: $(apex_authority_describe "$rans" "$rself")"
+	print "             $(apex_auto_reap_describe "$rreap" "$confirmed")"
+	print "             $(apex_confirmed_describe "$confirmed")"
 	[[ -n $rkey ]] && print "  repo key : $rkey"
-	if [[ $rans == no && -n $rkey ]] && ! apex_authority_answered "$rkey"; then
-		print "  (nobody has been asked about this repo yet — grant with:"
-		print "   ${SELF##*/} authority --grant)"
+	if [[ -n $rkey && -z $grant ]] && apex_authority_pending "$rkey"; then
+		[[ -z $asked ]] || print "  question : $asked"
+		print "  (nobody has confirmed this repo's settings yet. Read the answer with"
+		print "   ${SELF##*/} authority; in a shell, answer with ${SELF##*/} authority --ask)"
 	fi
 
 	# Hooks only fire on the manager's own turns; the watcher is what notices a
@@ -5743,7 +5728,10 @@ _cmd_status() {
 			| jq -s --arg m "$manager" --argjson ev "$events" \
 				--arg auth "$(_apex_status_authority "$manager")" \
 				--arg selfrev "$(_apex_status_authority "$manager" self_review)" \
+				--arg reap "$(_apex_status_authority "$manager" auto_reap)" \
+				--argjson confirmed "$(_apex_status_confirmed "$manager")" \
 				'{manager:$m, merge_authority:$auth, self_review_authority:$selfrev,
+				  auto_reap:$reap, confirmed:$confirmed,
 				  members:., recent_events:$ev}'
 		return
 	fi
@@ -5752,6 +5740,12 @@ _cmd_status() {
 	print "State: $(apex_dir "$manager")"
 	print "Authority: $(apex_authority_describe "$(_apex_status_authority "$manager")" \
 		"$(_apex_status_authority "$manager" self_review)")"
+	local confirmed
+	confirmed=$(_apex_status_confirmed "$manager")
+	local repo rreap=unknown
+	repo=$(_apex_authority_repo "$manager") && rreap=$(apex_authority_reap_state "$(apex_repo_key "$repo" 2>/dev/null)")
+	print "           $(apex_auto_reap_describe "$rreap" "$confirmed")"
+	print "           $(apex_confirmed_describe "$confirmed")"
 	if (( ${#rows} == 0 )); then
 		print "\nNo members yet. Spawn one with: ${SELF##*/} spawn --issue N"
 		return
@@ -7223,6 +7217,8 @@ _cmd_reap() {
 			done
 		done
 		print "\n${#done_members} member(s) finished. Re-run with --yes to remove their worktrees and sessions."
+		[[ $(_apex_status_authority "$manager" auto_reap) == yes ]] \
+			|| print "Auto-reap is not on for this repo: run --yes only when the user asks."
 		return
 	fi
 
@@ -9085,6 +9081,13 @@ _cmd_doctor() {
 		self=no
 	fi
 	auth_line="Merge authority: $(apex_authority_describe "$ans" "$self")"
+	local confirmed=false rreap=unknown
+	if [[ -n $akey ]]; then
+		rreap=$(apex_authority_reap_state "$akey")
+		apex_authority_confirmed "$akey" && confirmed=true
+	fi
+	auth_line+=$'\n  '"$(apex_auto_reap_describe "$rreap" "$confirmed")"
+	auth_line+=$'\n  '"$(apex_confirmed_describe "$confirmed")"
 	auth_line+=$'\n  for '"$arepo"$' ('"${akey:-not a git repository}"$')'
 	if [[ $ans == no ]] && ! apex_authority_answered "$akey"; then
 		auth_line+=$'\n  Never answered for that repo. Grant it with\n  '"'${SELF} authority --grant'"$' — apex never decides this for itself.'
@@ -9176,6 +9179,8 @@ case "${1:-}" in
 	_pending-sig) shift; _apex_pending_sig "$@" ;;
 	_pair-defer-check) shift; _cmd_pair_defer_check "$@" ;;
 	_register-member) shift; _cmd_register_member "$@" ;;
+	# What the popup from `init` runs.
+	_confirm-popup) shift; _cmd_confirm_popup "$@" ;;
 	# For the hook scripts: the pane of a codex conversation, 1 when unclear.
 	_codex-pane) _codex_pane "${2:-}" && print -r -- "$codex_pane" ;;
 	*)
@@ -9183,14 +9188,14 @@ case "${1:-}" in
 		print ""
 		print "  init [--force] [--merge yes|no] mark this session as the apex manager"
 		print "       [--self-review yes|no]    --merge answers the merge-authority question"
-		print "                                 non-interactively; with no flag init asks only"
-		print "                                 if a human is watching, and an unasked repo"
-		print "                                 gets no merge authority. --self-review adds the"
-		print "                                 second axis and needs --merge yes"
-		print "  authority [--grant|--revoke]   show or set this repo's merge authority"
-		print "            [--self-review yes|no] (every repo starts with none; the two axes are"
-		print "            [--ask] [--json]     separate — merging a reviewed PR vs merging on"
-		print "                                 apex's own review). Granting needs a terminal."
+		print "                                 non-interactively; with no flag init shows the"
+		print "                                 repo's settings in the terminal or in a popup"
+		print "                                 (without waiting), and nothing is granted until"
+		print "                                 someone accepts. --self-review needs --merge yes"
+		print "  authority [--grant|--revoke]   show or set what apex may do unasked in this repo"
+		print "            [--self-review yes|no] (merging a reviewed PR, merging on apex's own"
+		print "            [--auto-reap yes|no]  review, reaping after a merge). Every repo starts"
+		print "            [--ask] [--json]     with none. Granting needs a terminal."
 		print "  stop                           leave manager mode (members keep running)"
 		print "  relink                         re-derive role/linkage after a session restart"
 		print "  spawn --issue N [opts]         spawn a worker on a GitHub issue"

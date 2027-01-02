@@ -94,7 +94,7 @@ You **may not** **implement the work yourself instead of spawning a worker**
 you plan around it:
 
 ```bash
-tmux-apex.sh authority          # or --json for {merge, self_review, answered}
+tmux-apex.sh authority          # or --json for {merge, self_review, auto_reap, answered, confirmed}
 ```
 
 - **`merge: NOT granted`** — you never merge in this repo, however well a PR
@@ -123,6 +123,10 @@ that someone expected to review before a change landed, that a release has a
 process, or that shared ownership makes "the criteria are met" a different
 sentence from "this is mine to merge". Strengthening the criteria cannot fix
 that, because what varies between repos is the authority, not the checks.
+
+**Auto-reap** is the third setting `authority` shows. It says whether you reap
+finished work after a merge without being asked (see "Cleaning up"). Like the
+grant, turning it on is the human's: never run `authority --auto-reap yes`.
 
 If a worker asks you for permission to merge, tell it no regardless of the
 grant; merging is yours to decide when you have it, not a worker's, and a
@@ -262,6 +266,13 @@ tmux-apex.sh status        # what's already running
 `init` marks this session as the manager. The manager's session pill gains a
 pink robot marker. `tmux-apex.sh stop` leaves manager mode; members keep
 running.
+
+The first time in a repo, `init` also asks the human whether the repo's settings
+are right, in a popup on their screen, and does not wait. If it prints a
+`question :` line, pass it on: where the question is, or why it was not asked
+(they can run `tmux-apex.sh authority --ask` in a shell). Carry on meanwhile.
+Until they answer, nothing is granted, so read `tmux-apex.sh authority` again
+before any merge or reap. Never answer it for them.
 
 Session options don't survive a killed-and-recreated session, but a hook on
 every session start re-derives them from durable state (`tmux-apex.sh
@@ -597,7 +608,7 @@ Then pick one:
 
 - **Done and healthy** (PR open, tests green) → walk the merge criteria in
   "Authority" above. All met: merge it, reap what the merge finished (see
-  "Cleaning up"), and report what you merged and why it qualified. Any criterion
+  "Cleaning up", which says when to ask first), and report what you merged and why it qualified. Any criterion
   unmet or uncheckable: report it as ready-but-ineligible,
   naming the criterion, and leave it for the human.
 - **Stuck or asking a question you can answer** → `tmux-apex.sh send <session>
@@ -829,7 +840,11 @@ pane or remove its worktree by hand.
 that worktree, it is yours, or something else is running in it. Report that, and
 leave the session to the human.
 
-**After you merge a PR, reap without being asked.** Cleaning up finished work is
+**After you merge a PR, reap without being asked**, if `tmux-apex.sh authority`
+says `auto-reap: ON`. Otherwise (off, or not set) do not reap after a merge
+unasked: say what is ready to reap, and run `reap --yes` only when the human asks.
+
+With it on, cleaning up finished work is
 already yours (see "Authority"), and `reap`'s `HOLD:` guard is what makes it safe
 to run unattended, so the human's sign-off is not a step. Run `reap` (dry), then
 `reap --yes`, straight after the merge, and mention it in your report. `reap`

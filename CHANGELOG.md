@@ -17,6 +17,12 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   typed there. `tmux-apex.sh doctor` names the panes where it is loaded and where it is
   not, and both doctors say when opencode is too old. `send` and `tmux-apex.sh doctor`
   also say when a pane has no conversation of its own, and so leaves its messages unread.
+- **Turning apex mode on in a repo for the first time now shows its settings and
+  asks you to accept them**, in a tmux popup when an agent turns it on.
+  Auto-merge and auto-reap are preselected, and count only once you type `accept`;
+  merging on apex's own review stays off. Stored answers are kept.
+- New setting `authority --auto-reap yes|no`. In a repo nobody has answered for,
+  apex now asks before reaping after a merge.
 - **The installer offers to set the Nerd Font in your terminals.** It asks which you
   use, shows each change before it makes it, backs up the file and prints how to
   undo it. Where a terminal has no safe way to set it, it prints the line to add.
