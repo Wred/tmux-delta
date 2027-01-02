@@ -5,6 +5,13 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **With the `gh` that Ubuntu packages (2.46), the PR pill has its CI icon again.**
+  It says what GitHub's own state says: a cancelled or failed run counts even when
+  a later run of the same name passed.
+- **The picker asks about an issue's existing PR.** It looked for it in a way that
+  no tested `gh` answers (2.46, 2.108), so it made a second branch without asking.
+  The agent prompts and the review skill no longer use `gh` commands that 2.46
+  fails on. `doctor` warns about an older `gh`.
 - **The picker leaves out folders with a control character in their name**, such
   as a tab, a newline or an escape sequence. Such a name was cut or changed in its
   row, so delete and open could act on the folder beside it that the rest names.
@@ -169,12 +176,15 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   field is no longer shown as waiting for an answer.
 - **A message to a member whose session is renamed, or that is recovered, no longer
   gets lost when that hangs for a few seconds.** A second attempt now leaves the member
-  as it is, instead of going on beside the first one.
+  as it is, instead of going on beside the first one. And a status update that was held
+  up in that moment no longer brings back the member's old record, which could lose the
+  messages too.
 - `recover` brings a member whose agent has exited back in the session its pane is in.
   After a rename it could make a second session, under the old name.
 - When an agent comes back in a new pane and its member cannot be moved there yet
   (disk full, another move hanging), `recover` no longer offers a second agent and
-  `reap` no longer takes the member for dead. Its next hook or message check tries again.
+  `reap` no longer takes the member for dead. Its next hook or message check tries again,
+  and a paired review waits for that before it is reported as stuck.
 - **`reap` without `--force` keeps more that would be lost.** It waits for what
   ran in a member's pane to end, and what that wrote by then stays, with the
   branch and the record. A write after this last look can still be lost, unless

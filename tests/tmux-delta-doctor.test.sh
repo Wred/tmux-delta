@@ -89,6 +89,10 @@ print "gh"
 fresh
 expect "logged in" 0 ok gh
 expect "not logged in warns, exits 0" 0 warn "not logged in" GH_RC=1
+stub gh 'case "$1" in --version) echo "gh version $GHVER (2025-01-01)"; echo "https://example.invalid" ;; esac'
+expect "older than 2.46 warns, exits 0" 0 warn "gh version 2.45.0 (2025-01-01) is older than 2.46" GHVER=2.45.0
+quiet "2.46 passes" "older than" GHVER=2.46.0
+quiet "3.0 passes" "older than" GHVER=3.0.0
 rm "$D/bin/gh"
 expect "missing warns, exits 0" 0 warn "gh not found"
 
