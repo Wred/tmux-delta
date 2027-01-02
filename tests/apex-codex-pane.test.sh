@@ -322,5 +322,85 @@ eq "a title that codex thought up does not end the member's turn" "working conv-
 own "$PB" $STATUS clear '{"type":"agent-turn-complete","thread-id":"conv-b"}' </dev/null
 eq "the turn's own notify does" "idle " "$(field .status) $(pill "$PB")"
 
+print "the guard on codex's Enter, in tmux itself"
+tmux new-session -d -s G -x 80 -y 10 cat
+PG=$(tmux display-message -p -t G '#{pane_id}')
+wait_cmd $PG cat
+# enter <pane> <column> <row> — _codex_enter's answer, with every look taken to
+# find the box there.
+enter() {
+	zsh -c 's=$1 at=$2; set --; source "$s" >/dev/null 2>&1
+		codex_at=$at; _pane_refuses() { return 1 }; _codex_enter x; print $?' _ "$SCRIPTS/tmux-apex.sh" "$*"
+}
+at() { tmux display-message -p -t $PG '#{cursor_x} #{cursor_y}' }
+row() { tmux display-message -p -t $PG '#{cursor_y}' }
+eq "not sent with the cursor in another row" "2 0" "$(enter $PG 0 5) $(row)"
+eq "nor in another column" "2 0" "$(enter $PG 3 0) $(row)"
+# cat puts the line back out, and the terminal takes it.
+tmux send-keys -t $PG -l -- $'\e[?25l'; tmux send-keys -t $PG Enter
+sleep 0.5
+eq "…and the cursor can be hidden here" 0 "$(tmux display-message -p -t $PG '#{cursor_flag}')"
+eq "nor with it hidden" 2 "$(enter $PG $(at))"
+tmux send-keys -t $PG -l -- $'\e[?25h'; tmux send-keys -t $PG Enter
+sleep 0.5
+before=$(row)
+eq "sent with it where it was" 0 "$(enter $PG $(at))"
+sleep 0.5
+eq "…and it arrived" 1 $(( $(row) > before ))
+
+# A tmux mode takes the brackets off a paste, which codex's questions then answer,
+# and keeps the Enter. The pane shows a capture of codex's box, a turn running over
+# it, and records what reaches it, control characters spelled out.
+print "a codex pane in a tmux mode"
+{ print -r -- '• Working (9s • esc to interrupt)'; cat "${0:A:h}/fixtures/codex-0.180.0-idle.ansi" } > "$TMPROOT/box.ansi"
+BOXROW=$(grep -n '›' "$TMPROOT/box.ansi" | tail -n1 | cut -d: -f1)
+print -r -- "printf '\\033[2J\\033[H'; cat '$TMPROOT/box.ansi'
+printf '\\033[$BOXROW;3H\\033[?2004h'; stty raw -echo; exec cat -v > '$TMPROOT/got'" > "$TMPROOT/box.sh"
+# box — a fresh pane with it, as $PM.
+box() {
+	tmux kill-session -t '=M' 2>/dev/null
+	command rm -f "$TMPROOT/got"
+	tmux new-session -d -s M -x 120 -y 40 "sh '$TMPROOT/box.sh'"
+	PM=$(tmux display-message -p -t M '#{pane_id}')
+	wait_cmd $PM cat
+}
+# send <mode command> <when: never, look or text> — _send_to_pane's answer. The
+# pane gets into the mode after the look and before the text, or after the text.
+send() {
+	zsh -c 's=$1 pane=$2 enter=$3 when=$4 err=$5; set --; source "$s" >/dev/null 2>&1
+		tmux() {
+			local rc=0
+			[[ $when != look || $1 != load-buffer ]] || command tmux $enter -t $pane
+			command tmux "$@" || rc=$?
+			[[ $when != text || $1 != load-buffer ]] || command tmux $enter -t $pane
+			return $rc
+		}
+		APEX_SEND_SETTLE_TICKS=1 _send_to_pane $pane hello codex 2>"$err"; print $?' \
+		_ "$SCRIPTS/tmux-apex.sh" $PM "$1" "$2" "$TMPROOT/err"
+}
+got() { sleep 0.5; cat "$TMPROOT/got" }
+PASTED='^[[200~hello^[[201~'
+box
+eq "in no mode it is sent" 0 "$(send copy-mode never)"
+eq "…pasted, then entered" "$PASTED^M" "$(got)"
+for mode in copy-mode choose-tree; do
+	box; tmux $mode -t $PM
+	eq "$mode before: refused" 3 "$(send $mode never)"
+	contains "…saying why" "copy mode or another tmux mode" "$(<"$TMPROOT/err")"
+	eq "…nothing arrives" "" "$(got)"
+	eq "…and the mode is left to whoever reads there" 1 "$(tmux display-message -p -t $PM '#{pane_in_mode}')"
+	look=$(zsh -c 's=$1 pane=$2; set --; source "$s" >/dev/null 2>&1
+		_codex_look $pane; print -r -- "$codex_box|$codex_in_mode|$codex_turn"' _ "$SCRIPTS/tmux-apex.sh" $PM)
+	contains "…the running turn is still seen" "|1|• Working (9s" "$look"
+	box
+	eq "$mode between the look and the text: refused" 3 "$(send $mode look)"
+	eq "…nothing arrives" "" "$(got)"
+	eq "…and no buffer is left" "" "$(tmux list-buffers)"
+	box
+	eq "$mode between the text and the Enter: not submitted" 2 "$(send $mode text)"
+	eq "…the text is there and no Enter" "$PASTED" "$(got)"
+done
+tmux kill-session -t '=M'
+
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))
