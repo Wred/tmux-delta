@@ -19,6 +19,13 @@ SELF=${0:A}
 # Must be in tmux
 [[ -z $TMUX ]] && exit 0
 
+# The folder is handed to tmux and direnv through $(…), which cuts a newline at
+# its end: the agent would start in the folder with the shorter name.
+if [[ $PWD == *$'\n'* ]]; then
+	print -ru2 -- "tmux-dev-layout: no agent started in ${(qqqq)PWD}: a folder with a newline in its name could be taken for another."
+	exit 1
+fi
+
 # Idempotency: skip if window already has >1 pane. Not in the first pane of a
 # session just made (delta_open_session), where the other one is the agent of a
 # second start that came at the same time.

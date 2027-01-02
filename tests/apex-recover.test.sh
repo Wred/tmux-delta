@@ -89,8 +89,10 @@ display-message)
 	local target="" fmt="${@[-1]}"
 	[[ $3 == -t ]] && target="$4"
 	# What the picker asks of a session, as `<id>:`, before it adds to it.
-	if [[ $target == *: && $fmt == '#{session_path}' ]]; then
+	if [[ $target == *: && $fmt == *'#{session_path}'* ]]; then
 		cat "$STUB/path.$(_key "${target%:}")" 2>/dev/null
+	elif [[ $target == *: && $fmt == *'#{@delta_session_dir}'* ]]; then
+		cat "$STUB/opt.session.$(_key "${target%:}").$(_key @delta_session_dir)" 2>/dev/null
 	elif [[ $target == *: && $fmt == '#{session_name}' ]]; then
 		print -r -- "${target%:}"
 	elif [[ $target == %* ]]; then
