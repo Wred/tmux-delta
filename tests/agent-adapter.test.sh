@@ -49,7 +49,25 @@ STUB
 chmod +x "$BIN/pi"
 cp "$BIN/pi" "$BIN/claude"
 cp "$BIN/pi" "$BIN/codex"
-cp "$BIN/pi" "$BIN/opencode"
+# opencode: `api` and `models` are asked before the TUI is started.
+OC_LOG="$TMPROOT/opencode.log"
+cat > "$BIN/opencode" <<'STUB'
+#!/usr/bin/env zsh
+case "${1:-}" in
+	--version) print -r -- "${OC_VERSION:-opencode v2.7.0}"; exit 0 ;;
+	models)    print -r -- "models in $PWD" >> "$OC_LOG"; print -l -- other/model prov/big prov/big/sub; exit 0 ;;
+	api)
+		print -r -- "$*" >> "$OC_LOG"
+		[[ $2 != ${OC_FAIL:-none} ]] || { print -u2 -- "HTTP 500 oops"; exit 1 }
+		[[ $2 != post ]] || print -r -- '{"data":{"id":"ses_new"}}'
+		exit 0 ;;
+esac
+argv_str="${(j: :)@}"
+print -r -- "${0:t}${argv_str:+ $argv_str}" >> "$STUB_LOG"
+[[ ${1:-} == --continue ]] && exit 1
+exit 0
+STUB
+chmod +x "$BIN/opencode"
 
 # A refusal ends the pane's only command, so it pins the pane before printing.
 # The stub records those writes; nothing else here talks to tmux.
@@ -68,10 +86,11 @@ PATH="$BIN:$PATH"
 run() {
 	: > "$STUB_LOG"
 	: > "$TMUX_LOG"
+	: > "$OC_LOG"
 	local agent=pi
 	if [[ ${1:-} == -a ]]; then agent="$2"; shift 2; fi
 	(
-		export STUB_LOG TMUX_LOG
+		export STUB_LOG TMUX_LOG OC_LOG
 		export TMUX="/tmp/fake-tmux,1,0" TMUX_PANE="%7"
 		export DELTA_AGENT_MODEL="" DELTA_AGENT_FLAGS="" DELTA_AGENT_SYSTEM=""
 		export DELTA_AGENT_PROMPT="" DELTA_AGENT_DIR="$TMPROOT"
@@ -133,6 +152,51 @@ for a in pi codex opencode; do
 done
 out=$(run -a pi DELTA_AGENT_MANAGED=1 DELTA_AGENT_RESUME=abc123 DELTA_AGENT_PROMPT='GitHub issue #68.')
 eq "a resume id beats the task prompt" "pi --session abc123" "$(cat "$STUB_LOG")"
+
+print ""
+print "opencode: the conversation is made first, as the TUI takes no model and no instructions (#104)"
+
+out=$(run -a opencode DELTA_AGENT_MANAGED=1 DELTA_AGENT_PROMPT='GitHub issue #68.' DELTA_AGENT_SYSTEM='you are "managed"' \
+	DELTA_AGENT_MODEL='prov/big#high' DELTA_AGENT_FLAGS=--auto)
+eq "it starts"                        "0|" "$out"
+eq "opened with the prompt"           "opencode --auto --session ses_new --prompt GitHub issue #68." "$(cat "$STUB_LOG")"
+eq "after waiting for the models, in the project" "models in ${TMPROOT:A}" "$(head -n 1 "$OC_LOG")"
+body() { sed -n "s|^api $1 [^ ]* -d ||p" "$OC_LOG" }
+eq "made in the project, with the model and its variant" \
+	"$(jq -Sc . <<< '{"location":{"directory":"'$TMPROOT'"},"model":{"providerID":"prov","id":"big","variant":"high"}}')" \
+	"$(body post | jq -Sc .)"
+eq "with the instructions as instructions" 'you are "managed"' "$(body put | jq -r .value)"
+contains "…of that conversation"      "/session/ses_new/instructions/" "$(cat "$OC_LOG")"
+
+out=$(run -a opencode DELTA_AGENT_PROMPT=hi DELTA_AGENT_MODEL=prov/big/sub)
+eq "a model id may have a slash, and none of the rest is sent" '{"providerID":"prov","id":"big/sub"}' "$(body post | jq -c .model)"
+eq "without instructions none are put" "" "$(body put)"
+out=$(run -a opencode DELTA_AGENT_PROMPT=hi)
+eq "without either, opencode makes it itself" "opencode --prompt hi" "$(cat "$STUB_LOG")"
+
+out=$(run -a opencode DELTA_AGENT_MANAGED=1 DELTA_AGENT_RESUME=abc123 DELTA_AGENT_SYSTEM=sys DELTA_AGENT_MODEL=prov/big)
+eq "a resumed one is not made anew"   "opencode --session abc123" "$(cat "$STUB_LOG")"
+eq "…and gets the instructions again" sys "$(body put | jq -r .value)"
+
+out=$(run -a opencode DELTA_AGENT_PROMPT=task DELTA_AGENT_SYSTEM=sys OC_FAIL=put)
+eq "instructions that cannot be put go into the prompt" "opencode --session ses_new --prompt sys
+
+task" "$(cat "$STUB_LOG")"
+
+# What cannot be done is not left out in silence: the pane says so and is flagged.
+refused() { # <name> <text> <name=value>...
+	local name="$1" text="$2"; shift 2
+	out=$(run -a opencode DELTA_AGENT_MANAGED=1 DELTA_AGENT_PROMPT=task DELTA_AGENT_SYSTEM=sys "$@")
+	eq "$name: refuses"               "78" "${out%%|*}"
+	contains "$name: says why"        "$text" "$out"
+	eq "$name: does not start it"     "" "$(cat "$STUB_LOG")"
+	contains "$name: flags the pane"  "@agent_needs_attention 1" "$(cat "$TMUX_LOG")"
+}
+refused "a model it does not have" "has no model 'prov/bi' here" DELTA_AGENT_MODEL=prov/bi
+refused "a model without provider" "provider/model" DELTA_AGENT_MODEL=big
+refused "a failed api call" "could not create a conversation: HTTP 500 oops" OC_FAIL=post
+refused "a server of its own" "--standalone" DELTA_AGENT_FLAGS=--standalone
+refused "opencode 1.x" "opencode 1.18.3 is too old: tmux-delta needs opencode 2.x" OC_VERSION=1.18.3
 
 print ""
 print "codex: a member has no part in the server that all codexes share (#125)"

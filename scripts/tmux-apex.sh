@@ -27,8 +27,10 @@
 #   - `watch` does not nudge an advertising manager; the integration pulls
 #     `pending` itself (wake mode: tmux option @apex_wake_mode, default polite).
 #   - `send`, pair relays and `recover` nudges to an advertising claude, pi or
-#     opencode member (opencode advertises only while its pane is a member) are
-#     stored in that member's inbox, which the integration drains with `check`.
+#     opencode member are stored in that member's inbox, which the integration
+#     drains with `check`.
+# Without it, an opencode member gets nothing, and neither does `watch` type into an
+# opencode manager: that could answer a permission dialog.
 # codex has no such integration, but takes messages from outside: `watch` hands a
 # codex manager its events with `codex queue` (see _apex_watch_codex), as `send`
 # does for a codex member (_send_native).
@@ -1310,6 +1312,12 @@ _pane_dialog_open() {
 _pane_runs_codex() {
 	[[ ${2:-} == codex ]] \
 		|| [[ $(tmux display-message -p -t "$1" '#{pane_current_command}' 2>/dev/null) == codex ]]
+}
+
+# _pane_runs_opencode <pane> [<agent>] — an npm-installed one can be just `node` there.
+_pane_runs_opencode() {
+	[[ ${2:-} == opencode ]] && return 0
+	[[ $(tmux display-message -p -t "$1" '#{pane_current_command}' 2>/dev/null) == opencode ]]
 }
 
 # _pane_may_be_codex <pane> — for a pane apex does not know the agent of: does it
@@ -3235,7 +3243,7 @@ _cmd_register_member() {
 	tmux refresh-client -S 2>/dev/null
 }
 
-# ─── native message delivery (codex/opencode) ─────────────────────────
+# ─── native message delivery ──────────────────────────────────────────
 
 # _codex_thread_for <worktree> — newest codex session id whose recorded cwd
 # matches <worktree>, or nothing if none found. Codex writes a session_meta
@@ -3488,7 +3496,8 @@ _agent_session_for() {
 			"_${agent:t}_session_for" "$wt" "$(delta_task_marker "$issue" "$pr" "$agent")"
 			;;
 		codex)    _codex_thread_for "$wt" ;;
-		opencode) _opencode_session_for "$wt" ;;
+		# opencode's plugin reports the conversation itself. Guessing "the newest in
+		# this folder" would mix up a worker and its reviewer.
 		*)        return 1 ;;
 	esac
 }
@@ -3517,10 +3526,10 @@ _agent_session_exists() {
 			(( ${#hit} ))
 			;;
 		opencode)
-			local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db"
-			[[ -f $db ]] || return 1
-			[[ -n $(sqlite3 -readonly "$db" \
-				"select id from session where id = '${id//\'/\'\'}' limit 1;" 2>/dev/null) ]]
+			# Gone only when opencode says so (it starts its service for that). Any other
+			# failure is no reason to run the task a second time. 1.x has no `api`.
+			_opencode_too_old >/dev/null && return 0
+			[[ $(opencode api get "/api/session/$id" </dev/null 2>/dev/null) != *SessionNotFoundError* ]]
 			;;
 		*) return 1 ;;
 	esac
@@ -3566,32 +3575,12 @@ _record_agent_session() {
 		'{event:"agent-session", session:$s, agent_session_id:$id}')"
 }
 
-# _opencode_session_for <worktree> — most recently updated opencode session
-# whose exact starting directory is <worktree>. `opencode session list`
-# looked like the obvious way to ask this, but it groups by git project
-# (repo root) rather than exact directory — every worktree of the same repo
-# gets the identical list back, which is useless here since apex's whole
-# model is sibling worktrees of one repo (verified against two real
-# worktrees: `session list` was byte-identical from both). opencode's own
-# sqlite store does record the exact directory a session was started in
-# (the `session.directory` column), so read that directly instead.
-_opencode_session_for() {
-	local wt="$1" db esc id
-	[[ -d $wt ]] || return 1
-	db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db"
-	[[ -f $db ]] || return 1
-	esc=${wt//\'/\'\'}
-	id=$(sqlite3 -readonly "$db" \
-		"select id from session where directory = '${esc}' order by time_updated desc limit 1;" 2>/dev/null)
-	[[ -n $id ]] || return 1
-	printf '%s' "$id"
-}
-
 # _send_native <agent> <worktree> <text> — deliver via the agent's own
-# out-of-band session-message API instead of tmux keystrokes, for the two
-# agents that have one. Returns 1 (caller falls back to send-keys) for any
-# other agent, or when no session id can be resolved for <worktree>. 3 when codex
-# may or may not have the message.
+# out-of-band session-message API instead of tmux keystrokes, for the agents
+# that have one. Returns 1 (caller falls back to send-keys) for any other agent,
+# or when no codex session id can be resolved for <worktree>. 3 when codex may or
+# may not have the message. 4 when it cannot be delivered and must not be typed;
+# APEX_SEND_BLOCKED says why.
 #
 # codex: `queue` hands the message to the shared app-server daemon and
 # returns immediately — verified live against a running interactive codex
@@ -3601,20 +3590,20 @@ _opencode_session_for() {
 #
 # claude, pi, opencode: stored in the member's inbox (see the header) when its
 # pane advertises in-process delivery; the integration injects it (claude via
-# apex-claude-wait.sh, opencode via client.session.promptAsync, which the open
-# TUI renders and which queues while the agent is busy). A claude that does not
+# apex-claude-wait.sh, pi and opencode from their extensions). A claude that does not
 # advertise — started before the hook was installed, or too old for it — is
 # typed into. Returns 2, not 1, when the store itself fails: that pane
 # must never be typed into, so the caller reports a failed delivery instead of
 # falling back to send-keys.
 #
-# opencode without that advertisement (plugin not installed, or not yet loaded)
-# falls back to `run -s ID -c`, verified live: it does append to the *same*
-# session (confirmed via opencode's own sqlite store) and the agent acts on it,
-# but the already-running TUI never redraws to show that exchange until the
-# human interacts with it, and `run` most likely blocks for the full agent turn
-# rather than just enqueuing, so it's backgrounded — this can only confirm the
-# message was handed off, not that it was acted on.
+# opencode without that advertisement (plugin not installed or not yet loaded, or an
+# opencode older than 2) gets nothing: 4. Typed text could land in its permission
+# dialog, where Enter allows the command.
+_OPENCODE_UNLOADED="the opencode there has not loaded tmux-delta's plugin (it may still be starting; otherwise see 'tmux-apex.sh doctor')"
+# Its plugin runs, and leaves messages unread while it is not sure whose conversation
+# it shows (extensions/opencode/tmux-status.js).
+_OPENCODE_NO_CHAT="the opencode there has no conversation of its own (none was opened yet, or another pane has the one it shows)"
+_pane_has_chat() { [[ -n $(tmux show-option -p -t "$1" -qv @opencode_session 2>/dev/null) ]]; }
 _NATIVE_INBOX="" # set by _send_native: the message was stored, not handed to the agent
 _send_native() {
 	local agent="$1" wt="$2" text="$3" manager="${4:-}" target="${5:-}" from="${6:-}" id rc
@@ -3640,8 +3629,8 @@ _send_native() {
 			_send_inbox "$manager" "$target" "$from" "$text" || rc=$?
 			if (( rc == 0 )); then _NATIVE_INBOX=1; return 0; fi
 			(( rc == 2 )) && return 2
-			id=$(_opencode_session_for "$wt") || return 1
-			( cd "$wt" && opencode run -s "$id" -c "$text" >/dev/null 2>&1 &! )
+			APEX_SEND_BLOCKED=$_OPENCODE_UNLOADED
+			return 4
 			;;
 		*) return 1 ;;
 	esac
@@ -3889,9 +3878,10 @@ _cmd_check() {
 # Return codes: 0 delivered; 1 target dead or empty text; 2 no agent pane;
 # 3 pane is not running a coding agent; 4 the send itself failed; 5 the text
 # was typed into the pane but never confirmed submitted (see _send_to_pane);
-# 6 the pane has a dialog open, or a codex one shows no empty input box, so
-# nothing was typed; APEX_SEND_BLOCKED says which for codex; 7 'codex queue' did
-# not answer in time, so codex may have the message and nothing was typed.
+# 6 the pane has a dialog open, or a codex one shows no empty input box, or an
+# opencode one has not loaded the plugin, so nothing was typed; APEX_SEND_BLOCKED
+# says which for codex and opencode; 7 'codex queue' did not answer in time, so
+# codex may have the message and nothing was typed.
 # 5 is deliberately distinct from 4: the message *is* sitting in the member's
 # input box, so an operator has something to act on, and `send` reports that
 # rather than a flat failure. Non-interactive callers (the pair loop) still
@@ -3930,10 +3920,10 @@ _deliver() {
 	# Native delivery only applies to a tracked apex member — anything else
 	# (a hand-run session, or an agent with no native API) falls straight
 	# through to the tmux send-keys path exactly as before.
+	local nrc=0
 	if [[ -n $manager ]]; then
 		agent=$(apex_member_get "$manager" "$target" agent)
 		wt=$(apex_member_get "$manager" "$target" worktree)
-		local nrc=0
 		_send_native "$agent" "$wt" "$full" "$manager" "$target" "${from:-manager}" || nrc=$?
 		if (( nrc == 0 )); then
 			# An inbox store is not a read: say which it was.
@@ -3947,6 +3937,7 @@ _deliver() {
 	pane=$(_agent_pane "$target")
 	[[ -n $pane ]] || return 2
 	_pane_is_agent "$pane" || return 3
+	(( nrc == 4 )) && return 6
 	# The manager's agent is on its own record. Only for typing: native delivery
 	# above is a member's.
 	local pane_agent="${agent:-}"
@@ -4029,7 +4020,10 @@ _cmd_send() {
 		 + (if $spliced != "" then {spliced_onto:$spliced} else {} end)
 		 + (if $unconf != "" then {unconfirmed:true} else {} end)')"
 
-	if [[ $_DELIVER_VIA == inbox:* ]]; then
+	if [[ $_DELIVER_VIA == *opencode ]] && ! _pane_has_chat "$(_agent_pane "$target")"; then
+		print -r -- "Stored in $target's inbox, but NOT DELIVERED: $_OPENCODE_NO_CHAT."
+		print "It arrives once a conversation is started or opened there; do not send it again."
+	elif [[ $_DELIVER_VIA == inbox:* ]]; then
 		print "Stored in $target's inbox (${_DELIVER_VIA}); its extension injects it in-process. Not yet confirmed read."
 		[[ $_DELIVER_VIA == *claude ]] && ! _claude_waiter "$(_agent_pane "$target")" >/dev/null \
 			&& print "NOTE: nothing in its pane is waiting for messages right now; it reads this when its next turn starts or ends."
@@ -7631,13 +7625,15 @@ _apex_continue_resumed() {
 	fi
 
 	# codex is up as a process before it has drawn its input box, and is typed into
-	# only once that is there (_pane_refuses). Refused (6) means nothing was typed,
-	# so try again for a while, unless it is at a dialog, which only a person
-	# answers. Only the last refusal is worth printing.
+	# only once that is there (_pane_refuses). opencode is up before it has loaded the
+	# plugin that takes messages. Refused (6) means nothing was typed, so try again for
+	# a while, unless it is at a dialog, which only a person answers. Only the last
+	# refusal is worth printing.
 	local -i wait=0 deadline
-	local codex_pane=""
-	if [[ $(apex_member_get "$manager" "$member" agent) == codex ]]; then
-		codex_pane=$pane
+	local codex_pane="" nudged_agent
+	nudged_agent=$(apex_member_get "$manager" "$member" agent)
+	[[ $nudged_agent != codex ]] || codex_pane=$pane
+	if [[ $nudged_agent == (codex|opencode) ]]; then
 		wait=60
 		[[ $APEX_RECOVER_NUDGE_WAIT != <-> ]] || wait=$APEX_RECOVER_NUDGE_WAIT
 	fi
@@ -7828,8 +7824,8 @@ _cmd_recover() {
 		# the member's own report of the conversation it was in (its hooks read
 		# it from the agent, see _record_agent_session), so it wins whenever the
 		# store still holds it — rediscovering it instead can only guess, and
-		# for codex and opencode the guess is "newest in this worktree", which a
-		# worker and its reviewer share. Only a recorded id the store no longer
+		# for codex the guess is "newest in this worktree", which a worker and its
+		# reviewer share, and for opencode there is none. Only a recorded id the store no longer
 		# has is re-derived, and the record corrected.
 		recorded=$(apex_member_get "$manager" "$s" agent_session_id)
 		if _agent_session_exists "$agent" "$wt" "$recorded"; then
@@ -8423,9 +8419,9 @@ _apex_watch_codex() {
 }
 
 # _apex_watch_blocked <manager> <sig> <now> <why> — the events cannot be delivered
-# to a codex manager at the moment. Nothing it shows would say so, so this is logged
-# when it starts, kept for `doctor`, and once it has lasted a few minutes shown to
-# whoever is attached: each once, until _apex_watch_unblocked.
+# to a codex or opencode manager at the moment. Nothing it shows would say so, so
+# this is logged when it starts, kept for `doctor`, and once it has lasted a few
+# minutes shown to whoever is attached: each once, until _apex_watch_unblocked.
 typeset -g _APEX_BLOCKED_TELL_SECS=180
 _apex_watch_blocked() {
 	local manager="$1" sig="$2" now="$3" why="$4" since c told=""
@@ -8474,16 +8470,29 @@ _apex_watch_tick() {
 		return 0
 	fi
 
-	local pane
+	local pane opencode=0
 	pane=$(_agent_pane "$manager")
+	_pane_runs_opencode "$pane" "$(jq -r '.agent // empty' "$(apex_file "$manager")" 2>/dev/null)" && opencode=1
 	# The manager's extension pulls `pending` itself; typing would only
 	# interrupt the human (issue #78).
 	if _pane_native_delivery "$pane"; then
+		if (( opencode )) && ! _pane_has_chat "$pane"; then
+			_apex_watch_blocked "$manager" "$sig" "$now" "$_OPENCODE_NO_CHAT"
+			print -r -- "the opencode of $manager has no conversation of its own; not delivered"
+			return 0
+		fi
+		_apex_watch_unblocked "$manager"
 		print -r -- "$manager takes delivery in-process; not typing"
 		return 0
 	fi
 	if ! _pane_is_agent "$pane"; then
 		print -r -- "no agent pane for $manager; not delivering"
+		return 0
+	fi
+	# In its permission dialog Enter would allow the command.
+	if (( opencode )); then
+		_apex_watch_blocked "$manager" "$sig" "$now" "$_OPENCODE_UNLOADED"
+		print -r -- "the opencode of $manager has not loaded the plugin; not typing"
 		return 0
 	fi
 	local codex=0
@@ -9013,9 +9022,6 @@ _apex_repo_root_hint() {
 }
 
 
-# _cmd_doctor [--quiet] — report which delivery hooks are missing.
-# Exits 0 when all four are wired, 1 otherwise. --quiet prints nothing when
-# everything is wired, which is how `init` uses it.
 # _apex_ext_wired <agent> — is tmux-delta's integration for a non-Claude agent
 # installed where that agent loads it? Each carries the manager's relink and
 # ping delivery as well as the pill (extensions/, and codex's hooks.json).
@@ -9024,8 +9030,8 @@ _apex_ext_wired() {
 	case "$1" in
 		pi)       f="$HOME/.pi/agent/extensions/tmux-status.ts"
 		          [[ ${f:A} == "$root/extensions/pi/tmux-status.ts" ]] ;;
-		opencode) f="$HOME/.config/opencode/plugin/tmux-status.js"
-		          [[ ${f:A} == "$root/extensions/opencode/tmux-status.js" ]] ;;
+		opencode) f="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/tmux-delta"
+		          [[ ${f:A} == "$root/extensions/opencode" ]] ;;
 		codex)    jq -e '[.hooks.UserPromptSubmit[]?.hooks[]?.command]
 		                 | any(test("apex-manager-notify\\.sh prompt"))' \
 		              "$HOME/.codex/hooks.json" >/dev/null 2>&1 ;;
@@ -9033,6 +9039,48 @@ _apex_ext_wired() {
 	esac
 }
 
+# _opencode_too_old — prints the version of an installed opencode that tmux-delta's
+# plugin is not for; fails for any other.
+_opencode_too_old() {
+	local -a match mbegin mend
+	local MATCH MBEGIN MEND
+	[[ $(opencode --version 2>/dev/null </dev/null) =~ '([0-9]+)\.[0-9.]+' ]] && (( match[1] < 2 )) || return 1
+	print -r -- "$MATCH"
+}
+
+# _opencode_plugin_report — whether opencode can use the plugin. That it is linked says
+# nothing about that: opencode 1.x has no such plugins, and 2.x may fail to load one.
+# Only the plugin itself can tell, by what it sets on the pane it runs in.
+_opencode_plugin_report() {
+	local v pane cmd pid role chat
+	local -a with=() without=() idle=()
+	if v=$(_opencode_too_old); then
+		print -r -- "opencode plugin: opencode $v is NOT SUPPORTED, tmux-delta needs 2.x. fix: opencode upgrade"
+		return
+	fi
+	while IFS='|' read -r pane cmd pid role chat; do
+		[[ $cmd == opencode ]] || continue
+		if [[ $pid != <-> ]] || ! kill -0 "$pid" 2>/dev/null; then without+=($pane); continue; fi
+		with+=($pane)
+		[[ -z $role || -n $chat ]] || idle+=($pane)
+	done < <(tmux list-panes -a -F '#{pane_id}|#{pane_current_command}|#{@apex_native_delivery}|#{@apex_role}|#{@opencode_session}' 2>/dev/null)
+	(( ! ${#with} )) || print -r -- "opencode plugin: loaded in ${(j:, :)with}."
+	(( ! ${#idle} )) || print -r -- "opencode plugin: NO CONVERSATION in ${(j:, :)idle}, so apex messages stay unread there.
+  None was opened yet, or another pane has the one it shows. fix: start or open one there."
+	if (( ${#without} )); then
+		print -r -- "opencode plugin: NOT LOADED in ${(j:, :)without}. Apex cannot reach an opencode without it.
+  fix: $(_apex_repo_root_hint)/scripts/install-agent-hooks.sh, then restart opencode there.
+  If that does not help, /plugins in opencode says why."
+	elif (( ! ${#with} )) && _apex_ext_wired opencode; then
+		print -r -- "opencode plugin: linked. Whether it loads can only be told while opencode runs in a tmux pane."
+	elif (( ! ${#with} )); then
+		print -r -- "opencode plugin: NOT linked. fix: $(_apex_repo_root_hint)/scripts/install-agent-hooks.sh"
+	fi
+}
+
+# _cmd_doctor [--quiet] — report which delivery hooks are missing.
+# Exits 0 when all four are wired, 1 otherwise. --quiet prints nothing when
+# everything is wired, which is how `init` uses it.
 _cmd_doctor() {
 	local quiet=false a
 	for a in "$@"; do [[ $a == --quiet ]] && quiet=true; done
@@ -9051,15 +9099,38 @@ _cmd_doctor() {
 
 	local -a missing=() present=()
 	local e
+	local oc_line=""
+	(( ! $+commands[opencode] )) || oc_line=$(_opencode_plugin_report)
 	if [[ -n $mgr_agent && $mgr_agent != claude ]]; then
-		if _apex_ext_wired "$mgr_agent"; then
+		local root="$(_apex_repo_root_hint)" why="" fix="" oc_pane="" oc_v
+		if ! _apex_ext_wired "$mgr_agent"; then
+			why="tmux-delta's ${mgr_agent} integration is not installed where ${mgr_agent} loads it."
+			fix="$root/scripts/install-agent-hooks.sh (tmux-delta runs it on every
+  plugin load; its log is ~/.cache/tmux-delta/install-agent-hooks.log)"
+		fi
+		# opencode's plugin says itself whether it runs, which beats where it is linked.
+		if [[ $mgr_agent == opencode ]]; then
+			[[ -z $mgr_rec ]] || oc_pane=$(_agent_pane "$mgr_rec") || oc_pane=""
+			if [[ -n $oc_pane ]] && _pane_native_delivery "$oc_pane"; then
+				why=""
+				if ! _pane_has_chat "$oc_pane"; then
+					why="In $oc_pane, $_OPENCODE_NO_CHAT."
+					fix="start or open a conversation there, or run '${SELF} init' in the one that is to manage."
+				fi
+			elif oc_v=$(_opencode_too_old); then
+				why="tmux-delta supports opencode 2.x only, and this is $oc_v."
+				fix="opencode upgrade"
+			elif [[ -n $oc_pane && -z $why ]]; then
+				why="tmux-delta's plugin is linked, but the opencode in $oc_pane has not loaded it."
+				fix="restart opencode there. If that does not help, /plugins in opencode says why."
+			fi
+		fi
+		if [[ -z $why ]]; then
 			present+=("$mgr_agent integration")
 		else
-			local root="$(_apex_repo_root_hint)"
 			print -u2 "tmux-apex: WARNING — apex pings will not reach this ${mgr_agent} manager's context."
-			print -u2 "  tmux-delta's ${mgr_agent} integration is not installed where ${mgr_agent} loads it."
-			print -u2 "  fix: $root/scripts/install-agent-hooks.sh (tmux-delta runs it on every"
-			print -u2 "  plugin load; its log is ~/.cache/tmux-delta/install-agent-hooks.log)"
+			print -u2 -r -- "  $why"
+			print -u2 -r -- "  fix: $fix"
 			print -u2 "  until then, run '${SELF} pending' by hand — it reports the same events."
 			return 1
 		fi
@@ -9196,6 +9267,7 @@ _cmd_doctor() {
 	if (( ${#missing} == 0 )); then
 		$quiet || print "Ping delivery: all hooks wired (${(j:, :)present})."
 		$quiet || print "$watch_line"
+		$quiet || [[ -z $oc_line ]] || print -r -- "$oc_line"
 		$quiet || print "$skill_line"
 		$quiet || print "$auth_line"
 		return 0
@@ -9220,6 +9292,7 @@ _cmd_doctor() {
 	print -u2 ""
 	print -u2 "  until then, run '${SELF} pending' by hand — it reports the same events."
 	print -u2 "$watch_line"
+	[[ -z $oc_line ]] || print -u2 -r -- "$oc_line"
 	print -u2 "$skill_line"
 	print -u2 "$auth_line"
 	return 1
