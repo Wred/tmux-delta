@@ -71,6 +71,8 @@ source "${SCRIPTS}/lib/agent-session.sh"
 source "${SCRIPTS}/lib/claude-box.sh"
 source "${SCRIPTS}/lib/claude-waiting.sh"
 source "${SCRIPTS}/lib/codex-pane.sh"
+source "${SCRIPTS}/lib/tmux-literal.sh"
+source "${SCRIPTS}/lib/run-shell.sh"
 
 APEX_QUIET_SECS=${APEX_QUIET_SECS:-30}
 
@@ -4313,8 +4315,8 @@ _pair_defer_schedule() {
 	local manager="$1" member="$2" attempt="${3:-0}"
 	local _PAIR_DEFER_SECS _PAIR_DEFER_MAX _PAIR_DEFER_TICKS _PAIR_DEFER_RETRIES
 	_pair_defer_knobs
-	tmux run-shell -b -d "$_PAIR_DEFER_SECS" \
-		"${SELF} _pair-defer-check ${(q)member} ${(q)manager} ${attempt}" 2>/dev/null || true
+	tmux run-shell -b -d "$_PAIR_DEFER_SECS" "$(_apex_quiet "$manager" _pair-defer-check \
+		"${(q-)SELF} _pair-defer-check ${(q-)member} ${(q-)manager} ${attempt}")" 2>/dev/null || true
 }
 
 # _pair_defer_clear <manager> <member> — drop the record from every half.
@@ -5619,8 +5621,8 @@ _cmd_event() {
 			# No seq means the bump above failed outright, and a callback keyed
 			# on nothing has nothing to confirm: skip it rather than arm it
 			# blank and rely on _cmd_settle's comparisons falling through.
-			[[ -n $seq ]] && tmux run-shell -b -d "$APEX_QUIET_SECS" \
-				"${SELF} _settle ${(q)session} ${(q)manager} ${seq}" 2>/dev/null
+			[[ -n $seq ]] && tmux run-shell -b -d "$APEX_QUIET_SECS" "$(_apex_quiet "$manager" _settle \
+				"${(q-)SELF} _settle ${(q-)session} ${(q-)manager} ${seq}")" 2>/dev/null
 			;;
 	esac
 }
@@ -5670,8 +5672,8 @@ _cmd_settle() {
 			return 0
 		fi
 		apex_member_merge "$manager" "$session" '{"settled_seq":""}'
-		tmux run-shell -b -d "$APEX_QUIET_SECS" \
-			"${SELF} _settle ${(q)session} ${(q)manager} ${seq} ${attempt}" 2>/dev/null || true
+		tmux run-shell -b -d "$APEX_QUIET_SECS" "$(_apex_quiet "$manager" _settle \
+			"${(q-)SELF} _settle ${(q-)session} ${(q-)manager} ${seq} ${attempt}")" 2>/dev/null || true
 		return 0
 	fi
 	if (( drc )); then return 0; fi
@@ -7745,7 +7747,7 @@ _cmd_recover() {
 		system=$(delta_managed_prompt "$role" "$manager")
 		prompt=$(delta_task_prompt "$issue" "$pr" "$mode" "$agent")
 		inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$wt" "$adapter" "$sid" 1)
-		pane=$(tmux split-window -t "$session" -h -p $pct -c "$wt" -P -F '#{pane_id}' \
+		pane=$(tmux split-window -t "$session" -h -p $pct -c "$(delta_tmux_literal "$wt")" -P -F '#{pane_id}' \
 			"direnv exec ${(q)wt} zsh -ic ${(q)inner}" 2>/dev/null)
 		if [[ -z $pane ]]; then
 			print -u2 "recover: could not create an agent pane in '$session'"
@@ -8570,11 +8572,29 @@ _apex_watch_start() {
 	# run-shell executes in the *tmux server's* environment, not the caller's,
 	# so the knobs have to travel on the command line or the daemon silently
 	# ignores every one of them and the documented tunables are inert.
-	tmux run-shell -b "APEX_WATCH_INTERVAL=${(q)APEX_WATCH_INTERVAL} \
+	tmux run-shell -b "$(delta_quiet "$(_apex_watch_logfile "$manager")" watch "$(delta_tmux_literal \
+"APEX_WATCH_INTERVAL=${(q)APEX_WATCH_INTERVAL} \
 APEX_WATCH_BOX_GRACE=${(q)APEX_WATCH_BOX_GRACE} \
 APEX_WATCH_RENUDGE=${(q)APEX_WATCH_RENUDGE} \
 APEX_POLITE_STALE=${(q)APEX_POLITE_STALE} \
-${(q)SELF} watch --daemon ${(q)manager}" 2>/dev/null
+${(q-)SELF} watch --daemon ${(q-)manager}")")" 2>/dev/null
+}
+
+# _apex_quiet <manager> <label> <command> — delta_quiet for the apex timers.
+# The command names sessions, so none of it is a format.
+# Its words are quoted with (q-): (q) can give $'…', which sh does not know.
+_apex_quiet() { delta_quiet "$(apex_dir "$1")/run-shell.log" "$2" "$(delta_tmux_literal "$3")"; }
+
+# What the watcher printed when it started or stopped: tmux has nowhere to show
+# it (see lib/run-shell.sh), so `watch --status` and `doctor` quote its end.
+_apex_watch_logfile() { printf '%s/watch.log' "$(apex_dir "$1")"; }
+
+_apex_watch_log_tail() {
+	local f line
+	f=$(_apex_watch_logfile "$1")
+	[[ -s $f ]] || return 0
+	print -r -- "  Last lines of $f:"
+	for line in ${(f)"$(tail -n 3 "$f")"}; do print -r -- "    $line"; done
 }
 
 # _apex_watch_reload_note <manager> — why a stale watcher has not reloaded, if known.
@@ -8637,6 +8657,7 @@ _cmd_watch() {
 				_apex_watch_stale "$manager" && print "  code: STALE — older than the scripts on disk$(_apex_watch_reload_note "$manager")"
 			else
 				print "watch: not running for $manager"
+				_apex_watch_log_tail "$manager"
 				return 1
 			fi
 			return 0 ;;
@@ -8673,6 +8694,7 @@ _cmd_watch() {
 				print "watch: started (pid $pid, interval ${APEX_WATCH_INTERVAL}s) for $manager"
 			else
 				print -u2 "watch: could not start a poller for $manager"
+				_apex_watch_log_tail "$manager" >&2
 				return 1
 			fi
 			return 0 ;;
@@ -8719,7 +8741,12 @@ _cmd_watch() {
 
 	# Only remove the pidfile if it is still ours; a successor that claimed it
 	# after us must not be unlinked on our way out.
-	trap 'if [[ $(cat "$pidfile" 2>/dev/null) == $$ ]]; then rm -f "$pidfile"; fi; exit 0' EXIT INT TERM
+	# The line says in the log that this one ended in an orderly way. The pidfile
+	# may be gone by now: `watch --stop` removes it.
+	trap 'trap - EXIT; if [[ $(cat "$pidfile" 2>/dev/null) == $$ ]]; then rm -f "$pidfile"; fi; print -r -- "$(date +%FT%T) watch: stopped (pid $$)"; exit 0' EXIT INT TERM
+
+	# For the log: what comes after this line is this watcher's.
+	print -r -- "$(date +%FT%T) watch: running (pid $$) for $manager"
 
 	# The stamp is read before the state is saved, so a change landing in
 	# between still differs from it and triggers a reload rather than hiding.
@@ -9007,6 +9034,9 @@ _cmd_doctor() {
 		watch_line="Fast poller: NOT running${mgr:+ for $mgr} — the manager will only
   notice member transitions on its own turns. Start it with '${SELF} watch'
   (init does this automatically, and relink restarts it on every manager hook)."
+		local tail_lines=""
+		[[ -z $mgr ]] || tail_lines=$(_apex_watch_log_tail "$mgr")
+		[[ -z $tail_lines ]] || watch_line+=$'\n'"$tail_lines"
 	fi
 
 	# How pings reach a Claude or codex manager's pane between its turns. Only said

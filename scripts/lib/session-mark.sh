@@ -10,6 +10,8 @@
 # tmux writes non-ASCII as `_` to a client whose locale is not UTF-8, which no
 # name or path would then match: hence LC_ALL where either is read.
 
+source "${${(%):-%x}:A:h}/tmux-literal.sh"
+
 # delta_new_session <name> <dir> — a detached session, marked; its id is left in
 # $delta_sid and that of its pane in $delta_pane. It fails only when there is no
 # session: one that could not be marked is there all the same, and to `reap` it is
@@ -17,7 +19,8 @@
 delta_new_session() {
 	local out id
 	delta_sid="" delta_pane=""
-	out=$(tmux new-session -dP -F '#{session_id} #{pane_id}' -s "$1" -c "$2") || return
+	out=$(tmux new-session -dP -F '#{session_id} #{pane_id}' -s "$(delta_tmux_literal "$1")" \
+		-c "$(delta_tmux_literal "$2")") || return
 	id=${out%% *}
 	delta_sid=${id:-$1}
 	[[ $out != *' '* ]] || delta_pane=${out#* }
