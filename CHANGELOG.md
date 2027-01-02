@@ -5,6 +5,14 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- With opencode, a pane stays "working" while a turn runs that you left with `/new`
+  or by writing in another conversation, and no longer stays so for good when it
+  cannot tell which conversation is its own (opencode without the input hook).
+  A member's record names the conversation you are in meanwhile. `doctor`, `watch`
+  and `send` no longer take the plugin for loaded when the process id it left behind
+  belongs to something else by now, and apex also recognises an
+  opencode called `opencode2` or `opencode.exe`, so it does not type into one without
+  the plugin.
 - **A question before a delete says when it could not check for uncommitted
   changes, and why.** With a broken index, a `.git` that cannot be read or no git,
   `M-x`, `ctrl-x`, `M-d` and `gwtrm` asked as for a clean worktree, or, `M-d`, as

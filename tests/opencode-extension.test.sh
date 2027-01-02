@@ -56,6 +56,12 @@ STUB
 cat > "$T/scripts/tmux-apex.sh" <<'STUB'
 #!/usr/bin/env zsh
 print -r -- "$*" >> "$LOG/apex"
+# As the real one: an event puts the conversation it is about on the member's record.
+rec="$XDG_CACHE_HOME/tmux-delta/apex/mgr/members/w:%5.json"
+if [[ $1 == event && -e $rec ]]; then
+	[[ $2 != conversation ]] || print -r -- "$DELTA_AGENT_SESSION_ID" >> "$LOG/told"
+	print -r -- "{\"agent_session_id\":\"$DELTA_AGENT_SESSION_ID\"}" > "$rec"
+fi
 [[ $1 == pending ]] && cat "$LOG/pending" 2>/dev/null
 [[ $1 == check ]] || exit 0
 in="$LOG/inbox.$3"
@@ -892,6 +898,99 @@ for (const [name, delete_] of [
 	await until(() => reports().at(-1)?.startsWith("clear"));
 	ok(`a deletion noticed ${name} clears the pill too`, () => assert.match(reports().at(-1), /^clear/));
 	await settled();
+	x.stop();
+}
+
+console.log("gone on from a running turn (issue #190)");
+const last = () => reports().at(-1);
+// A pane whose turn in ses_a runs, and that the human has gone on from to ses_b.
+async function movedOn({ hook = true, service } = {}) {
+	const x = await start(MEMBER, { hook, service });
+	record("members/w:%5.json", { agent_session_id: "ses_a" });
+	x.show("ses_a");
+	await until(() => chatOf("%5") === "ses_a");
+	x.run("ses_a");
+	await until(() => reports().length);
+	x.route = { type: "home" }; // /new
+	x.type("ses_b");
+	await until(() => chatOf("%5") === (hook ? "ses_b" : ""));
+	// The claim is published before it is settled.
+	if (hook) await until(() => count("notify", /prompt ses_b/g));
+	return x;
+}
+{
+	const x = await movedOn();
+	x.run("ses_b");
+	await settled();
+	x.end("ses_b");
+	await settled();
+	ok("the pane is not idle while the turn it left goes on", () => assert.match(last(), /^set/));
+	x.parents.ses_sub = "ses_a";
+	x.status.ses_sub = "running";
+	x.permissions.ses_sub = [{ id: "p" }];
+	x.service.emit("permission.asked", { id: "p", sessionID: "ses_sub" });
+	await until(() => last().startsWith("notify"));
+	ok("…and is blocked when that one is", () => assert.match(last(), /^notify/));
+	x.permissions.ses_sub = [];
+	x.status.ses_sub = "idle";
+	x.end("ses_a");
+	await until(() => last().startsWith("clear"));
+	ok("…and is idle once it has ended", () => assert.equal(last(), "clear ses_b"));
+	x.stop();
+}
+{
+	const x = await movedOn();
+	await settled();
+	ok("the new conversation being idle changes nothing", () => assert.match(last(), /^set/));
+	x.service.emit("session.deleted", { sessionID: "ses_a" });
+	await until(() => last().startsWith("clear"));
+	ok("…and deleting the left one ends it", () => assert.match(last(), /^clear/));
+	x.stop();
+}
+{
+	const x = await movedOn();
+	x.run("ses_b");
+	x.route = { type: "home" };
+	x.service.emit("session.deleted", { sessionID: "ses_b" });
+	await settled();
+	ok("deleting the new one does not end the left one", () => assert.match(last(), /^set/));
+	x.end("ses_a");
+	await until(() => last().startsWith("clear"));
+	ok("…until that has ended", () => assert.match(last(), /^clear/));
+	x.stop();
+}
+{
+	const service = new Service();
+	const x = await movedOn({ service });
+	await settled();
+	await settled();
+	const onRecord = () => JSON.parse(readFileSync(join(root, "members/w:%5.json"), "utf8")).agent_session_id;
+	ok("the record names the conversation the human is in, while the left one runs", () => {
+		assert.equal(onRecord(), "ses_b");
+		assert.match(last(), /^set/);
+	});
+	ok("…which apex is told once, and not as another report", () => {
+		assert.equal(read("told"), "ses_b\n");
+		assert.equal(reports().length, 1);
+	});
+	const other = await start(OTHER, { service, pane: "%6" });
+	other.status.ses_a = "running";
+	other.show("ses_a");
+	await until(() => chatOf("%6") === "ses_a");
+	ok("…so another pane can take the left one", () => assert.equal(chatOf("%6"), "ses_a"));
+	await until(() => reports().some((r) => r === "clear ses_b"), 12_000);
+	ok("…and it counts there, not here", () => assert.ok(reports().includes("clear ses_b"), reports().join()));
+	x.stop();
+	other.stop();
+}
+{
+	// Without the input hook the pane cannot tell which is its own then.
+	const x = await movedOn({ hook: false });
+	await settled();
+	ok("a pane that gives up its conversation stays working while its turn runs", () => assert.match(last(), /^set/));
+	x.end("ses_a");
+	await until(() => last().startsWith("clear"));
+	ok("…and does not stay so afterwards", () => assert.match(last(), /^clear/));
 	x.stop();
 }
 

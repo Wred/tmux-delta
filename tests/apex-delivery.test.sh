@@ -361,23 +361,32 @@ cat > "$oc_root/bin/tmux" <<'STUB'
 exit 0
 STUB
 chmod +x "$oc_root/bin/"*
-# oc_doctor [<name=value>...] — the line about the plugin and what follows it.
-oc_doctor() { env PATH="$oc_root/bin:$PATH" HOME="$oc_root/home" XDG_CONFIG_HOME= APEX_REPO="$all_wired" "$@" "$SCRIPTS/tmux-apex.sh" doctor 2>&1 | grep -A3 '^opencode plugin' || true }
-contains "a loaded opencode plugin" "opencode plugin: loaded in %3." "$(oc_doctor OC_PANES="%1 zsh,%3 opencode $$")"
-out=$(oc_doctor OC_PANES="%3 opencode $$,%4 opencode,%5 opencode 999999999")
-contains "one that is linked but not loaded, or that has died" "NOT LOADED in %4, %5" "$out"
-contains "…next to one that is" "loaded in %3." "$out"
-out=$(oc_doctor OC_PANES="%3 opencode $$ worker ses_a,%4 opencode $$ worker,%6 opencode $$")
-contains "one of apex that has no conversation" "NO CONVERSATION in %4, so apex messages stay unread there" "$out"
-contains "…is loaded all the same" "loaded in %3, %4, %6." "$out"
-# tmux has another name for the pane: npm installs `opencode2` too, and under npx it
-# says `npm`. The process the plugin names there is then called opencode.
+# A process called opencode2, for a pane of a loaded plugin to name.
 ln -s "$(whence -p zsh)" "$oc_root/opencode2"
 "$oc_root/opencode2" -fc 'zmodload zsh/zselect; zselect -t 12000; true' &
 oc_pid=$!
+# oc_doctor [<name=value>...] — the line about the plugin and what follows it.
+oc_doctor() { env PATH="$oc_root/bin:$PATH" HOME="$oc_root/home" XDG_CONFIG_HOME= APEX_REPO="$all_wired" "$@" "$SCRIPTS/tmux-apex.sh" doctor 2>&1 | grep -A3 '^opencode plugin' || true }
+contains "a loaded opencode plugin" "opencode plugin: loaded in %3." "$(oc_doctor OC_PANES="%1 zsh,%3 opencode $oc_pid")"
+out=$(oc_doctor OC_PANES="%3 opencode $oc_pid,%4 opencode,%5 opencode 999999999")
+contains "one that is linked but not loaded, or that has died" "NOT LOADED in %4, %5" "$out"
+contains "…next to one that is" "loaded in %3." "$out"
+out=$(oc_doctor OC_PANES="%3 opencode $oc_pid worker ses_a,%4 opencode $oc_pid worker,%6 opencode $oc_pid")
+contains "one of apex that has no conversation" "NO CONVERSATION in %4, so apex messages stay unread there" "$out"
+contains "…is loaded all the same" "loaded in %3, %4, %6." "$out"
+# The id stays on the pane of a killed TUI, and can be another process's later (#190).
+out=$(oc_doctor OC_PANES="%3 opencode $$,%4 opencode2 $$")
+contains "an id that is another process's by now is no loaded plugin" "NOT LOADED in %3, %4." "$out"
+# tmux has another name for the pane: npm installs `opencode2` too, and under npx it
+# says `npm`. The process the plugin names there is then called opencode.
 out=$(oc_doctor OC_PANES="%3 npm $oc_pid,%4 opencode2 $oc_pid,%5 opencode2,%6 npm $$,%7 npm")
 contains "a loaded plugin in a pane that tmux does not call opencode" "loaded in %3, %4." "$out"
 contains "…and an opencode2 without it is NOT LOADED" "NOT LOADED in %5." "$out"
+# A wrapper, as nixpkgs has one, renames the binary and keeps the name it is started as.
+ln -s "$(whence -p zsh)" "$oc_root/.opencode-wrapped"
+(exec -a opencode "$oc_root/.opencode-wrapped" -fc 'zmodload zsh/zselect; zselect -t 12000; true') &
+oc_wrapped=$!
+contains "a wrapped opencode with the plugin is loaded" "loaded in %3." "$(oc_doctor OC_PANES="%3 opencode $oc_wrapped")"
 # Under npx there need be no opencode on the PATH.
 mkdir -p "$oc_root/npx"
 ln -s "$oc_root/bin/tmux" "$oc_root/npx/tmux"
@@ -389,13 +398,12 @@ contains "…and a pane without it" "NOT LOADED in %4." "$out"
 out=$(oc_doctor PATH="${(j.:.)npx_path}" OC_PANES="%1 zsh")
 [[ -z $out ]] && ok "…and with neither there is nothing to say" \
 	|| bad "…and with neither there is nothing to say" "$out"
-kill $oc_pid
-out=$(oc_doctor OC_PANES="%3 opencode $$ manager ses_a %3,%4 opencode $$ manager - %3")
+out=$(oc_doctor OC_PANES="%3 opencode $oc_pid manager ses_a %3,%4 opencode $oc_pid manager - %3")
 contains "a second opencode in the manager's session is loaded" "loaded in %3, %4." "$out"
 [[ $out != *"NO CONVERSATION"* ]] && ok "…and is not one that apex has messages for" \
 	|| bad "…and is not one that apex has messages for" "$out"
 contains "the manager's own pane without a conversation is" "NO CONVERSATION in %3," \
-	"$(oc_doctor OC_PANES="%3 opencode $$ manager - %3,%4 opencode $$ manager - %3")"
+	"$(oc_doctor OC_PANES="%3 opencode $oc_pid manager - %3,%4 opencode $oc_pid manager - %3")"
 contains "with no opencode running it says that it cannot tell" "Whether it loads can only be told" "$(oc_doctor OC_PANES="%1 zsh")"
 contains "one that is not linked" "opencode plugin: NOT linked" "$(oc_doctor HOME="$TMPROOT/nohome" OC_PANES="%1 zsh")"
 # An opencode manager: whether pings reach it is what the exit status says.
@@ -414,17 +422,23 @@ STUB
 ln -s "$(command -v zsh)" "$oc_root/opencode"
 # Its caller is called opencode, so that is the managing agent.
 oc_manager() { local rc=0; PATH="$oc_root/bin:$PATH" HOME="$oc_root/home" XDG_CONFIG_HOME= TMUX=fake TMUX_PANE=%3 "$oc_root/opencode" -c '"$0" doctor; exit $?' "$SCRIPTS/tmux-apex.sh" 2>&1 || rc=$?; print "rc=$rc" }
-out=$(OC_PID=$$ oc_manager)
+out=$(OC_PID=$oc_pid oc_manager)
 contains "an opencode manager with the plugin loaded is wired" "all hooks wired (opencode integration)" "$out"
 contains "…and doctor passes" "rc=0" "$out"
-out=$(OC_PID=$$ OC_CHAT= oc_manager)
+out=$(OC_PID=$oc_pid OC_CHAT= oc_manager)
 contains "one without a conversation is not" "In %3, the opencode there has no conversation of its own" "$out"
 contains "…and doctor fails" "rc=1" "$out"
+out=$(OC_PID=$$ oc_manager)
+contains "one whose recorded id is another process's by now has not loaded it" "has not loaded it" "$out"
+contains "…and doctor fails" "rc=1" "$out"
+out=$(OC_PID=$oc_wrapped oc_manager)
+contains "a wrapped opencode manager is wired" "all hooks wired (opencode integration)" "$out"
 out=$(OC_PID= oc_manager)
 contains "one where it is only linked is not" "is linked, but the opencode in %3 has not loaded it" "$out"
 contains "…and doctor fails" "rc=1" "$out"
 contains "one on 1.x is told that it is not supported" "supports opencode 2.x only, and this is 1.18.3" "$(OC_VERSION=1.18.3 OC_PID= oc_manager)"
 contains "opencode 1.x is not supported" "opencode 1.18.3 is NOT SUPPORTED, tmux-delta needs 2.x" "$(oc_doctor OC_VERSION=1.18.3 OC_PANES="%3 opencode")"
+kill $oc_pid $oc_wrapped
 
 # The fix hint must not hand out a worktree path: both hooks and the plugin
 # marketplace are global config and would break silently once the worktree is

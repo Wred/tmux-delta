@@ -45,6 +45,11 @@ print "delta_agent_self"
 for a in claude pi codex opencode; do
 	eq "a $a ancestor is recognised" "$a" "$(under $a 'delta_agent_self')"
 done
+# npm installs opencode under other names too (issue #190).
+for a in opencode2 opencode.exe; do
+	ln -s "$(command -v zsh)" "$FAKE/$a"
+	eq "an $a ancestor is opencode" opencode "$(under $a 'delta_agent_self')"
+done
 eq "the nearest agent wins over an outer one" pi \
 	"$("$FAKE/claude" -c '"$0" -c "zsh -c \". $1; delta_agent_self\"; :"; :' "$FAKE/pi" "$SCRIPTS/lib/agent-session.sh")"
 eq "posix sh can source it" pi \

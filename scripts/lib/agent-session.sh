@@ -24,14 +24,23 @@
 # extensions pass it to the scripts they exec, since those run outside any
 # agent tool call.
 
+# What an opencode process, and so its pane, can be called: npm installs `opencode2`
+# too, and the binary in its package is `opencode.exe`.
+DELTA_OPENCODE_NAMES='opencode opencode2 opencode.exe'
+
+# _delta_is_opencode_name <word> — a process name or argv[0], as a path too.
+_delta_is_opencode_name() {
+	case " $DELTA_OPENCODE_NAMES " in *" ${1##*/} "*) return 0 ;; esac
+	return 1
+}
+
 # _delta_agent_name <word> — the agent a process name or argv[0] denotes, if any.
 _delta_agent_name() {
 	case "${1##*/}" in
 		claude)   printf 'claude' ;;
 		pi)       printf 'pi' ;;
 		codex)    printf 'codex' ;;
-		opencode) printf 'opencode' ;;
-		*)        return 1 ;;
+		*)        _delta_is_opencode_name "$1" && printf 'opencode' ;;
 	esac
 }
 

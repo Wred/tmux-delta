@@ -465,6 +465,8 @@ out=$(tick)
 contains "a pending member nudges the manager" "nudged $MGR for: w:%7#3" "$out"
 contains "the nudge is typed into the pane" "[apex] a member just changed state" "$(keys)"
 contains "and submitted" "Enter" "$(keys)"
+# A second `local` of a variable prints it in zsh.
+lacks "…and the tick prints nothing else" "agent=" "$out"
 
 # The nudge deliberately carries no event detail — the manager's own
 # UserPromptSubmit hook attaches the real `pending` output as context, so
@@ -487,6 +489,36 @@ member 'w:%7' idle 3 -1
 sleep 30 & dead=$!; kill $dead; wait $dead 2>/dev/null || true
 out=$(NATIVE_PID=$dead tick)
 contains "a dead advertiser's manager is nudged as before" "[apex] a member just changed state" "$(keys)"
+
+# The process that a loaded opencode plugin names is an opencode (issue #190).
+ln -s "$(whence -p zsh)" "$TMPROOT/opencode"
+"$TMPROOT/opencode" -fc 'zmodload zsh/zselect; zselect -t 12000; true' &
+oc_pid=$!
+reset
+member 'w:%7' idle 3 -1
+out=$(PANE_CMD=opencode NATIVE_PID=$$ tick)
+eq "a recorded id that is another process's by now is not typed past" "" "$(keys)"
+contains "…and is no loaded plugin" "has not loaded the plugin" "$out"
+
+# npm installs opencode as `opencode2` too, and its binary is `opencode.exe`. Such a
+# pane is opencode's also where apex has no agent on record (issue #190). The second
+# one is on the allow list only when somebody put it there.
+for name in opencode2 opencode.exe; do
+	reset
+	member 'w:%7' idle 3 -1
+	out=$(PANE_CMD=$name NATIVE_PID=$oc_pid tick)
+	contains "$name without a conversation is not called delivered" "has no conversation of its own" "$out"
+
+	reset
+	member 'w:%7' idle 3 -1
+	functions -c _agent_cmds _agent_cmds_real
+	_agent_cmds() { print -r -- "opencode opencode2 opencode.exe" }
+	out=$(PANE_CMD=$name tick)
+	functions -c _agent_cmds_real _agent_cmds; unfunction _agent_cmds_real
+	eq "$name without the plugin is not typed into" "" "$(keys)"
+	contains "…and the tick says why" "has not loaded the plugin" "$out"
+done
+kill $oc_pid
 
 # ── not nudging twice for one event ───────────────────────────────────
 # A nudge can sit queued behind a long manager turn. Re-sending every second

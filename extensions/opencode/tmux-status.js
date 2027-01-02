@@ -12,6 +12,8 @@
  *    this agent is busy, blocked, or idle (agent-tmux-status.sh): `notify` (at once)
  *    for a permission or a question, `set` for a running turn, else `clear` (after a
  *    quiet window). Read from the TUI's state, so a missed event leaves nothing stuck.
+ *    A turn that the pane has gone on from, by /new or to another conversation,
+ *    counts until it ends.
  *
  * 2. Apex role. When a conversation comes up, and on every message the human sends,
  *    apex-manager-notify.sh relinks this tmux session's apex role to it.
@@ -138,9 +140,12 @@ function setup(ctx) {
 	//   chat    this pane's conversation
 	//   tried   those it has tried to take because it showed them
 	//   pill    what was last reported
-	//   lost    its conversation was deleted or went to another pane: no turn of it is here
+	//   told    the conversation that apex was last told of, for a member
+	//   lost    it gave up its conversation, or that was deleted: what was reported for it is over
+	//   left    conversations it went on from while a turn of theirs was running
 	//   outbox  messages that apex has marked as delivered and opencode has not taken
 	const state = (globalThis[Symbol.for("tmux-delta.opencode")] ??= { chat: undefined, tried: new Set(), pill: undefined, outbox: [] });
+	const left = (state.left ??= new Set()); // not there after a reload from an older version
 	const { outbox, tried } = state;
 
 	let self = {}; // this pane, and all of them, as of the last look
@@ -150,7 +155,7 @@ function setup(ctx) {
 	let scannedAt = 0;
 	let due = 0; // what there is to fetch
 	let typed; // { id, at }: the last input that found text in the input box, and the conversation shown
-	let left; // the same, once a key has found the box empty after it: that text has left it
+	let gone; // the same, once a key has found the box empty after it: that text has left it
 	let claiming = false; // state.chat is not settled yet
 	let hasBox = false;
 	let prompted; // the conversation the human has just written to
@@ -185,6 +190,8 @@ function setup(ctx) {
 		panes = [me, ...all.filter((p) => p.pane !== pane)];
 		lookedAt = Date.now();
 		if (state.chat && !mine(state.chat)) lose();
+		// One that another pane has taken is that pane's to report.
+		for (const id of left) if (!mine(id)) left.delete(id);
 		if ((me.chat || undefined) !== state.chat) await publish();
 		return true;
 	}
@@ -199,7 +206,11 @@ function setup(ctx) {
 			await publish();
 			// Another pane may have looked just before that, and claims it about now.
 			await new Promise((resolve) => setTimeout(resolve, 200));
-			if ((await look()) && state.chat === id) return true;
+			if ((await look()) && state.chat === id) {
+				if (before && before !== id && running(before)) left.add(before);
+				left.delete(id);
+				return true;
+			}
 			state.chat = before;
 			await publish();
 			return false;
@@ -207,7 +218,7 @@ function setup(ctx) {
 			claiming = false;
 		}
 	}
-	// The conversation of this pane was deleted, or another pane has it.
+	// This pane has no conversation any more.
 	function lose() {
 		state.chat = undefined;
 		state.lost = true;
@@ -225,8 +236,10 @@ function setup(ctx) {
 		}
 		return state.chat === id;
 	}
-	const family = () => [...new Set([state.chat, ...session.family(state.chat)])];
-	const busy = () => family().some((id) => session.status(id) === "running");
+	const withSubagents = (id) => [...new Set([id, ...session.family(id)])];
+	const family = () => withSubagents(state.chat);
+	const running = (id) => withSubagents(id).some((s) => session.status(s) === "running");
+	const busy = () => running(state.chat);
 
 	// Is anything typed into the input box, or into a dialog's? There is no documented
 	// way to ask. When it cannot be found that counts as no: a turn started over a
@@ -257,28 +270,31 @@ function setup(ctx) {
 	// The hook is not documented: undefined when it is missing, or no box is found.
 	const input = () => {
 		if (draft()) typed = { id: shown(), at: Date.now() };
-		else left = typed;
+		else gone = typed;
 		return false;
 	};
 	function fromHere(id) {
 		const text = draft();
 		if (!ctx.renderer.prependInputHandler || !hasBox) return undefined;
-		const from = text ? left : typed;
+		const from = text ? gone : typed;
 		if (!from || Date.now() - from.at > 2_000) return false;
 		if (from.id ? from.id !== id : !(session.get(id)?.time.created >= from.at)) return false;
 		if (typed === from) typed = undefined;
-		left = undefined;
+		gone = undefined;
 		return true;
 	}
 
 	// ── pill ──
 	function wanted() {
 		if (claiming) return;
-		// Without the conversation, what was reported for it no longer holds.
-		if (!state.chat) return state.lost && state.pill ? "clear" : undefined;
-		state.lost = false;
+		// A turn that goes on in a conversation the human went on from is still this pane's.
+		for (const id of left) if (!running(id)) left.delete(id);
+		const ids = [...(state.chat ? family() : []), ...[...left].flatMap(withSubagents)];
+		// With none, what was reported no longer holds.
+		if (!ids.length) return state.lost && state.pill ? "clear" : undefined;
+		if (state.chat) state.lost = false;
 		const asks = (id) => session.permission.list(id)?.length || session.form.list(id)?.length;
-		const now = family().some(asks) ? "notify" : busy() ? "set" : "clear";
+		const now = ids.some(asks) ? "notify" : ids.some((id) => session.status(id) === "running") ? "set" : "clear";
 		// Idle from the start is nothing to report.
 		if (state.pill === undefined && now === "clear") return;
 		return now;
@@ -288,9 +304,19 @@ function setup(ctx) {
 		if (painting || stopped) return;
 		painting = true;
 		try {
-			for (let next = wanted(); next && next !== state.pill && !stopped; next = wanted()) {
-				state.pill = next;
-				await run(STATUS, [next], state.chat);
+			while (!stopped) {
+				const next = wanted();
+				// A member's report also puts its conversation on record, which has to be the
+				// one the human is in, also where the state stays the same.
+				const chat = self.member && !claiming ? state.chat : undefined;
+				if (next && next !== state.pill) {
+					state.pill = next;
+					state.told = chat;
+					await run(STATUS, [next], state.chat);
+				} else if (chat && chat !== state.told) {
+					state.told = chat;
+					await run(APEX, ["event", "conversation"], chat);
+				} else break;
 			}
 		} catch {
 		} finally {
@@ -427,10 +453,14 @@ function setup(ctx) {
 				} else if (here === undefined && state.chat) {
 					// The human may have gone on in this one, or not: neither is sure now.
 					tried.add(id);
-					state.chat = undefined;
+					if (running(state.chat)) left.add(state.chat);
+					lose();
 				}
 			}
-			if (type === "session.deleted" && data.sessionID === state.chat) lose();
+			if (type === "session.deleted") {
+				left.delete(data.sessionID);
+				if (data.sessionID === state.chat) lose();
+			}
 			if (/^(session\.execution|permission|form)\./.test(type)) setTimeout(() => void pill(), 0);
 		} catch {}
 	});
