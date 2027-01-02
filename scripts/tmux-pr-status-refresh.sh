@@ -57,6 +57,7 @@ CACHE_TTL=60   # seconds between GitHub API re-fetches per session+branch
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/worktree.sh"
+source "${SCRIPTS}/lib/tmux-quote.sh"
 
 # Bail early if required tools are absent
 command -v gh  >/dev/null 2>&1 || exit 0
@@ -229,7 +230,8 @@ while IFS= read -r session; do
       expected_prefix="${pr_number}: "
       current_label=$(tmux show-option -t "$session" -qv @session_label 2>/dev/null || true)
       if [[ "$current_label" != "${expected_prefix}"* ]]; then
-        base_label="$current_label"
+        # The option holds `##` for a `#` (delta_tmux_text).
+        base_label="${current_label//[#][#]/#}"
         [[ "$base_label" =~ ^[0-9]+:\ (.*)$ ]] && base_label="${BASH_REMATCH[1]}"
         if [[ -z "$base_label" ]]; then
           main_tree=$(delta_main_worktree "$pane_path")
@@ -240,7 +242,7 @@ while IFS= read -r session; do
           [[ -z "$base_label" ]] && base_label="$session"
         fi
         (( ${#base_label} > 20 )) && base_label="${base_label:0:20}…"
-        tmux set-option -t "$session" @session_label "${expected_prefix}${base_label}" 2>/dev/null || true
+        tmux set-option -t "$session" @session_label "$(delta_tmux_text "${expected_prefix}${base_label}")" 2>/dev/null || true
       fi
     fi
   ) &

@@ -67,6 +67,7 @@ source "${SCRIPTS}/lib/apex-profiles.sh"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/agent-default.sh"
 source "${SCRIPTS}/lib/session-mark.sh"
+source "${SCRIPTS}/lib/tmux-quote.sh"
 source "${SCRIPTS}/lib/agent-session.sh"
 source "${SCRIPTS}/lib/claude-box.sh"
 source "${SCRIPTS}/lib/claude-waiting.sh"
@@ -76,7 +77,7 @@ APEX_QUIET_SECS=${APEX_QUIET_SECS:-30}
 
 # ─── tmux helpers ────────────────────────────────────────────────────
 
-_die() { print -u2 "tmux-apex: $*"; exit 1; }
+_die() { print -ru2 -- "tmux-apex: $*"; exit 1; }
 
 # _need_val <context> <flag> $# — guard a two-argument option.
 #
@@ -2132,8 +2133,8 @@ _cmd_authority() {
 		return 0
 	fi
 
-	print "repo     : $main"
-	print "repo key : $rkey"
+	print -r -- "repo     : $main"
+	print -r -- "repo key : $rkey"
 	print "authority: $(apex_authority_describe "$ans" "$sans")"
 	$answered || print "           (never answered for this repo — the default stands)"
 	print "           $(apex_auto_reap_describe "$(apex_authority_reap_state "$rkey")" "$confirmed")"
@@ -2302,14 +2303,14 @@ _cmd_init() {
 
 	tmux refresh-client -S 2>/dev/null
 	print "Apex manager active."
-	print "  session : $session"
-	print "  repo    : $main"
+	print -r -- "  session : $session"
+	print -r -- "  repo    : $main"
 	print "  pane    : ${TMUX_PANE:-<unknown>}"
-	print "  state   : $(apex_dir "$session")"
+	print -r -- "  state   : $(apex_dir "$session")"
 	print "  authority: $(apex_authority_describe "$rans" "$rself")"
 	print "             $(apex_auto_reap_describe "$rreap" "$confirmed")"
 	print "             $(apex_confirmed_describe "$confirmed")"
-	[[ -n $rkey ]] && print "  repo key : $rkey"
+	[[ -n $rkey ]] && print -r -- "  repo key : $rkey"
 	if [[ -n $rkey && -z $grant ]] && apex_authority_pending "$rkey"; then
 		[[ -z $asked ]] || print "  question : $asked"
 		print "  (nobody has confirmed this repo's settings yet. Read the answer with"
@@ -2335,7 +2336,7 @@ _cmd_stop() {
 	_apex_watch_stop "$session" >/dev/null 2>&1 || true
 	apex_event "$session" "$(jq -nc '{event:"manager-stop"}')"
 	tmux refresh-client -S 2>/dev/null
-	print "Apex mode off. Member sessions keep running; state kept at $(apex_dir "$session")"
+	print -r -- "Apex mode off. Member sessions keep running; state kept at $(apex_dir "$session")"
 }
 
 # ─── relink (session-restart recovery) ───────────────────────────────
@@ -2740,7 +2741,7 @@ _cmd_relink() {
 		# and `reap` do not take the member for dead (_member_alive_elsewhere).
 		tmux set-option -p -t "$pane" @apex_member "$old_key"
 		tmux set-option -p -t "$pane" @apex_session "$manager"
-		print -u2 "tmux-apex: relink: could not read $f, so this pane was not linked to it"
+		print -ru2 -- "tmux-apex: relink: could not read $f, so this pane was not linked to it"
 		return 1
 	fi
 	role=${rec[1]} issue=${rec[2]:-} review_pr=${rec[3]:-}
@@ -2999,8 +3000,8 @@ _cmd_spawn() {
 		--arg issue "$issue" --arg pr "$review_pr" \
 		'{event:"spawn", session:$s, role:$role, issue:$issue, review_pr:$pr}')"
 
-	print "Spawned ${role}: $session"
-	print "  worktree : $worktree"
+	print -r -- "Spawned ${role}: $session"
+	print -r -- "  worktree : $worktree"
 	print "  task     : ${issue:+issue #$issue}${review_pr:+PR #$review_pr}"
 	print "  profile  : ${profile:-<none>}"
 	print "  model    : ${model:-<default>}   permission-mode: ${perm:-<default>}"
@@ -3045,7 +3046,7 @@ _cmd_register_member() {
 		old_issue=$(jq -r '.issue // ""' "$stale" 2>/dev/null)
 		old_pr=$(jq -r '.review_pr // ""' "$stale" 2>/dev/null)
 		if [[ $old_issue != "$issue" || $old_pr != "$pr" ]]; then
-			print -u2 "tmux-apex: _register-member: replacing a stale record on $member"
+			print -ru2 -- "tmux-apex: _register-member: replacing a stale record on $member"
 			print -u2 "  (was issue='${old_issue}' pr='${old_pr}', now issue='${issue}' pr='${pr}')"
 			print -u2 "  — recycled pane id after a tmux restart; see issue #18"
 			# Both real callers redirect this to /dev/null (tmux-picker.sh's
@@ -3880,11 +3881,11 @@ _cmd_send() {
 		print -r -- "Stored in $target's inbox, but NOT DELIVERED: $_OPENCODE_NO_CHAT."
 		print "It arrives once a conversation is started or opened there; do not send it again."
 	elif [[ $_DELIVER_VIA == inbox:* ]]; then
-		print "Stored in $target's inbox (${_DELIVER_VIA}); its extension injects it in-process. Not yet confirmed read."
+		print -r -- "Stored in $target's inbox (${_DELIVER_VIA}); its extension injects it in-process. Not yet confirmed read."
 		[[ $_DELIVER_VIA == *claude ]] && ! _claude_waiter "$(_agent_pane "$target")" >/dev/null \
 			&& print "NOTE: nothing in its pane is waiting for messages right now; it reads this when its next turn starts or ends."
 	else
-		print "Delivered to $target (${_DELIVER_VIA})."
+		print -r -- "Delivered to $target (${_DELIVER_VIA})."
 	fi
 	if [[ -n ${APEX_SEND_UNCONFIRMED:-} ]]; then
 		print "NOTE: the input box never drained, but the pane stayed busy — assumed submitted, not re-sent."
@@ -5120,11 +5121,11 @@ _cmd_link() {
 		print -u2 "tmux-apex: WARNING — 'codex queue' did not answer in time. codex may have the briefing,"
 		print -u2 "  so it was not typed as well. Check the reviewer's pane; if it is idle, send it again."
 	else
-		print -u2 "tmux-apex: WARNING — linked, but could not brief the reviewer ($reviewer)."
+		print -ru2 -- "tmux-apex: WARNING — linked, but could not brief the reviewer ($reviewer)."
 		print -u2 "  it will not know to record a verdict, and the loop will escalate as stuck."
 	fi
-	print "  worker   : $worker"
-	print "  reviewer : $reviewer"
+	print -r -- "  worker   : $worker"
+	print -r -- "  reviewer : $reviewer"
 }
 
 _cmd_unlink() {
@@ -5147,7 +5148,7 @@ _cmd_unlink() {
 			  "pair_worker_head":""}'
 	done
 	apex_event "$manager" "$(jq -nc --arg s "$member" '{event:"pair-unlink", session:$s}')"
-	print "Unlinked ${member}${pair:+ and $pair}."
+	print -r -- "Unlinked ${member}${pair:+ and $pair}."
 }
 
 # pair-resume — hand a stuck loop back to the agents after a human has
@@ -5189,7 +5190,7 @@ _cmd_pair_resume() {
 		(( extend > max )) || _die "pair-resume: --max-rounds ${extend} is not above the current cap (${max})"
 		max="$extend"
 	elif (( round >= max )); then
-		_die "pair-resume: round ${round} is already at the cap (${max}), so the loop would escalate again on the reviewer's first finding. Raise it: pair-resume ${member} --max-rounds $(( max + 2 ))"
+		_die "pair-resume: round ${round} is already at the cap (${max}), so the loop would escalate again on the reviewer's first finding. Raise it: pair-resume ${(q)member} --max-rounds $(( max + 2 ))"
 	fi
 
 	# A resume re-invokes the reviewer *now*, against whatever is on the branch
@@ -5211,7 +5212,7 @@ _cmd_pair_resume() {
 		if [[ $wdirty == true ]]; then
 			why="${why:+${why} and }its worktree is dirty"
 		fi
-		[[ -n $why ]] && _die "pair-resume: the worker ($worker) is still mid-change (${why}), so re-invoking the reviewer now would re-review unchanged code and spend a round doing it. Wait for it to finish and push, then resume. To resume anyway: pair-resume ${member} --force"
+		[[ -n $why ]] && _die "pair-resume: the worker ($worker) is still mid-change (${why}), so re-invoking the reviewer now would re-review unchanged code and spend a round doing it. Wait for it to finish and push, then resume. To resume anyway: pair-resume ${(q)member} --force"
 	fi
 
 	local m
@@ -5250,12 +5251,12 @@ _cmd_pair_resume() {
 	# loop that is a deferral, but a human ran this command and can look at the
 	# pane, so report it rather than either dying or claiming confirmation.
 	if (( resume_rc == 2 )); then
-		print -u2 "tmux-apex: pair-resume: the re-review request is in ${reviewer}'s input box but the pane was"
+		print -ru2 -- "tmux-apex: pair-resume: the re-review request is in ${reviewer}'s input box but the pane was"
 		print -u2 "  repainting throughout, so submission could not be confirmed. It is most likely"
 		print -u2 "  working on it — check the pane before resuming again."
 	elif (( resume_rc == 3 )); then
 		print -u2 "tmux-apex: pair-resume: 'codex queue' did not answer in time. codex may have the re-review"
-		print -u2 "  request, so it was not typed as well. Check ${reviewer}'s pane; if it is idle, resume again."
+		print -ru2 -- "  request, so it was not typed as well. Check ${reviewer}'s pane; if it is idle, resume again."
 	elif (( resume_rc )); then
 		_die "pair-resume: could not reach the reviewer ($reviewer)"
 	fi
@@ -5736,8 +5737,8 @@ _cmd_status() {
 		return
 	fi
 
-	print "Apex manager: $manager"
-	print "State: $(apex_dir "$manager")"
+	print -r -- "Apex manager: $manager"
+	print -r -- "State: $(apex_dir "$manager")"
 	print "Authority: $(apex_authority_describe "$(_apex_status_authority "$manager")" \
 		"$(_apex_status_authority "$manager" self_review)")"
 	local confirmed
@@ -5883,7 +5884,7 @@ _cmd_status() {
 		for r in "${stuck[@]}"; do
 			printf '  %-32s %s\n' "${r%%$'\t'*}" "${r#*$'\t'}"
 		done
-		print "  'check' cannot hand them over and mark them (disk full, $(apex_dir "$manager")/inbox"
+		print -r -- "  'check' cannot hand them over and mark them (disk full, $(apex_dir "$manager")/inbox"
 		print "  or a lock file in it not writable, jq failing, or its reader gone). They arrive once it can."
 	fi
 
@@ -6234,7 +6235,7 @@ _cmd_pending() {
 		if [[ -n $gone ]]; then
 			gone_at=$(apex_member_get "$manager" "$s" gone)
 			[[ -n $gone_at ]] || gone_at=$(date +%s)
-			gone=" No agent is running for it (${gone}), so it will not answer or move on by itself, and may not have finished. '${SELF} recover ${s}' shows how it would be restarted; add --yes to do it."
+			gone=" No agent is running for it (${gone}), so it will not answer or move on by itself, and may not have finished. '${SELF} recover ${(q)s}' shows how it would be restarted; add --yes to do it."
 			attn_reason="" attn_note=""
 		elif [[ $st == idle ]]; then
 			relinked=$(jq -r 'select(.relinked.seq == (.seq // 0)) | .relinked.was' \
@@ -6253,9 +6254,9 @@ _cmd_pending() {
 			dialog)
 				attn_note=" It is blocked on a dialog its agent reported (not read off the pane), and will not move or report again until someone answers it in its pane.${attn_detail:+ Dialog: ${attn_detail}}" ;;
 			interrupted)
-				attn_note=" Its turn died mid-response, so the agent is alive and idle but has no intention of continuing, and may have uncommitted work. Tell it to carry on with '${SELF} send ${s} <continue where you left off>'.${attn_detail:+ Pane: ${attn_detail}}" ;;
+				attn_note=" Its turn died mid-response, so the agent is alive and idle but has no intention of continuing, and may have uncommitted work. Tell it to carry on with '${SELF} send ${(q)s} <continue where you left off>'.${attn_detail:+ Pane: ${attn_detail}}" ;;
 			unknown)
-				attn_note=" Its pane shows neither a dialog nor a ready input box, so why it is waiting could not be determined — look at it with 'tmux capture-pane -p -t ${s}' before assuming it is fine." ;;
+				attn_note=" Its pane shows neither a dialog nor a ready input box, so why it is waiting could not be determined — look at it with 'tmux capture-pane -p -t ${(q)s}' before assuming it is fine." ;;
 		esac
 		# Only the escalation says how long, because only there is the
 		# duration the reason for the line existing at all.
@@ -6284,7 +6285,7 @@ _cmd_pending() {
 			[[ -n $spawned ]] || spawned=$(apex_member_get "$manager" "$s" spawned_at)
 			age=""
 			[[ $spawned == <-> ]] && age=" for $(( $(date +%s) - spawned ))s"
-			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }status=starting${age} — it has never taken a turn. Its agent may have failed to launch, its hooks may not be wired (${SELF} doctor), or it was recovered and is waiting at an empty prompt. Look at the pane, then either '${SELF} send ${s} <continue where you left off>' or recover/respawn it. Not reported again unless it changes.")
+			events+=("[apex] session=${s} role=${role} ${task:+task=${task} }status=starting${age} — it has never taken a turn. Its agent may have failed to launch, its hooks may not be wired (${SELF} doctor), or it was recovered and is waiting at an empty prompt. Look at the pane, then either '${SELF} send ${(q)s} <continue where you left off>' or recover/respawn it. Not reported again unless it changes.")
 		else
 			# attention carries its reason inline: from the ping line alone,
 			# "blocked at a dialog nobody can answer" and "ended its turn at
@@ -6343,7 +6344,7 @@ ${(F)events}" || rc=$?
 	fi
 	if $mark; then apex_lock_release "$lock"; fi
 	if (( held )); then
-		print -u2 "tmux-apex: pending: $held event(s) held back, they cannot be marked delivered (disk full, or $(apex_members_dir "$manager") not writable)"
+		print -ru2 -- "tmux-apex: pending: $held event(s) held back, they cannot be marked delivered (disk full, or $(apex_members_dir "$manager") not writable)"
 		[[ -n $thread ]] && (( ${#events} )) || rc=74
 	fi
 	return $rc
@@ -7017,7 +7018,7 @@ _reap_cleanup() {
 	$force || keep=1
 	out=$(TMUX_DELTA_ASSUME_YES=1 TMUX_DELTA_KEEP_SESSION=1 TMUX_DELTA_KEEP_CHANGES=$keep TMUX_DELTA_BRANCH_AT=$head "${SCRIPTS}/tmux-picker.sh" --delete-wt "wt:${wt}" 2>&1)
 	if [[ -d $wt ]]; then
-		print "  worktree survived cleanup: $wt"
+		print -r -- "  worktree survived cleanup: $wt"
 		[[ -n $out ]] && print -r -- "  ${out//$nl/$nl  }"
 		return 1
 	fi
@@ -7293,16 +7294,16 @@ _cmd_reap() {
 			continue
 		elif [[ -n $user ]]; then
 			# One that is reaped next takes the worktree along.
-			(( ${done_members[(Ie)$user]} )) || print "  Kept the worktree of $s: $user is using it."
+			(( ${done_members[(Ie)$user]} )) || print -r -- "  Kept the worktree of $s: $user is using it."
 		elif (( shared )); then
-			print "  Kept the worktree of $s: another member is in the session that goes with it."
+			print -r -- "  Kept the worktree of $s: another member is in the session that goes with it."
 		elif
 			# Without --force, named from the look that let it go.
 			if $force; then _reap_say_lost "$wt"; elif [[ -d $wt ]]; then _reap_print_lost "$wt"; fi
 			! _reap_cleanup "$wt" $force "$head"
 		then
 			apex_member_merge_existing "$manager" "$s" '{"reaping":null}' || true
-			print "  Kept $s — its record is the only way \`recover\` can reach that work."
+			print -r -- "  Kept $s — its record is the only way \`recover\` can reach that work."
 			[[ -z $wt ]] || stays[${wt:A}]=$s
 			continue
 		else
@@ -7311,7 +7312,7 @@ _cmd_reap() {
 
 		apex_member_remove "$manager" "$s"
 		apex_event "$manager" "$(jq -nc --arg s "$s" '{event:"reap", session:$s}')"
-		print "Reaped $s"
+		print -r -- "Reaped $s"
 	done
 
 	# Last, because the two halves of a pair can have a session each, and the
@@ -7323,7 +7324,7 @@ _cmd_reap() {
 			why=$(_session_stays "$id" "$wt" "$tasks[$wt]")
 			if [[ -n $why ]]; then
 				name=$(tmux display-message -p -t "$id" '#S')
-				print "  Left session $name open: $why."
+				print -r -- "  Left session $name open: $why."
 				[[ $why == "it is the manager's" ]] \
 					|| print -r -- "  Once you are done with it: tmux kill-session -t ${(qq):-=$name}"
 			else
@@ -7464,7 +7465,7 @@ _apex_continue_resumed() {
 	local -a ev=(--arg s "$member")
 	if [[ ${APEX_RECOVER_NUDGE:-1} != 1 ]]; then
 		print "  NOT nudged (APEX_RECOVER_NUDGE=${APEX_RECOVER_NUDGE}): it is waiting at an empty prompt and will not start on its own."
-		print "  Send it a continuation yourself: ${SELF} send ${member} <continue where you left off>"
+		print -r -- "  Send it a continuation yourself: ${SELF} send ${(q)member} <continue where you left off>"
 		apex_event "$manager" "$(jq -nc "${ev[@]}" \
 			'{event:"recover-continue", session:$s, delivered:false, reason:"disabled"}')"
 		return 0
@@ -7472,7 +7473,7 @@ _apex_continue_resumed() {
 
 	if ! _apex_wait_for_agent "$pane" "$APEX_RECOVER_NUDGE_WAIT"; then
 		print "  NOT nudged: pane ${pane} was still not running an agent after ${APEX_RECOVER_NUDGE_WAIT}s, so it is waiting at an empty prompt and will not start on its own."
-		print "  Its launch may have failed. Look at the pane; if the agent is up, ${SELF} send ${member} <continue where you left off>"
+		print -r -- "  Its launch may have failed. Look at the pane; if the agent is up, ${SELF} send ${(q)member} <continue where you left off>"
 		apex_event "$manager" "$(jq -nc "${ev[@]}" \
 			'{event:"recover-continue", session:$s, delivered:false,
 			  reason:"pane never came up as an agent"}')"
@@ -7512,7 +7513,7 @@ _apex_continue_resumed() {
 			why="codex is asking in pane ${pane} whether to trust the folder, so what was typed was not submitted"
 		fi
 		print "  NOT nudged: ${why}. It has not been told to continue."
-		print "  Look at the pane, then: ${SELF} send ${member} <continue where you left off>"
+		print -r -- "  Look at the pane, then: ${SELF} send ${(q)member} <continue where you left off>"
 		apex_event "$manager" "$(jq -nc "${ev[@]}" --argjson rc "$rc" \
 			'{event:"recover-continue", session:$s, delivered:false, deliver_rc:$rc}')"
 		return 0
@@ -7539,7 +7540,7 @@ _apex_continue_resumed() {
 		print "  Nudged it to continue (${_DELIVER_VIA:-codex queue}) — it has started a turn."
 	elif (( rc == 7 )); then
 		print "  'codex queue' did not answer in time, and it has not started a turn after ${APEX_RECOVER_NUDGE_CONFIRM}s."
-		print "  codex may have the nudge, so it was not typed as well. Look at the pane; if it stays idle, ${SELF} send ${member} <continue where you left off>"
+		print -r -- "  codex may have the nudge, so it was not typed as well. Look at the pane; if it stays idle, ${SELF} send ${(q)member} <continue where you left off>"
 	else
 		# Delivered but never acted on. The likeliest cause is the one
 		# _pane_is_agent cannot rule out: the agent had execed but was still
@@ -7547,7 +7548,7 @@ _apex_continue_resumed() {
 		print "  Nudged it (${_DELIVER_VIA}), but it has NOT started a turn after ${APEX_RECOVER_NUDGE_CONFIRM}s."
 		[[ -n ${APEX_SEND_UNCONFIRMED:-} ]] \
 			&& print "  Its input box never drained either, so the keystrokes may never have been accepted."
-		print "  It was probably still restoring its conversation when the nudge was typed. Look at the pane; if it is idle at an empty prompt, ${SELF} send ${member} <continue where you left off>"
+		print -r -- "  It was probably still restoring its conversation when the nudge was typed. Look at the pane; if it is idle at an empty prompt, ${SELF} send ${(q)member} <continue where you left off>"
 		print "  If it really never starts, it stays status=starting and \`pending\` reports it after ${APEX_STARTING_STALE}s."
 	fi
 
@@ -7609,7 +7610,7 @@ _cmd_recover() {
 		[[ -z $s ]] && continue
 		(( ${#want} )) && [[ ${want[(Ie)$s]} == 0 ]] && continue
 		if note=$(_member_unclear "$manager" "$s"); then
-			print "  $s  — $note"
+			print -r -- "  $s  — $note"
 			continue
 		fi
 		exited=$(_member_agent_pane "$manager" "$s")
@@ -7633,7 +7634,7 @@ _cmd_recover() {
 		session=$(_recover_session "$s" "$exited")
 
 		if [[ -z $wt || ! -d $wt ]]; then
-			print "  $s  — SKIP: worktree gone (${wt:-<unrecorded>}); nothing to recover into"
+			print -r -- "  $s  — SKIP: worktree gone (${wt:-<unrecorded>}); nothing to recover into"
 			continue
 		fi
 
@@ -7660,7 +7661,7 @@ _cmd_recover() {
 				fi
 			done
 			if [[ -n $dup ]]; then
-				print "  $s  — SKIP: ${session}:${dup} is already live on ${task:-this session}"
+				print -r -- "  $s  — SKIP: ${session}:${dup} is already live on ${task:-this session}"
 				continue
 			fi
 		fi
@@ -7689,7 +7690,7 @@ _cmd_recover() {
 
 		plan+=("${s}"$'\t'"${session}"$'\t'"${wt}"$'\t'"${role}"$'\t'"${task}"$'\t'"${sid}"$'\t'"${agent}"$'\t'"${mode}"$'\t'"${model}"$'\t'"${perm}"$'\t'"${profile}"$'\t'"${issue}"$'\t'"${pr}"$'\t'"${exited}")
 		[[ -n $exited ]] && note+="; its agent has exited, so a new pane is added and ${exited} is left to you"
-		print "  $s  — role=${role} ${task:+task=${task} }worktree=${wt}  ${note}"
+		print -r -- "  $s  — role=${role} ${task:+task=${task} }worktree=${wt}  ${note}"
 	done
 
 	if (( ${#plan} == 0 )); then
@@ -7715,13 +7716,13 @@ _cmd_recover() {
 		# The plan may be minutes old by now: nudging each member before this one
 		# takes a while, and someone may have brought this one back.
 		if [[ ! -f $(apex_member_file "$manager" "$old_key") ]]; then
-			print "Skipped $old_key: its record has moved since the plan was made"
+			print -r -- "Skipped $old_key: its record has moved since the plan was made"
 			continue
 		fi
 		if { { [[ -n $exited ]] && _member_alive "$old_key" } \
 				|| _member_alive_elsewhere "$manager" "$old_key" } \
 			&& ! _member_agent_exited "$manager" "$old_key"; then
-			print "Skipped $old_key: its pane has an agent again"
+			print -r -- "Skipped $old_key: its pane has an agent again"
 			continue
 		fi
 		session=$(_recover_session "$old_key" "$exited" "$session")
@@ -7733,7 +7734,7 @@ _cmd_recover() {
 		local pct=$DELTA_AGENT_PANE_PCT_EXTRA
 		if ! _session_alive "$session"; then
 			delta_new_session "$session" "$wt" 2>/dev/null \
-				|| { print -u2 "recover: could not create session '$session'"; continue }
+				|| { print -ru2 -- "recover: could not create session '$session'"; continue }
 			_apex_session_label "$session" "$wt" "$pr"
 			pct=$DELTA_AGENT_PANE_PCT_NEW
 		fi
@@ -7743,9 +7744,9 @@ _cmd_recover() {
 		prompt=$(delta_task_prompt "$issue" "$pr" "$mode" "$agent")
 		inner=$(delta_agent_launch_cmd "${(q)agent}" "$model" "$perm" "$system" "$prompt" "$wt" "$adapter" "$sid" 1)
 		pane=$(tmux split-window -t "$session" -h -p $pct -c "$wt" -P -F '#{pane_id}' \
-			"direnv exec ${(q)wt} zsh -ic ${(q)inner}" 2>/dev/null)
+			direnv exec "$(delta_tmux_arg "$wt")" zsh -ic "$inner" 2>/dev/null)
 		if [[ -z $pane ]]; then
-			print -u2 "recover: could not create an agent pane in '$session'"
+			print -ru2 -- "recover: could not create an agent pane in '$session'"
 			continue
 		fi
 
@@ -7767,7 +7768,7 @@ _cmd_recover() {
 			"{\"status\":\"starting\",\"recovered_at\":$now}" || true
 		if [[ $(apex_member_key "$manager" "$old_key") != "$new_key" ]]; then
 			tmux kill-pane -t "$pane" 2>/dev/null
-			print -u2 "recover: could not move the record of $old_key to its new pane (is the disk full, or another move stuck?). It is as it was; try again."
+			print -ru2 -- "recover: could not move the record of $old_key to its new pane (is the disk full, or another move stuck?). It is as it was; try again."
 			continue
 		fi
 		# Only now, with the pane there to stay.
@@ -7775,7 +7776,7 @@ _cmd_recover() {
 		# The old pane keeps its scrollback but stops being the member.
 		[[ -n $exited ]] && _apex_pane_release "$exited"
 		[[ -z ${_APEX_SET_ASIDE[$new_key]:-} ]] \
-			|| print "  ${new_key} was also the key of another dead member, from before tmux restarted. That one is ${_APEX_SET_ASIDE[$new_key]} now."
+			|| print -r -- "  ${new_key} was also the key of another dead member, from before tmux restarted. That one is ${_APEX_SET_ASIDE[$new_key]} now."
 		_cmd_register_member "$pane" "$manager" "$role" "$task" "$wt" \
 			"$model" "$perm" "$mode" "$agent" "$profile" "$issue" "$pr" "$sid" >/dev/null
 		apex_member_merge "$manager" "$new_key" "$(jq -nc --arg born "$born" --argjson now "$now" \
@@ -7787,13 +7788,13 @@ _cmd_recover() {
 			  agent_session_id:$sid, resumed:($sid != "")}')"
 
 		if [[ -n $sid ]]; then
-			print "Recovered $new_key (resumed conversation $sid)"
+			print -r -- "Recovered $new_key (resumed conversation $sid)"
 			# A resumed agent restores context and waits; a fresh one was launched
 			# with the task prompt and is already working. Only the first needs
 			# telling to carry on, and only the first must never be re-prompted.
 			_apex_continue_resumed "$manager" "$new_key" "$pane"
 		else
-			print "Recovered $new_key (fresh conversation — nothing resumable found)"
+			print -r -- "Recovered $new_key (fresh conversation — nothing resumable found)"
 		fi
 	done
 
@@ -8629,19 +8630,19 @@ _cmd_watch() {
 				iv=$(_apex_watch_state "$manager" interval);  [[ -z $iv ]] && iv='?'
 				gr=$(_apex_watch_state "$manager" box_grace); [[ -z $gr ]] && gr='?'
 				rn=$(_apex_watch_state "$manager" renudge);   [[ -z $rn ]] && rn='?'
-				print "watch: running (pid $pid) for $manager"
+				print -r -- "watch: running (pid $pid) for $manager"
 				print "  interval=${iv}s box-grace=${gr}s re-nudge=${rn}s"
 				_apex_watch_stale "$manager" && print "  code: STALE — older than the scripts on disk$(_apex_watch_reload_note "$manager")"
 			else
-				print "watch: not running for $manager"
+				print -r -- "watch: not running for $manager"
 				return 1
 			fi
 			return 0 ;;
 		stop)
 			if _apex_watch_stop "$manager"; then
-				print "watch: stopped for $manager"
+				print -r -- "watch: stopped for $manager"
 			else
-				print "watch: was not running for $manager"
+				print -r -- "watch: was not running for $manager"
 			fi
 			return 0 ;;
 		once)
@@ -8657,7 +8658,7 @@ _cmd_watch() {
 			# server and reports; `--daemon` is the loop itself.
 			_apex_watch_check_knobs
 			if pid=$(_apex_watch_running "$manager"); then
-				print "watch: already running (pid $pid) for $manager"
+				print -r -- "watch: already running (pid $pid) for $manager"
 				return 0
 			fi
 			_apex_watch_start "$manager"
@@ -8667,9 +8668,9 @@ _cmd_watch() {
 				pid=$(_apex_watch_running "$manager") && break
 			done
 			if [[ -n $pid ]]; then
-				print "watch: started (pid $pid, interval ${APEX_WATCH_INTERVAL}s) for $manager"
+				print -r -- "watch: started (pid $pid, interval ${APEX_WATCH_INTERVAL}s) for $manager"
 			else
-				print -u2 "watch: could not start a poller for $manager"
+				print -ru2 -- "watch: could not start a poller for $manager"
 				return 1
 			fi
 			return 0 ;;
@@ -8705,7 +8706,7 @@ _cmd_watch() {
 			break
 		fi
 		if pid=$(_apex_watch_running "$manager"); then
-			print "watch: already running (pid $pid) for $manager"
+			print -r -- "watch: already running (pid $pid) for $manager"
 			return 0
 		fi
 	done

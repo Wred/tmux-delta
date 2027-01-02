@@ -40,7 +40,7 @@ coding_agent=$(tmux show-environment -t "$session" CODING_AGENT 2>/dev/null | cu
 # exactly the corruption reported in issue #18. The picker now clears the other
 # var; refuse to trust a session that still has both rather than concatenating.
 if [[ -n $issue && -n $pr ]]; then
-	print -u2 "tmux-dev-layout: session '$session' has both CODING_AGENT_ISSUE=$issue and"
+	print -ru2 -- "tmux-dev-layout: session '$session' has both CODING_AGENT_ISSUE=$issue and"
 	print -u2 "  CODING_AGENT_PR=$pr set; using the PR and ignoring the issue. One of them is"
 	print -u2 "  stale — a reused session name (see issue #18)."
 	issue=""
@@ -88,6 +88,7 @@ prompt=$(delta_task_prompt "$issue" "$pr" "$mode" "$resolved_agent")
 # inside the pane, so adapter selection has to happen there too.
 local adapter="${SELF:h}/lib/agent-adapter.sh"
 source "${SELF:h}/lib/agent-launch.sh"
+source "${SELF:h}/lib/tmux-quote.sh"
 local inner
 # The trailing arguments are the resume id (never used here — this is a fresh
 # session) and the managed marker. The marker is derived from
@@ -102,7 +103,7 @@ inner=$(delta_agent_launch_cmd '${CODING_AGENT:-'${DELTA_DEFAULT_AGENT}'}' "$age
 local agent_pane
 agent_pane=$(tmux split-window -h -p $DELTA_AGENT_PANE_PCT_NEW \
 	-c "$project_dir" -P -F '#{pane_id}' \
-	"direnv exec ${(q)project_dir} zsh -ic ${(q)inner}")
+	direnv exec "$(delta_tmux_arg "$project_dir")" zsh -ic "$inner")
 [[ -n $agent_pane ]] && tmux set-option -t "$session" @agent_pane "$agent_pane"
 
 # Register this pane with apex (member identity is session:pane_id) if this

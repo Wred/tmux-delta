@@ -10,6 +10,7 @@
 # comment said "kept in step with" — the standing invitation to drift.
 
 source "${${(%):-%x}:h}/worktree.sh"
+source "${${(%):-%x}:h}/tmux-quote.sh"
 
 # delta_session_label <session-name> <session-path> [pr-number] — set
 # @session_label on <session-name>. No-op outside a git worktree.
@@ -30,5 +31,5 @@ delta_session_label() {
 		short_label="${pr_number}: ${short_label}"
 	fi
 
-	tmux set-option -t "$session_name" @session_label "$short_label" 2>/dev/null
+	tmux set-option -t "$session_name" @session_label "$(delta_tmux_text "$short_label")" 2>/dev/null
 }

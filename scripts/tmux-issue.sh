@@ -30,13 +30,15 @@ if [[ -z $issues_json || $issues_json == "[]" ]]; then
 	exit 0
 fi
 
-formatted=$(echo "$issues_json" | jq -r '
+# What somebody else wrote is one line, with no control sequences in it.
+formatted=$(print -r -- "$issues_json" | jq -r '
+  def clean: (. // "") | gsub("\\p{Cc}+"; " ");
   .[] |
-  (.labels | map(.name) | join(",")) as $labels |
-  (.assignees | map("@" + .login) | join(",")) as $assignees |
+  (.labels | map(.name | clean) | join(",")) as $labels |
+  (.assignees | map("@" + .login | clean) | join(",")) as $assignees |
   (if $labels == "" then "" else "  [2m[\($labels)][0m" end) as $labels_col |
   (if $assignees == "" then "" else "  [2m\($assignees)[0m" end) as $assignees_col |
-  "\(.number)\t#\(.number)  \(.title)\($labels_col)\($assignees_col)"
+  "\(.number)\t#\(.number)  \(.title | clean)\($labels_col)\($assignees_col)"
 ')
 
 # Highlight issues that already have an active tmux session (via their worktree)
@@ -52,7 +54,7 @@ while IFS= read -r wt_line; do
 done < <(delta_worktrees)
 
 if (( ${#active_issue_nums} > 0 )); then
-	formatted=$(echo "$formatted" | while IFS= read -r line; do
+	formatted=$(print -r -- "$formatted" | while IFS= read -r line; do
 		num=${line%%$'\t'*}
 		if (( ${active_issue_nums[(Ie)$num]} )); then
 			display=${line#*$'\t'}
@@ -63,11 +65,11 @@ if (( ${#active_issue_nums} > 0 )); then
 	done)
 fi
 
-result=$(echo "$formatted" | fzf --ansi --delimiter=$'\t' --with-nth=2 \
+result=$(print -r -- "$formatted" | fzf --ansi --delimiter=$'\t' --with-nth=2 \
 	--header "enter: interactive · ctrl-a: autonomous" \
 	--expect "ctrl-a")
-key=$(echo "$result" | sed -n '1p')
-selected_line=$(echo "$result" | sed -n '2p')
+key=$(print -r -- "$result" | sed -n '1p')
+selected_line=$(print -r -- "$result" | sed -n '2p')
 issue_number=${selected_line%%$'\t'*}
 
 if [[ -z $issue_number ]]; then
@@ -86,7 +88,7 @@ if [[ -z $issue_json ]]; then
 	exit 1
 fi
 
-issue_title=$(echo "$issue_json" | jq -r '.title')
+issue_title=$(print -r -- "$issue_json" | jq -r '.title')
 
 lower_title=${issue_title:l}
 slug=${lower_title//[^a-z0-9]/-}
@@ -111,7 +113,7 @@ done < <(delta_worktrees)
 if [[ -n $existing ]]; then
 	selected="$existing"
 	is_new_worktree=0
-	echo "Reusing existing worktree: $selected"
+	print -r -- "Reusing existing worktree: $selected"
 else
 	made=$(_gwt_branch "$branch")
 	gwta "$branch"

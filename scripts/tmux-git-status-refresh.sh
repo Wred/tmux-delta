@@ -16,6 +16,7 @@ set -u
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPTS}/lib/pr-cache.sh"
 source "${SCRIPTS}/lib/worktree.sh"
+source "${SCRIPTS}/lib/tmux-quote.sh"
 
 ICON_GITHUB=$'\xef\x82\x9b'   # U+F09B  nf-fa-github
 ICON_GITLAB=$'\xef\x8a\x96'   # U+F296  nf-fa-gitlab
@@ -64,7 +65,7 @@ if [[ -n "$branch" ]]; then
   # Slow path: probe service API for unknown hostnames, cache result per host
   if [[ -z "$icon" && -n "$hostname" ]]; then
     cache_dir="${HOME}/.cache/tmux-git-service"
-    cache_file="${cache_dir}/${hostname//:/_}"
+    cache_file="${cache_dir}/${hostname//[:\/]/_}"
     mkdir -p "$cache_dir"
 
     if [[ -f "$cache_file" ]]; then
@@ -166,6 +167,13 @@ current_session=$(tmux display-message -p '#S' 2>/dev/null || true)
 prev_session_type=""
 [[ -n "$current_session" ]] && prev_session_type=$(tmux show-option -t "$current_session" -qv @session_type 2>/dev/null || true)
 
+# In the status line `#[...]` is a style and `##` is a `#`. Before the comparison
+# below, since the options hold them like this too.
+branch=${branch//[#]/##}
+repo=${repo//[#]/##}
+pr_title=${pr_title//[#]/##}
+pr_author=${pr_author//[#]/##}
+
 prev_branch=$(tmux show-option -gqv @git_branch_cache)
 prev_icon=$(tmux show-option -gqv @git_icon_cache)
 prev_repo=$(tmux show-option -gqv @git_repo_cache)
@@ -174,12 +182,12 @@ prev_pr_title=$(tmux show-option -gqv @git_pr_title_cache)
 prev_pr_author=$(tmux show-option -gqv @git_pr_author_cache)
 
 if [[ "$branch" != "$prev_branch" || "$icon" != "$prev_icon" || "$repo" != "$prev_repo" || "$pr_number" != "$prev_pr_number" || "$pr_title" != "$prev_pr_title" || "$pr_author" != "$prev_pr_author" || "$session_type" != "$prev_session_type" ]]; then
-  tmux set-option -g @git_branch_cache    "$branch"
+  tmux set-option -g @git_branch_cache    "$(delta_tmux_arg "$branch")"
   tmux set-option -g @git_icon_cache      "$icon"
-  tmux set-option -g @git_repo_cache      "$repo"
+  tmux set-option -g @git_repo_cache      "$(delta_tmux_arg "$repo")"
   tmux set-option -g @git_pr_number_cache "$pr_number"
-  tmux set-option -g @git_pr_title_cache  "$pr_title"
-  tmux set-option -g @git_pr_author_cache "$pr_author"
+  tmux set-option -g @git_pr_title_cache  "$(delta_tmux_arg "$pr_title")"
+  tmux set-option -g @git_pr_author_cache "$(delta_tmux_arg "$pr_author")"
   [[ -n "$current_session" ]] && tmux set-option -t "$current_session" @session_type "$session_type" 2>/dev/null || true
   tmux refresh-client -S 2>/dev/null || true
 fi
