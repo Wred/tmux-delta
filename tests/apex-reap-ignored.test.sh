@@ -508,11 +508,13 @@ done
 
 print "\n--force, and git does not remove the worktree"
 worktree
-git -C main worktree lock "$WT"
+# Locked as git starts, so that it is git that fails: reap holds one locked before.
+print -r -- "git -C '$TMPROOT/main' worktree lock '$WT'" > on-remove
 agent ""
 print -r -- "kill -HUP $AGENT; : > '$TMPROOT/closed'" > on-kill
 contains "kept" "Kept team:%1" "$(reap --yes --force)"
 git -C main worktree unlock "$WT"
+command rm -f on-remove.ran
 out=$(reap --yes)
 contains "the next one knows of the process" "a process from a closed pane of its worktree still runs (pid $AGENT)" "$out"
 there "the worktree stays" "$WT/src/code"
@@ -700,12 +702,13 @@ command rm -f on-kill.ran
 print "\na pair, and git cannot remove the worktree"
 worktree
 member %2 "$WT"
-git -C main worktree lock "$WT"
+print -r -- "git -C '$TMPROOT/main' worktree lock '$WT'" > on-remove
 out=$(reap --yes)
 contains "the second is kept" "Kept team:%2 — its record" "$out"
 there "the worktree stays" "$WT/src/code"
 there "its record stays" "$MEMBERS/team:%2.json"
 git -C main worktree unlock "$WT"
+command rm -f on-remove.ran
 
 print "\nwhat is written as git removes the worktree"
 worktree
@@ -986,6 +989,98 @@ if [[ $EUID != 0 ]]; then
 	there "with their panes" on-kill
 	command rm -f on-kill
 	chmod 755 "$WT/node_modules/pkg/ro"
+fi
+
+# unchanged <what> <out> — nothing was closed, removed or unlocked.
+unchanged() {
+	lacks "$1: not reaped" "Reaped" "$2"
+	there "$1: the worktree stays" "$WT/src/code"
+	there "$1: and the record" "$MEMBERS/team:%1.json"
+	contains "$1: and the branch" "b$N" "$(git -C main branch --list "b$N")"
+}
+lock_of() { print -r -- "$(git -C "$WT" rev-parse --absolute-git-dir)/locked" }
+
+print "\na locked worktree"
+worktree
+git -C main worktree lock --reason $'on the \e[31mdisk\nin the drawer' "$WT"
+locked="the worktree is locked (on the  [31mdisk in the drawer): if it need not be, unlock it with \`git -C '$WT' worktree unlock '$WT'\`"
+print ": a pane was closed" > on-kill
+for flags in "" --yes "--yes --force"; do
+	out=$(reap ${=flags})
+	contains "reap $flags: kept, with git's reason" "team:%1  — KEPT: $locked, then run reap again" "$out"
+	unchanged "reap $flags" "$out"
+	there "reap $flags: still locked" "$(lock_of)"
+done
+there "no pane was closed" on-kill
+command rm -f on-kill
+put notes.local
+contains "with a file that holds it, both are named" \
+	"HOLD: ignored file(s) not in the main tree: notes.local, $locked" "$(reap)"
+command rm -f "$WT/notes.local"
+git -C main worktree unlock "$WT"
+goes "once unlocked"
+worktree
+git -C main worktree lock "$WT"
+contains "locked with no reason" "the worktree is locked (no reason given)" "$(reap)"
+git -C main worktree unlock "$WT"
+for flags in --yes "--yes --force"; do
+	worktree
+	print -r -- "git -C '$TMPROOT/main' worktree lock --reason late '$WT'" > on-kill
+	out=$(reap ${=flags})
+	contains "locked after the list, $flags: kept" "Kept team:%1 — the worktree is locked (late)" "$out"
+	unchanged "locked after the list, $flags" "$out"
+	command rm -f on-kill.ran
+	git -C main worktree unlock "$WT"
+done
+worktree
+member %2 "$WT"
+git -C main worktree lock "$WT"
+: > closed-1
+: > open
+out=$(reap --yes)
+contains "a member at work in it: the dead one still goes" "Reaped team:%1" "$out"
+there "a member at work in it: the worktree stays" "$WT/src/code"
+there "a member at work in it: still locked" "$(lock_of)"
+command rm -f closed-1 open
+git -C main worktree unlock "$WT"
+
+# Stubbed: mounting takes root, and no user namespace may do it here or in CI.
+print "\nsomething mounted in the worktree"
+# mounts <path> ... — as Linux lists them, with a space as \040.
+mounts() {
+	local at
+	for at in / "$TMPROOT" "$@"; do
+		print -r -- "36 35 98:0 / ${at// /\\040} rw,noatime master:1 - ext3 /dev/root rw"
+	done > mountinfo
+}
+export APEX_MOUNTINFO="$TMPROOT/mountinfo"
+worktree
+put 'node_modules/a mount/file'
+print ": a pane was closed" > on-kill
+for at in 'node_modules/a mount' ./; do
+	if [[ $at == ./ ]]; then mounts "$WT"; else mounts "$WT/$at"; fi
+	for flags in "" --yes "--yes --force"; do
+		out=$(reap ${=flags})
+		contains "$at, reap $flags: kept" "team:%1  — KEPT: something is mounted at $at, which git would delete from" "$out"
+		unchanged "$at, reap $flags" "$out"
+	done
+done
+there "no pane was closed" on-kill
+there "what is mounted is there" "$WT/node_modules/a mount/file"
+command rm -f on-kill
+mounts "${WT}x" "${WT}x/in"
+goes "a mount beside it, with a name that begins alike"
+worktree
+mounts
+print -r -- "echo '36 35 98:0 / $WT/src rw - tmpfs tmpfs rw' >> '$TMPROOT/mountinfo'" > on-kill
+out=$(reap --yes --force)
+contains "mounted after the list: kept" "Kept team:%1 — something is mounted at src" "$out"
+unchanged "mounted after the list" "$out"
+command rm -f on-kill.ran mountinfo
+unset APEX_MOUNTINFO
+if [[ -r /proc/self/mountinfo ]]; then
+	# The real list: / is on it, and a worktree is not.
+	goes "with the system's own list"
 fi
 
 print "\nwhich ignore rules name a directory"

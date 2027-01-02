@@ -638,7 +638,7 @@ the preset binds a key you already bound, the preset wins.
 | `session_prev` / `session_next` | `M-y` / `M-o` | Previous / next session |
 | `session_home` | `M-g` | Create or attach a `home` session in `~` |
 | `session_kill` | `M-d` | Kill the session (asks first, unless the pane's folder is a clean worktree or no repository; says when it could not check) |
-| `session_delete` | `M-x` | Delete the session you are in, exactly as `ctrl-x` does in the picker. A linked worktree is removed with its branch and session; a root repo is deleted with its folder; any other session is killed. Each shows uncommitted changes (and, for a root repo, commits that are on no remote) and asks `y/N` first. When the changes could not be checked (a broken index, a `.git` that cannot be read, no git), it says so and why (also for a root repo's commits that are on no remote), and `reap` does not remove such a worktree, `--force` or not. A root repo that still has linked worktrees is refused, since their git data lives in its `.git`. Deleting a root repo never runs unattended (no tty or `TMUX_DELTA_ASSUME_YES`). |
+| `session_delete` | `M-x` | Delete the session you are in, exactly as `ctrl-x` does in the picker. A linked worktree is removed with its branch and session; a root repo is deleted with its folder; any other session is killed. A locked worktree (`git worktree lock`) is not offered: it says so, with git's reason and the command that unlocks it. A folder that git has a repository for but no work tree (the project folder around a `.bare` repository, a git directory, a checkout with `core.bare=true`) is not offered either: it says what the folder is and offers only to kill the session. Each shows uncommitted changes (and, for a root repo, commits that are on no remote) and asks `y/N` first. When the changes could not be checked (a broken index, a `.git` that cannot be read, no git), it says so and why (also for a root repo's commits that are on no remote), and `reap` does not remove such a worktree, `--force` or not. A root repo that still has linked worktrees is refused, since their git data lives in its `.git`. Deleting a root repo never runs unattended (no tty or `TMUX_DELTA_ASSUME_YES`). |
 | `window_new` | `C-y` | New window in the pane's directory |
 | `window_prev` / `window_next` | `M-u` / `M-i` | Previous / next window, no wrap |
 | `split_left` / `split_down` / `split_up` / `split_right` | `C-h` / `C-j` / `C-k` / `C-l` | Split in that direction, in the pane's directory |
@@ -1571,6 +1571,11 @@ hold, nor does a hidden change of a file's mode alone.
 
 `KEPT:` is for what `--force` cannot do either. Nothing is closed or removed then:
 
+- **A locked worktree** (`git worktree lock`). The line gives git's reason and the command
+  that unlocks it. `reap` never unlocks one.
+- **Something mounted in the worktree**, or on it: git would delete what is on the mounted
+  file system, then fail at the folder. Unmount it first. Only Linux is asked
+  (`/proc/self/mountinfo`), so on macOS a mount is not seen.
 - **A folder in the worktree that you cannot empty**, such as a read-only one or what
   a container made as root, in an ignored directory too. git would delete a part, fail
   there, and no longer have the folder as a worktree. The line names the folder: change
@@ -1583,6 +1588,14 @@ hold, nor does a hidden change of a file's mode alone.
 - **A folder that git still has as a worktree, but whose `.git` is gone or leads
   elsewhere**, as when its disk is not mounted. Put that right first.
 
+Two things git cannot delete are not seen this way:
+
+- **A file with the immutable or append-only attribute** (`chattr`). Finding them means
+  reading the attributes of every file, ignored ones too, and only root can set them.
+- **An empty folder that you cannot read** (mode 000) is `KEPT:` as one you cannot empty,
+  although git could remove it. Nothing says that it is empty but removing it, which the dry
+  run must not do. Give yourself the permission, or delete it with `rmdir`.
+
 None of these, nor a submodule, matters while another member is still at work in the
 worktree: then it stays, and only the finished member's pane and record go.
 
@@ -1594,7 +1607,10 @@ changed by then stays, with the branch and the record, and the line says why. A
 member with a process still running is kept too, and the next `reap` holds it, and
 any other member of that worktree, until the process has ended. On Linux, a process in
 a sandbox or container whose terminal only has the same number as the pane's does not
-count, unless it works in the worktree or `reap` may not see where it works. One that
+count, unless it works in the worktree or `reap` may not see where it works. A sandbox that
+has only a subfolder of the worktree mounted does not show that it is one: telling would
+take a search of the worktree for each such process. It matters only for one that is not
+below the pane's own process. One that
 has left both the pane's terminal and its process tree, as a daemon does, is not seen. Once a
 member is kept, so is every other member of its worktree that has not been
 reaped yet. The branch is deleted only if it is still at the commit that was

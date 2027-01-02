@@ -69,6 +69,7 @@ source "${SCRIPTS}/lib/agent-default.sh"
 source "${SCRIPTS}/lib/session-mark.sh"
 source "${SCRIPTS}/lib/agent-session.sh"
 source "${SCRIPTS}/lib/claude-box.sh"
+source "${SCRIPTS}/lib/git-changes.sh"
 source "${SCRIPTS}/lib/claude-waiting.sh"
 source "${SCRIPTS}/lib/codex-pane.sh"
 source "${SCRIPTS}/lib/tmux-literal.sh"
@@ -6918,10 +6919,38 @@ _reap_undeletable() {
 	(( ! rc || ${#_undeletable} ))
 }
 
-# _reap_stuck <worktree> — why git might not finish removing it, with --force or
-# without, and what to do before reap is run again. Nothing if nothing says so.
+# _reap_mounted <worktree> — the mount points in it, and itself if it is one. Sets
+# _mounted. git would delete what is on a file system mounted there, then fail at
+# the folder and stop half way (_reap_leftover). A read-only mount is one of them.
+# Linux lists them; where there is no list, as on macOS, none is found.
+_reap_mounted() {
+	local wt="${1:A}" table=${APEX_MOUNTINFO:-/proc/self/mountinfo} line at
+	local -a fields=()
+	typeset -gaU _mounted=()
+	[[ -r $table ]] || return 0
+	while IFS= read -r line; do
+		# The fifth field. A space and such are there as \040.
+		fields=(${(s: :)line})
+		at=${(g:o:)fields[5]}
+		if [[ $at == "$wt" ]]; then
+			_mounted+=(./)
+		elif [[ $at == "$wt"/* ]]; then
+			_mounted+=("${at#$wt/}")
+		fi
+	done < "$table"
+}
+
+# _reap_stuck <worktree> — why git might not remove it, or not finish, with --force
+# or without, and what to do before reap is run again. Nothing if nothing says so.
 _reap_stuck() {
-	if ! _reap_undeletable "$1"; then
+	if delta_git_locked "$1"; then
+		print -r -- "the worktree is locked (${DELTA_GIT_LOCK:-no reason given}): if it need not be, unlock it with \`git -C ${(qq)1} worktree unlock ${(qq)1}\`"
+		return
+	fi
+	_reap_mounted "$1"
+	if (( ${#_mounted} )); then
+		print -r -- "something is mounted at $(_reap_names 5 "${_mounted[@]}"), which git would delete from and could not remove: unmount it"
+	elif ! _reap_undeletable "$1"; then
 		print -r -- "not all of its folders could be looked at, as when something in it still adds and removes some: wait for that to end"
 	elif (( ${#_undeletable} )); then
 		print -r -- "this user cannot delete what is in $(_reap_names 5 "${_undeletable[@]}"), so git could not finish removing the worktree: change the permissions or the owner of that"
