@@ -12,13 +12,26 @@
 
 source "${${(%):-%x}:A:h}/tmux-literal.sh"
 
+# A picker row is one line, its key ends at a tab, and fzf takes escape sequences
+# and other control characters out of it. A folder with any of them in its name
+# cannot be in a row: what is left could name another folder. So no list has it,
+# and no session is opened or brought back for it.
+_NOT_IN_A_ROW='*[[:cntrl:]]*'
+_fits_row() { [[ $1 != ${~_NOT_IN_A_ROW} ]] }
+# The same for a folder as given and for where it leads.
+_fits_dir() { _fits_row "$1" && _fits_row "${1:A}" }
+
 # delta_new_session <name> <dir> — a detached session, marked; its id is left in
 # $delta_sid and that of its pane in $delta_pane. It fails only when there is no
 # session: one that could not be marked is there all the same, and to `reap` it is
 # like one from before the mark.
+#
+# None for a folder with a newline in its name: $(…) cuts one at the end, and the
+# session would be made in, and marked for, the folder with the shorter name.
 delta_new_session() {
 	local out id
 	delta_sid="" delta_pane=""
+	[[ $2 != *$'\n'* && ${2:A} != *$'\n'* ]] || return 1
 	out=$(tmux new-session -dP -F '#{session_id} #{pane_id}' -s "$(delta_tmux_literal "$1")" \
 		-c "$(delta_tmux_literal "$2")") || return
 	id=${out%% *}
@@ -106,6 +119,10 @@ delta_session_folder() {
 delta_open_session() {
 	local id="" rc=0
 	delta_made=false delta_sid="" delta_sname="" delta_pane=""
+	if ! _fits_dir "$1"; then
+		print -u2 -r -- "Error: no session for ${(qqqq)1}: a folder with a tab, a newline or another control character in its name could be taken for another. Rename it to open it here."
+		return 1
+	fi
 	id=$(delta_session_of "$1") || rc=$?
 	if (( rc == 1 )); then
 		if delta_new_session "${${1:t}//[.:]/_}" "$1" 2>/dev/null; then

@@ -7194,9 +7194,13 @@ _reap_live_pr_state() {
 _worktree_sessions() {
 	local l id dir mark
 	[[ -n $1 ]] || return 0
-	for l in ${(f)"$(tmux list-sessions -F '#{session_id}:#{session_path}' 2>/dev/null)"}; do
+	# In UTF-8, as wherever a path is read from tmux (lib/session-mark.sh). A
+	# path with a newline would be cut in the list, so tmux gives a stand-in. Such
+	# a session is for no worktree, whatever an older mark, cut there, says.
+	for l in ${(f)"$(LC_ALL=C.UTF-8 tmux list-sessions -F $'#{session_id}:#{?#{m:*\n*,#{session_path}},'"$_DELTA_UNNAMED"$',#{session_path}}' 2>/dev/null)"}; do
 		id=${l%%:*} dir=${l#*:}
-		mark=$(tmux show-option -t "$id" -qv @delta_session_dir 2>/dev/null)
+		[[ $dir != "$_DELTA_UNNAMED" && ${dir:A} != *$'\n'* ]] || continue
+		mark=$(_delta_session_mark "$id")
 		[[ $mark != "${1:A}" && ( -z $dir || ${dir:A} != "${1:A}" ) ]] || print -r -- "$id"
 	done
 }
@@ -7207,13 +7211,15 @@ _worktree_sessions() {
 # environment, which has to be one of <tasks> ("issue:1 pr:7").
 _session_made_for() {
 	local id=$1 wt=${2:A} tasks=" $3 " mark dir v
-	mark=$(tmux show-option -t "$id" -qv @delta_session_dir 2>/dev/null)
+	# No path: it has a newline, and a mark from before can name the folder without.
+	dir=$(delta_session_path "$id")
+	[[ -n $dir && ${dir:A} != *$'\n'* ]] || return 1
+	mark=$(_delta_session_mark "$id")
 	if [[ -n $mark ]]; then
 		[[ $mark == "$wt" ]]
 		return
 	fi
-	dir=$(tmux display-message -p -t "$id" '#{session_path}' 2>/dev/null)
-	[[ -n $dir && ${dir:A} == "$wt" ]] || return 1
+	[[ ${dir:A} == "$wt" ]] || return 1
 	v=$(tmux show-environment -t "$id" CODING_AGENT_APEX_SESSION 2>/dev/null)
 	[[ $v == CODING_AGENT_APEX_SESSION=?* ]] || return 1
 	v=$(tmux show-environment -t "$id" CODING_AGENT_ISSUE 2>/dev/null)
@@ -7554,13 +7560,20 @@ _reap_late() {
 	_late_why=${(j:, :)why}
 }
 
+# _member_worktree <manager> <member> — set REPLY to the worktree on record, with
+# a newline at its end kept: $(…) cuts one, and what is left can name another folder.
+_member_worktree() {
+	REPLY=$(apex_member_jq "$1" "$2" -j '(.worktree // "") + "x"') || REPLY=x
+	REPLY=${REPLY%x}
+}
+
 # _reap_judge <manager> <member> <force> — what reap does with the member as it
 # is now. Sets reply=(verdict line): "reap", "held", "kept" (--force would not help
 # either: the manager is there, or git could not remove it), "unknown" (PR state),
 # "unclear", or empty for one that is not finished. Both passes of reap go by this.
 _reap_judge() {
 	local manager="$1" s="$2" force="$3" facts alive pr_state pr_unknown risk unclear tree pane
-	local stuck="" running="" stays=false leftover=1
+	local stuck="" running="" stays=false leftover=1 REPLY
 	reply=("" "")
 	if unclear=$(_member_unclear "$manager" "$s"); then
 		reply=(unclear "$unclear")
@@ -7575,6 +7588,12 @@ _reap_judge() {
 		else
 			reply=(unclear "WAITING: its record could not be moved to its pane $pane yet. Run reap again after that agent's next turn, or close the pane.")
 		fi
+		return 0
+	fi
+	# Before anything is looked up in it. A tab is kept whole.
+	_member_worktree "$manager" "$s"
+	if [[ $REPLY == *$'\n'* ]]; then
+		reply=(kept "KEPT: its worktree has a newline in its name and could be taken for another folder: ${(qqqq)REPLY}. reap leaves it alone; remove it by hand.")
 		return 0
 	fi
 	facts=$(_member_facts "$s")
@@ -8112,7 +8131,7 @@ _cmd_recover() {
 	local -a plan=()
 	# Declared here, not in the loops: a bare `local` for a name that already
 	# is one prints its value.
-	local s exited wt role mode model perm agent profile issue pr sid task session note recorded p dup
+	local REPLY s exited wt role mode model perm agent profile issue pr sid task session note recorded p dup
 	# By the keys they have now: a member comes back in the session of its key, and
 	# may be asked for by an older one.
 	local -a members=(${(f)"$(_apex_members_now "$manager")"})
@@ -8132,7 +8151,7 @@ _cmd_recover() {
 			exited=${exited:-$(_member_pane "$s")}
 		fi
 
-		wt=$(apex_member_get "$manager" "$s" worktree)
+		_member_worktree "$manager" "$s"; wt=$REPLY
 		role=$(apex_member_get "$manager" "$s" role);  [[ -z $role ]] && role=worker
 		mode=$(apex_member_get "$manager" "$s" mode)
 		model=$(apex_member_get "$manager" "$s" model)
@@ -8144,6 +8163,12 @@ _cmd_recover() {
 		issue=$(apex_member_get "$manager" "$s" issue)
 		pr=$(apex_member_get "$manager" "$s" review_pr)
 		session=$(_recover_session "$s" "$exited")
+
+		# The plan below is a row with tabs, and the agent is started through $(…).
+		if [[ -n $wt ]] && ! _fits_dir "$wt"; then
+			print -r -- "  $s  — SKIP: its worktree has a tab, a newline or another control character in its name and could be taken for another folder: ${(qqqq)wt}"
+			continue
+		fi
 
 		if [[ -z $wt || ! -d $wt ]]; then
 			print -r -- "  $s  — SKIP: worktree gone (${wt:-<unrecorded>}); nothing to recover into"

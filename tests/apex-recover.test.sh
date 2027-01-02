@@ -586,6 +586,35 @@ out=$(apex recover --yes 2>&1)
 lacks "a second recover leaves the member alone" "repo-fix-issue-42" "$out"
 eq "…and adds no pane" "$before" "$(grep -c '' "$STUB/panes")"
 
+# ─── 3b. folders with a tab or a newline in their name (issue #193) ──
+
+# Each beside the folder with the shorter name, which must get nothing.
+mkdir -p "$TMPROOT/odd/r4" "$TMPROOT/odd/r4"$'\t'x "$TMPROOT/odd/f" "$TMPROOT/odd/f"$'\n' "$TMPROOT/odd/fine"
+ln -s "$TMPROOT/odd/f"$'\n' "$TMPROOT/odd/link"
+odd_member() {
+	member "$1" "$(jq -nc --arg wt "$2" \
+		'{role:"worker", worktree:$wt, issue:"7", review_pr:"", agent:"claude", status:"idle", seq:1}')"
+}
+odd_member tabbed:%71 "$TMPROOT/odd/r4"$'\t'x
+odd_member lined:%72 "$TMPROOT/odd/f"$'\n'
+odd_member linked:%73 "$TMPROOT/odd/link"
+odd_member fine-issue-7:%74 "$TMPROOT/odd/fine"
+odd=(tabbed:%71 lined:%72 linked:%73 fine-issue-7:%74)
+out=$(apex recover $odd 2>&1)
+for s in tabbed:%71 lined:%72 linked:%73; do
+	contains "$s is left out, with a reason" "$s  — SKIP: its worktree has a tab, a newline" "$out"
+done
+contains "the other member is offered" "fine-issue-7:%74  — role=worker" "$out"
+stub_reset_log
+out=$(STUB_PANE_CMD=node APEX_RECOVER_NUDGE=0 apex recover --yes $odd 2>&1)
+contains "and recovered" "Recovered fine-issue-7:" "$out"
+eq "no session or pane is made for the others" "" \
+	"$(grep -E '^(new-session|split-window)' "$STUB/log" | grep -v '/odd/fine' || true)"
+# So that what follows sees none of them.
+for s in tabbed lined linked fine-issue-7; do
+	for f in "${APEX_ROOT:?}/${MANAGER:?}/members/$s":*(N); do command rm -f -- "${f:?}"; done
+done
+
 # ─── 4. no conversation to resume ────────────────────────────────────
 
 print "\nno conversation to resume"
@@ -820,6 +849,7 @@ EOF
 cat > "$BIN/git" <<EOF
 #!/bin/sh
 case "\$*" in
+	*"--porcelain -z"*) exit 129 ;; # a git before 2.36
 	*"worktree list"*) printf 'worktree %s\\nHEAD 0\\nbranch refs/heads/%s\\n\\n' "$WT" fix-issue-42 ;;
 	*) exit 1 ;;
 esac

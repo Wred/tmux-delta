@@ -5,6 +5,15 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **A folder with a tab, a newline or another control character in its name gets
+  no session**, also by its branch, issue or PR, and `spawn` refuses it. It says
+  why. tmux 3.8 takes no session name with a tab, and what is left of a cut name
+  can be another folder. `recover` leaves such a member out, and `reap` keeps one
+  whose worktree has a newline.
+- **`reap` no longer closes the session of another folder** whose name only adds a
+  newline, and `recover` no longer starts an agent in the folder whose name ends
+  where a tab or newline begins. A worktree named like git's next line
+  (`f<newline>HEAD x`) no longer counts as a second worktree `f`.
 - **A question before a delete says when it could not check for uncommitted
   changes, and why.** With a broken index, a `.git` that cannot be read or no git,
   `M-x`, `ctrl-x`, `M-d` and `gwtrm` asked as for a clean worktree, or, `M-d`, as
