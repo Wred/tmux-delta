@@ -7512,7 +7512,7 @@ _cmd_reap() {
 				name=$(tmux display-message -p -t "$id" '#S')
 				print -r -- "  Left session $name open: $why."
 				[[ $why == "it is the manager's" ]] \
-					|| print -r -- "  Once you are done with it: tmux kill-session -t ${(qq)$(delta_tmux_arg "=$name")}"
+					|| print -r -- "  Once you are done with it: tmux kill-session -t ${(qq):-=$name}"
 			else
 				tmux kill-session -t "$id" 2>/dev/null || true
 			fi

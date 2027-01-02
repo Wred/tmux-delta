@@ -141,6 +141,10 @@ mv '$T/agent.tmp' '$T/agent'
 exec '$T/agentbin/claude' -e 'sleep 600'
 EOF
 print -r -- $'#!/bin/sh\nexec sleep 600' >"$T/bin/nvim"
+# tmux's default-shell, which is given each command that is one line.
+print -r -- "#!/bin/sh
+[ \"\$1\" != -c ] || printf '%s\n' \"\$2\" >>'$T/shell-log'
+exec /bin/sh \"\$@\"" >"$T/bin/plainsh"
 # What these open or fetch stays here.
 for name in open xdg-open; do print -r -- "#!/bin/sh"$'\n'"printf '%s\n' \"\$1\" >'$T/opened'" >"$T/bin/$name"; done
 print -r -- $'#!/bin/sh\nexit 1' >"$T/bin/curl"
@@ -349,8 +353,7 @@ tmux rename-session -t mgr: 'mgr\;'
 tmux set-option -t "$MGR:" @apex_role manager
 tmux set-option -t "$MGR:" @apex_repo "$REPO"
 mkdir -p "$XDG_CACHE_HOME/tmux-delta/apex/$MGR/members"
-# The shell that a pane's command goes through, if it is one line, is dash here.
-tmux set-option -g default-shell /bin/sh
+tmux set-option -g default-shell "$T/bin/plainsh"
 rm -f "${T:?}/agent"
 out=$(apex spawn --issue 7 --agent claude --agent-flags bypassPermissions)
 await "$T/agent"
@@ -362,6 +365,10 @@ await "$T/agent"
 has "a reviewer for the PR gets a pane in its session" "Spawned monitor: $S:%" "$out"
 eq "its agent runs in its worktree" "$WT" "$(head -n 1 "$T/agent" 2>/dev/null)"
 KEY=${${(M)${(f)out}:#Spawned*}#Spawned monitor: }
+# Apex knows the number, also of one of two with the same branch.
+apex spawn --review-pr 47 --role monitor --agent claude --agent-flags bypassPermissions >/dev/null
+eq "a review is for the PR that was named" "CODING_AGENT_PR=47" "$(tmux show-environment -t "=${REPO:t}-twice:" CODING_AGENT_PR 2>&1)"
+tmux kill-session -t "=${REPO:t}-twice:"
 # The commands a manager is given have to name the member when they are run.
 # named <text before the command> <text behind the member's name> <output>
 named() {
@@ -397,7 +404,7 @@ eq "in its worktree" "$WT" "$(head -n 1 "$T/agent" 2>/dev/null)"
 [[ ! -e $T/direnv-wrong ]] && ok "direnv is given the folder whole" || bad "direnv is given the folder whole" "$(<"$T/direnv-wrong")"
 has "status names them" "$S" "$(apex status)"
 
-print "\na control character in a branch, which zsh quotes in a way dash does not know"
+print "\na control character in a branch"
 picker --spawn-pr-review "$C1_BRANCH" no-switch >/dev/null
 await "$T/agent"
 rm -f "${T:?}/agent"
@@ -423,7 +430,10 @@ for other in "" "${REPO:t}-semi"; do
 	eq "and the other has no pane more" "${other:+1}" "${other:+$(tmux list-panes -s -t "=$other:" | grep -c .)}"
 done
 mkrepo "$T/tail;"
-pane=$(tmux new-session -dP -F '#{pane_id}' -s 'tail\;' -c "$T/tail\;" /bin/sh)
+pane=$(tmux new-session -dP -F '#{pane_id}' -s 'tail\;' -c "$T/tail\;" "$T/agentbin/claude" -e 'sleep 600')
+TMUX_PANE=${pane:?no pane} "$SCRIPTS/agent-tmux-status.sh" set
+eq "its session shows that an agent is working" "1" "$(tmux show-option -t 'tail;:' -qv @agent_working)"
+has "with an icon" "#[fg=" "$(tmux show-option -t 'tail;:' -qv @agent_icons)"
 apex _register-member "${pane:?no pane}" "$MGR" worker issue:7 "$T/tail;" "" bypassPermissions autonomous claude "" 7 >/dev/null
 eq "a member knows its manager" "$MGR" "$(tmux show-option -p -t "$pane" -qv @apex_session)"
 tmux kill-session -t 'tail;:'
@@ -432,6 +442,8 @@ out=$(APEX_RECOVER_NUDGE=0 apex recover --yes "tail;:$pane")
 await "$T/agent"
 has "a dead one is brought back" "Recovered tail;:%" "$out"
 eq "in its folder" "$T/tail;" "$(head -n 1 "$T/agent" 2>/dev/null)"
+eq "with its label" "tail;" "$(tmux show-option -t 'tail;:' -qv @session_label)"
+eq "no agent's command went through tmux's default-shell" "" "$(grep direnv "$T/shell-log" 2>/dev/null)"
 nothing_ran "apex"
 tmux set-option -g default-shell "$SHELL"
 
@@ -446,6 +458,8 @@ for name in ${(u)${(f)"$(grep -o '[A-Za-z0-9_-]*\.sh' "$ROOT_DIR/tmux-delta.tmux
 	chmod +x "$T/plugin/scripts/$name"
 done
 tmux new-session -d -s 'raw#[reverse]x' -c "$HOME" /bin/sh
+tmux new-session -d -s "app-$C1_BRANCH" -c "$T/app" /bin/sh
+zsh -c 'source "$1"; delta_session_label "$2" "$3"' _ "$SCRIPTS/lib/session-label.sh" "app-$C1_BRANCH" "$T/app"
 # Of the sessions, tmux takes the one used last for the current one.
 tmux run-shell "TMUX_PANE='$(tmux display-message -p -t "=$S:" '#{pane_id}')' '$SCRIPTS/tmux-git-status-refresh.sh'"
 "$T/plugin/tmux-delta.tmux" >/dev/null 2>&1

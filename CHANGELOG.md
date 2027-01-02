@@ -42,9 +42,9 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - **A PR whose branch is named like a number is no longer taken for the PR with that
   number.** A review of it, or opening it in the browser, went to the other one. When
   a branch has more than one PR and no single open one, the picker now says so.
-- Names, folders and messages to an agent can end in a `;`, which tmux took for the
-  end of the command. `tmux-apex.sh spawn` no longer reports an agent when none was
-  started.
+- In apex, the pills and messages to an agent, a `;` at the end of a name or a text
+  no longer ends the tmux command early. `tmux-apex.sh spawn` no longer reports an
+  agent when none was started.
 - A user and password in a remote's URL no longer become part of a file name in
   `~/.cache/tmux-git-service/`. If you use such URLs, look there for files from before
   and delete them.
