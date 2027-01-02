@@ -732,14 +732,19 @@ those come from `CODING_AGENT`, [spawn profiles](#spawn-profiles) and spawn
 flags, and are not stored. Change the defaults if, for example, **the repo is in
 production**.
 
-Type `1`, `2` or `3` to change a setting and `yes` to accept and save (each
-followed by Enter). Preselected is not granted: until you type `yes`, nothing is
+Type `1`, `2` or `3` to change a setting and `accept` to accept what is shown
+(each followed by Enter), in the popup or in a shell. Preselected is not granted:
+until you type `accept`, nothing is
 merged and apex asks before reaping. `q`, closing the popup or detaching saves
 nothing, and you are asked again the next time apex mode is turned on.
 
 - From an agent (`/delta-apex`), the overview opens in a tmux popup on your
   client. `init` does not wait for it. With no client attached, nothing is asked.
-  Keys that arrive in the first second are dropped, as you may be typing.
+  As you may be typing, keys are dropped until they pause for a second, and a
+  paste of several lines is ignored. The gap that is left: once the popup takes
+  your keys, `accept` alone on a line accepts, even if you meant it for your
+  agent. That includes the end of a message you paused in for over a second.
+- Below 60x18 nothing is asked; answer in a shell.
 - From a shell, `init` asks right there.
 - `tmux-apex.sh authority --ask`, in a shell, asks again about an answered repo.
 
@@ -747,6 +752,12 @@ An answer stored before auto-reap was a setting is kept and not asked again.
 Auto-reap counts as on there and shows as not confirmed. An answer given since
 with `--grant`, `--revoke` or `init --merge` says nothing about auto-reap, so
 apex asks before reaping until you set it.
+
+`confirmed` means that you accepted in the question, or used `authority` at a
+terminal. A change made without a terminal,
+such as an agent turning a setting off or `init --merge`, is not confirmed, and
+you are asked the next time apex mode is turned on. An older record shows as not
+confirmed and is not asked about.
 
 Merging is deliberately fail-closed, because it is
 the one decision no mechanical check can stand in for: the criteria in the skill

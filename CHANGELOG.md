@@ -7,7 +7,7 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 - **Turning apex mode on in a repo for the first time now shows its settings and
   asks you to accept them**, in a tmux popup when an agent turns it on.
-  Auto-merge and auto-reap are preselected, and count only once you type `yes`;
+  Auto-merge and auto-reap are preselected, and count only once you type `accept`;
   merging on apex's own review stays off. Stored answers are kept.
 - New setting `authority --auto-reap yes|no`. In a repo nobody has answered for,
   apex now asks before reaping after a merge.

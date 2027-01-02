@@ -2,7 +2,7 @@
 # (github issue #138).
 #
 # The defaults are only preselected. Nothing is stored until somebody types
-# `yes`: a popup that is closed, killed, detached or left with `q` writes
+# `accept`: a popup that is closed, killed, detached or left with `q` writes
 # nothing, and the repo stays unanswered, which grants nothing.
 #
 # The popup is a speed bump like the terminal check on `authority --grant`, not a
@@ -16,10 +16,12 @@ _apex_confirm_marker() {
 	print -r -- "$APEX_ROOT/.confirm-${sum[1]}"
 }
 
+# True while the marker's process is a popup: one that was closed or killed can
+# leave its marker, and the pid can be another process's by now.
 _apex_confirm_open() {
 	local pid=""
 	[[ -r $1 ]] && pid=$(<"$1")
-	[[ $pid == <1-> ]] && kill -0 "$pid" 2>/dev/null
+	[[ $pid == <1-> && $(ps -o args= -p "$pid" 2>/dev/null) == *_confirm-popup* ]]
 }
 
 # _apex_worker_permissions <agent> — what a worker may do without asking.
@@ -31,10 +33,13 @@ _apex_worker_permissions() {
 	esac
 }
 
+# The smallest terminal that shows every setting above the prompt.
+typeset -g APEX_CONFIRM_COLS=60 APEX_CONFIRM_ROWS=18
+
 _apex_box() { [[ $1 == yes ]] && print -rn -- "[on ]" || print -rn -- "[off]" }
 
 # _apex_confirm_show <main> <agent> <merge> <self> <reap> <answered> <note>
-# Fits a 60x18 terminal.
+# Fits a terminal of APEX_CONFIRM_COLS x APEX_CONFIRM_ROWS.
 _apex_confirm_show() {
 	local main="$1" agent="$2"
 	(( ${#main} <= 56 )) || main="…${main[-55,-1]}"
@@ -55,24 +60,29 @@ _apex_confirm_show() {
 	print -r -- "  Workers: ${agent:t}, with its default model"
 	print -r -- "  Permissions: $(_apex_worker_permissions "$agent")"
 	print -r -- "  (a spawn's profile or flags can change these)"
-	print -r -- "1-3: change one.  yes: accept these and save."
+	print -r -- "1-3: change one.  accept: take these and save."
 	print -r -- "q: answer later. Nothing is saved or granted."
 	[[ -z $7 ]] || print -r -- "$7"
 }
 
-# apex_confirm_ask <repo-key> <session> <main> <agent> [only-unanswered]
+# apex_confirm_ask <repo-key> <session> <main> <agent> [only-pending]
 #
-# Asks at the terminal this runs in. 0 when an answer was stored. Only ever
-# called behind _apex_interactive.
+# Asks at the terminal this runs in. 0 when an answer was stored, 1 when none
+# was given, 3 when one was given and not stored, with the reason printed. Only
+# ever called behind _apex_interactive.
+#
+# The word is `accept`, as a whole line, and not `yes`: this can open while the
+# person is answering their agent, and `yes` is what they would type there.
 apex_confirm_ask() {
 	local rkey="$1" session="$2" main="$3" agent="$4" only="${5:-}"
-	local merge=yes self=no reap=yes answered=false reply note="" rc=0
+	local merge=yes self=no reap=yes answered=false reply junk note="" rc=0
 	if apex_authority_answered "$rkey"; then
 		answered=true
 		merge=$(apex_authority_get "$rkey")
 		self=$(apex_authority_get "$rkey" self_review)
-		# Nobody has answered for auto-reap otherwise: the default is preselected.
-		! apex_authority_confirmed "$rkey" || reap=$(apex_authority_get "$rkey" auto_reap)
+		# Without a stored value for auto-reap, the default is preselected.
+		! jq -e --arg k "$rkey" '(.grants[$k].auto_reap | type) == "boolean"' \
+			"$(APEX_AUTHORITY_FILE)" >/dev/null 2>&1 || reap=$(apex_authority_get "$rkey" auto_reap)
 	fi
 	while true; do
 		[[ -t 1 ]] && print -n '\e[H\e[2J'
@@ -81,8 +91,15 @@ apex_confirm_ask() {
 		print -n "> "
 		# EOF is a terminal that went away: no answer.
 		read -r reply || return 1
-		case "${${reply//[[:space:]]/}:l}" in
-			yes) break ;;
+		# More already waiting is a paste, or typing that was not meant for this:
+		# none of it counts.
+		if [[ -t 0 ]] && read -s -t 0.1 -k 1 junk; then
+			while read -s -t 1 -k 1 junk; do :; done
+			note="More than one line arrived: all of it was ignored."
+			continue
+		fi
+		case "${reply:l}" in
+			accept) break ;;
 			1) if [[ $merge == yes ]]; then merge=no self=no; else merge=yes; fi ;;
 			2) if [[ $self == yes ]]; then self=no
 			   elif [[ $merge == yes ]]; then self=yes
@@ -91,17 +108,17 @@ apex_confirm_ask() {
 			q) print "Not answered. Asked again next time apex mode is turned on."
 			   return 1 ;;
 			"") ;;
-			*) note="Type 1, 2, 3, yes or q, then Enter." ;;
+			*) note="Type 1, 2, 3, accept or q, then Enter." ;;
 		esac
 	done
 
-	apex_authority_set "$rkey" "$merge" "$session" "$main" "$self" "$reap" "$only" || rc=$?
+	apex_authority_set "$rkey" "$merge" "$session" "$main" "$self" "$reap" "$only" person || rc=$?
 	if (( rc == 2 )); then
 		print "Already answered elsewhere. Nothing changed."
-		return 1
+		return 3
 	elif (( rc )); then
-		print -u2 "tmux-apex: warning — could not record the answer; it will be asked again"
-		return 1
+		print -u2 "tmux-apex: warning — could not record the answer; nothing was changed"
+		return 3
 	fi
 	[[ -z $session ]] || apex_event "$session" "$(jq -nc --arg k "$rkey" --arg a "$merge" --arg s "$self" --arg r "$reap" \
 		'{event:"merge-authority", repo_key:$k, merge:($a == "yes"),
@@ -118,7 +135,7 @@ _cmd_confirm_popup() {
 	# A tool call has no terminal, so an agent cannot answer by running this.
 	_apex_interactive || _die "_confirm-popup: needs a terminal"
 	rkey=$(apex_repo_key "$main") || _die "_confirm-popup: cannot identify $main"
-	apex_authority_answered "$rkey" && return 0
+	apex_authority_pending "$rkey" || return 0
 
 	marker=$(_apex_confirm_marker "$rkey")
 	_apex_confirm_open "$marker" && return 0
@@ -126,11 +143,20 @@ _cmd_confirm_popup() {
 	print -r -- $$ > "$marker"
 	{
 		# The popup takes the keyboard while the person may be typing to their
-		# agent. What arrives in the first second was not meant as an answer.
-		print -r -- "Apex settings…"
-		sleep 1
-		while read -s -t 0 -k 1 junk; do :; done
-		apex_confirm_ask "$rkey" "$session" "$main" "$agent" only-unanswered && sleep 2
+		# agent. Keys are dropped until they pause for a second: a fixed time
+		# would cut a sentence, and leave its end to be read as the answer.
+		print -r -- "Apex settings: waiting for a pause in your typing…"
+		while read -s -t 1 -k 1 junk; do :; done
+		local -i rc=0
+		apex_confirm_ask "$rkey" "$session" "$main" "$agent" only-pending || rc=$?
+		if (( rc == 0 )); then
+			sleep 2
+		elif (( rc == 3 )); then
+			print "Press any key to close."
+			# Not one that was on its way already.
+			while read -s -t 1 -k 1 junk; do :; done
+			read -s -k 1 junk
+		fi
 	} always {
 		rm -f -- "${marker:?}"
 	}
@@ -148,10 +174,6 @@ apex_confirm_popup() {
 	local -a f
 	local -i cols rows i
 
-	if ! tmux list-commands display-popup >/dev/null 2>&1; then
-		print -r -- "not asked: this tmux has no popups (3.2 or later)"
-		return 1
-	fi
 	for line in ${(f)"$(tmux list-clients -t "=$session" -F '#{client_activity} #{client_control_mode} #{client_readonly} #{client_width} #{client_height} #{client_name}' 2>/dev/null | sort -rn)"}; do
 		f=(${=line})
 		(( ${#f} >= 6 )) && [[ $f[2] == 0 && $f[3] == 0 ]] || continue
@@ -160,6 +182,10 @@ apex_confirm_popup() {
 	done
 	if [[ -z $client ]]; then
 		print -r -- "not asked: no terminal is attached to this session"
+		return 1
+	fi
+	if (( cols < APEX_CONFIRM_COLS || rows < APEX_CONFIRM_ROWS )); then
+		print -r -- "not asked: the terminal is too small (needs ${APEX_CONFIRM_COLS}x${APEX_CONFIRM_ROWS}). Answer in a shell: ${SELF##*/} authority --ask"
 		return 1
 	fi
 	marker=$(_apex_confirm_marker "$rkey")

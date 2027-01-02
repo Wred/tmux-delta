@@ -400,7 +400,7 @@ eq "a piped stdin is not interactive"  1 "$(print x | APEX_ASSUME_NONINTERACTIVE
 eq "the explicit override is not interactive"  1 \
 	"$(APEX_ASSUME_NONINTERACTIVE=1 rc _apex_interactive)"
 
-# The question itself: only `yes` stores anything. A bare newline, an
+# The question itself: only `accept` stores anything. A bare newline, an
 # unrecognised word and EOF from a terminal that went away leave the repo
 # unanswered, which grants nothing (issue #138).
 ask() {
@@ -408,13 +408,15 @@ ask() {
 	printf '%s\n' "$@" | apex_confirm_ask "$KEY" sess "$REPO" pi >/dev/null 2>&1 || true
 	print -r -- "$(apex_authority_get "$KEY")/$(apex_authority_get "$KEY" self_review)/$(apex_authority_get "$KEY" auto_reap)"
 }
-eq "yes accepts the defaults"            yes/no/yes "$(ask yes)"
-eq "1 turns merging off"                 no/no/yes  "$(ask 1 yes)"
-eq "2 turns own review on"               yes/yes/yes "$(ask 2 yes)"
-eq "…and not without merging"            no/no/yes  "$(ask 1 2 yes)"
-eq "…which takes it along when dropped"  no/no/yes  "$(ask 2 1 yes)"
-eq "3 turns auto-reap off"               yes/no/no  "$(ask 3 yes)"
-eq "y is not enough"                     no/no/no   "$(ask y)"
+eq "accept accepts the defaults"            yes/no/yes "$(ask accept)"
+eq "1 turns merging off"                 no/no/yes  "$(ask 1 accept)"
+eq "2 turns own review on"               yes/yes/yes "$(ask 2 accept)"
+eq "…and not without merging"            no/no/yes  "$(ask 1 2 accept)"
+eq "…which takes it along when dropped"  no/no/yes  "$(ask 2 1 accept)"
+eq "3 turns auto-reap off"               yes/no/no  "$(ask 3 accept)"
+eq "yes is not enough"                   no/no/no   "$(ask yes)"
+eq "nor is an abbreviation"              no/no/no   "$(ask acc)"
+eq "nor the word among others"           no/no/no   "$(ask 'i accept')"
 eq "…and is not an answer"               1          "$(rc apex_authority_answered "$KEY")"
 for reply in '' n q 'sure, whatever'; do
 	eq "'$reply' then EOF stores nothing" no/no/no "$(ask "$reply")"
@@ -426,15 +428,24 @@ eq "EOF stores nothing"                  1          "$(rc apex_authority_answere
 
 # Asked again about an answered repo, what is stored is preselected.
 apex_authority_set "$KEY" no sess /p no no
-print yes | apex_confirm_ask "$KEY" sess "$REPO" pi >/dev/null 2>&1
+print accept | apex_confirm_ask "$KEY" sess "$REPO" pi >/dev/null 2>&1
 eq "the current answer is preselected"   no/false \
 	"$(apex_authority_get "$KEY")/$(jq -r --arg k "$KEY" '.grants[$k].auto_reap' "$AUTH_FILE")"
 
 # Two questions open at once: the second answer does not overwrite the first.
 rm -f "$AUTH_FILE"
-apex_authority_set "$KEY" no sess /p no no
-print yes | apex_confirm_ask "$KEY" sess "$REPO" pi only-unanswered >/dev/null 2>&1 || true
+apex_authority_set "$KEY" no sess /p no no "" person
+print accept | apex_confirm_ask "$KEY" sess "$REPO" pi only-pending >/dev/null 2>&1 || true
 eq "an answer given elsewhere stands"    no "$(apex_authority_get "$KEY")"
+
+# Only a person confirms. The suite's opt-out lets a grant through; it is not one.
+rm -f "$AUTH_FILE"
+apex authority --revoke --auto-reap no >/dev/null
+eq "settings turned off without a terminal: not confirmed" false "$(j "$(apex authority --json)" .confirmed)"
+print -r -- '{"grants":{"github.com/wred/tmux-delta":{"merge":true}}}' > "$AUTH_FILE"
+apex authority --auto-reap no >/dev/null
+eq "…nor is an older answer after one is turned off" false/true \
+	"$(j "$(apex authority --json)" .confirmed)/$(j "$(apex authority --json)" .merge)"
 
 # The third setting, read back.
 rm -f "$AUTH_FILE"
@@ -453,11 +464,13 @@ eq "revoking an unanswered repo leaves auto-reap off" false "$(j "$(apex authori
 apex authority --revoke >/dev/null
 eq "…and a second time too"              false "$(j "$(apex authority --json)" .auto_reap)"
 contains "…to be asked about"            "ask the user before reaping" "$(apex authority)"
+print -r -- '{"grants":{"'"$KEY"'":{"auto_reap":true}}}' > "$AUTH_FILE"
+eq "auto_reap without an answer on merging is no" no "$(apex_authority_get "$KEY" auto_reap)"
 print -r -- '{"grants":{"'"$KEY"'":{"merge":true,"auto_reap":"true"}}}' > "$AUTH_FILE"
 eq "a non-boolean auto_reap is no"       no "$(apex_authority_get "$KEY" auto_reap)"
 
 rm -f "$AUTH_FILE"
-apex_confirm_ask "$KEY" sess "$REPO" pi >/dev/null 2>&1 <<< yes
+apex_confirm_ask "$KEY" sess "$REPO" pi >/dev/null 2>&1 <<< accept
 ev=$(grep -F '"event":"merge-authority"' "$APEX_ROOT/sess/events.jsonl" 2>/dev/null | tail -1)
 contains "the answer is journalled"  '"source":"prompt"' "$ev"
 eq "…with the repo it applies to"  "$KEY" "$(print -r -- "$ev" | jq -r .repo_key)"

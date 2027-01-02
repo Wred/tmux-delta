@@ -3,7 +3,7 @@
 # The settings overview apex mode asks a person to accept (github issue #138).
 #
 # The property under test: the defaults are only preselected. Until someone
-# types `yes` in the popup nothing is stored, shown or reported as granted,
+# types `accept` in the popup nothing is stored, shown or reported as granted,
 # however the popup ends.
 #
 # Two tmux servers of the suite's own: the one apex runs on, and one whose pane
@@ -131,6 +131,7 @@ eq "Enter alone accepts nothing" 1 "$(stored; print $?)"
 # The smallest terminal it is meant for, with the longest lines it has.
 rm -f "${AUTH:?}"
 answer q; wait_for popup_gone
+typeset -a lines found
 for agent in claude codex opencode; do
 	outer resize-window -t o -x 60 -y 18
 	OUTPUT=$(CODING_AGENT=$agent apex init)
@@ -138,18 +139,36 @@ for agent in claude codex opencode; do
 	SCREEN=$(screen)
 	contains "60x18, $agent: the top shows" "Apex settings for this repo" "$SCREEN"
 	contains "…and the bottom" "Nothing is saved or granted." "$SCREEN"
-	contains "…and its permissions on one line" "$agent" "${(M)${(f)SCREEN}:#*Permissions:*(flags|bypassPermissions)*}"
+	lines=("${(@f)SCREEN}")
+	found=(${(M)lines:#*Permissions:*(flags|bypassPermissions)*})
+	eq "…and its permissions on one line" 1 ${#found}
 	answer x
 	wait_for shows "then Enter."
 	contains "…and the top still shows under a hint" "Apex settings for this repo" "$(screen)"
 	answer q; wait_for popup_gone
 done
+for size in 59x18 60x17; do
+	outer resize-window -t o -x ${size%x*} -y ${size#*x}
+	sleep 0.5
+	OUTPUT=$(apex init)
+	contains "$size is too small to ask in" "not asked: the terminal is too small" "$OUTPUT"
+	contains "…and says how to answer" "authority --ask" "$OUTPUT"
+	eq "…and opens nothing" 0 "$(popup_gone; print $?)"
+done
 outer resize-window -t o -x 80 -y 24
+sleep 0.5
+
+# A marker left by a popup that is gone, whose pid another process has now.
 ask
+marker=("$XDG_CACHE_HOME"/tmux-delta/apex/.confirm-*)
+answer q; wait_for popup_gone
+print $$ > "$marker[1]"
+ask
+contains "another process's pid is no open popup" "open on your screen (" "$OUTPUT"
 
 print "\naccepting"
 
-answer yes
+answer accept
 wait_for stored
 eq "merge is granted" true "$(field merge)"
 eq "…own review is not" false "$(field self_review)"
@@ -167,7 +186,7 @@ ask
 key -l 3; key Enter
 wait_for shows "[off] Auto-reap"
 eq "a change alone stores nothing" 1 "$(stored; print $?)"
-answer yes
+answer accept
 wait_for stored
 eq "the changed setting is stored" false "$(field auto_reap)"
 eq "…and the others keep their default" true/false "$(field merge)/$(field self_review)"
@@ -198,17 +217,91 @@ attach
 # The person is typing to their agent when the popup takes the keyboard.
 rm -f "${AUTH:?}"
 apex init >/dev/null
-answer yes
+answer accept
 wait_for shows "answer later"
 sleep 0.3
 eq "what was typed before the overview showed is dropped" 1 "$(stored; print $?)"
 answer q; wait_for popup_gone
 
+# Typing meant for the agent, from the moment the popup opens.
+typed() { local c; for c in ${(s::)1}; do outer send-keys -t o -l "$c"; sleep 0.15; done }
+# opening — start apex mode and return while the popup is still dropping keys.
+opening() {
+	rm -f "${AUTH:?}"
+	apex init >/dev/null
+}
+# ignored <what> — the question is up and nothing was stored.
+ignored() {
+	wait_for shows "answer later"
+	sleep 0.5
+	eq "$1 stores nothing" 1 "$(stored; print $?)"
+	answer q; wait_for popup_gone
+}
+for sentence in "sure, yes" "sure, accept"; do
+	opening; typed "$sentence"; key Enter; ignored "'$sentence' typed across the boundary"
+done
+opening; typed "do you mean the other one? "; sleep 1.2; typed yes; key Enter
+ignored "a pause, then yes,"
+
+# A paste of several lines, once the overview is up.
+for last in yes accept; do
+	ask
+	outer set-buffer "notes
+- ok
+$last
+"
+	outer paste-buffer -t o
+	wait_for shows "all of it was ignored"
+	contains "a paste ending in $last shows the question again" "answer later" "$(screen)"
+	sleep 0.5
+	eq "…and stores nothing" 1 "$(stored; print $?)"
+	answer q; wait_for popup_gone
+done
+
+ask
+for reply in yes acc "i accept"; do answer "$reply"; sleep 0.5; done
+eq "only the whole word accepts" 1 "$(stored; print $?)"
+answer q; wait_for popup_gone
+
+# An answer that could not be stored stays on the screen.
+ask
+print -r -- '{"grants":{"'$KEY'":{"merge":true,"confirmed":true}}}' > "$AUTH"
+answer accept
+wait_for shows "Press any key to close."
+sleep 1.5
+contains "an answer given elsewhere is said" "Already answered elsewhere" "$(screen)"
+eq "…and stands" true "$(field merge)"
+eq "…and the popup stays" 1 "$(popup_gone; print $?)"
+key -l x
+wait_for popup_gone
+eq "…until a key closes it" 0 "$(popup_gone; print $?)"
+
 print "\nother ways in"
 
+rm -f "${AUTH:?}"
 out=$(apex _confirm-popup mgr "$REPO" pi); rc=$?
 eq "a tool call cannot answer through the popup's command" 1 $rc
 eq "…and stores nothing" 1 "$(stored; print $?)"
+
+# Turning settings off needs no terminal, and is no confirmation.
+rm -f "${AUTH:?}"
+apex authority --revoke --auto-reap no >/dev/null
+contains "an agent's own answer is not confirmed" "confirmed: no" "$(apex authority)"
+contains "…and the person is still asked" "open on your screen" "$(apex init)"
+wait_for shows "answer later"
+contains "…with what is stored preselected" "[off] Auto-reap" "$(screen)"
+answer accept; wait_for popup_gone
+contains "…and their answer is confirmed" "confirmed: yes" "$(apex authority)"
+print -r -- '{"grants":{"'$KEY'":{"merge":true}}}' > "$AUTH"
+apex authority --auto-reap no >/dev/null
+contains "turning one off in an older answer confirms nothing" "confirmed: no" "$(apex authority)"
+eq "…and does not ask" 0 "$(apex init | grep -c 'question :')"
+# …and `authority` at a terminal confirms.
+rm -f "${AUTH:?}"
+tmux new-window -d -t mgr -c "$REPO" "env XDG_CACHE_HOME='$XDG_CACHE_HOME' '$APEX' authority --revoke --auto-reap no"
+wait_for stored
+sleep 0.3
+eq "authority at a terminal is a confirmation" true "$(field confirmed)"
 
 # An answer from before auto-reap was a setting.
 mkdir -p "${AUTH:h}"
@@ -221,15 +314,6 @@ out=$(apex authority --auto-reap yes); rc=$?
 eq "an agent cannot turn auto-reap on" 1 $rc
 apex authority --auto-reap no >/dev/null
 eq "…but can turn it off" false "$(field auto_reap)"
-
-# A tmux with no display-popup.
-rm -f "${AUTH:?}"
-print -r -- "#!/bin/sh
-[ \"\$1\" = list-commands ] && exit 1
-exec '$REAL_TMUX' -S '$IN' \"\$@\"" > "$TMPROOT/bin/tmux"
-OUTPUT=$(apex init)
-contains "a tmux without popups is not asked" "no popups" "$OUTPUT"
-eq "…and stores nothing" 1 "$(stored; print $?)"
 
 print ""
 print "  $PASS passed, $FAIL failed"

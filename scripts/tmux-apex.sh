@@ -2092,7 +2092,9 @@ _cmd_authority() {
 		if [[ -z $wmerge ]]; then
 			wmerge=$(apex_authority_get "$rkey")
 		fi
-		apex_authority_set "$rkey" "$wmerge" "$session" "$main" "$self" "$reap" \
+		local person=""
+		! _apex_interactive || person=person
+		apex_authority_set "$rkey" "$wmerge" "$session" "$main" "$self" "$reap" "" "$person" \
 			|| _die "authority: could not write $(APEX_AUTHORITY_FILE)"
 		[[ -n $session ]] && apex_event "$session" \
 			"$(jq -nc --arg k "$rkey" --arg a "$wmerge" --arg s "$self" --arg r "$reap" \
@@ -2274,9 +2276,9 @@ _cmd_init() {
 			apex_event "$session" "$(jq -nc --arg k "$rkey" --arg a "$grant" --arg s "$selfgrant" \
 				'{event:"merge-authority", repo_key:$k, merge:($a == "yes"),
 				  self_review:$s, source:"flag"}')"
-		elif ! apex_authority_answered "$rkey"; then
+		elif apex_authority_pending "$rkey"; then
 			if _apex_interactive; then
-				apex_confirm_ask "$rkey" "$session" "$main" "${CODING_AGENT:-$DELTA_DEFAULT_AGENT}" only-unanswered || true
+				apex_confirm_ask "$rkey" "$session" "$main" "${CODING_AGENT:-$DELTA_DEFAULT_AGENT}" only-pending || true
 			elif [[ -z ${APEX_ASSUME_NONINTERACTIVE:-} ]]; then
 				asked=$(apex_confirm_popup "$rkey" "$session" "$main" "${CODING_AGENT:-$DELTA_DEFAULT_AGENT}") || true
 			fi
@@ -2301,9 +2303,9 @@ _cmd_init() {
 	print "             $(apex_auto_reap_describe "$rreap" "$confirmed")"
 	print "             $(apex_confirmed_describe "$confirmed")"
 	[[ -n $rkey ]] && print "  repo key : $rkey"
-	if [[ -n $rkey ]] && ! apex_authority_answered "$rkey"; then
+	if [[ -n $rkey && -z $grant ]] && apex_authority_pending "$rkey"; then
 		[[ -z $asked ]] || print "  question : $asked"
-		print "  (nobody has answered for this repo yet. Read the answer with"
+		print "  (nobody has confirmed this repo's settings yet. Read the answer with"
 		print "   ${SELF##*/} authority; in a shell, answer with ${SELF##*/} authority --ask)"
 	fi
 
