@@ -33,7 +33,17 @@ in its source at tag `v2.7.0`. The notes for 1.x (issue #80) are in the git hist
   The plugin asks before it lets apex mark anything as read.
 - A TUI sends its environment to the service for each session it shows, so the one that
   looked last decides what `TMUX_PANE` the session's commands get. Subagent sessions get
-  none, and so the one of the service. Hence `session.environment` at the start of a turn.
+  none, and so the one of the service. A TUI does that also during a turn, and the next
+  command gets the new one. Hence `session.environment` at the start of a turn, and again
+  every second while it runs.
+- `session.deleted` can end a turn without any event for that. With no other conversation
+  open, nothing would report that it is over.
+- Right after Return in a new conversation the input box is empty, and what is typed then
+  stays in it. `session.inbox.enqueued` comes later: 0.23 to 0.47 s after Return at a load
+  of 15 on 4 cores, and 0.73 to 1.37 s with the load rising to 24.
+- A TUI's process is not always named `opencode` to tmux. The npm package (`@opencode/cli`)
+  puts the native binary in place, never a `node` script, but installs it as `opencode2`
+  too, and under `npx` the pane runs `npm`.
 - `client.session.prompt` and `.synthetic` take a message `id` and accept the same one for
   the same session only once, also after it was delivered. For another session it is a
   `ConflictError`.
