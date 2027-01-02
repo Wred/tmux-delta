@@ -1,0 +1,31 @@
+
+  [38;5;75m>_ [1m[39mOpenAI Codex[0;2m (v0.180.0)[0m
+     [2m~/src/repo[0m
+
+[48;5;235m
+[1;2m› [0m[48;5;235mASK2
+
+[49m
+
+
+
+
+
+
+[48;5;234m
+  [2mQuestion 1/2 (2 unanswered)[0m[48;5;234m
+  [38;5;75mWhich one 1?                      [39m
+
+  [1m[38;5;232m[48;5;75m› 1. A                 [0m[38;5;232m[48;5;75mfirst[1m      [0m[48;5;234m
+    2. B                 [2msecond[0m[48;5;234m
+    3. None of the       [2mOptionally,[0m[48;5;234m
+       above             [2madd details[0m[48;5;234m
+                         [2min notes[0m[48;5;234m
+                         [2m(tab)[0m[48;5;234m
+
+  [1mtab[0m[48;5;234m to add notes
+  [1menter[0m[48;5;234m to submit answer
+  [1m←/→[0m[48;5;234m to navigate questions
+  [1mf6[0m[48;5;234m to interrupt
+
+0 29
