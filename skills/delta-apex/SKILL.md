@@ -649,6 +649,10 @@ Then pick one:
   pane, let the work finish and push, then resume. `pair-resume` refuses a
   worker that is still mid-change for exactly this reason, and `--force` past
   it only if you have looked.
+  "nothing was typed into that pane" means the partner sat in copy mode, at a dialog
+  or the like, and the loop has already tried for about 10 minutes. Have that cleared,
+  then resume: if the worker never got the findings, `pair-resume` sends it those and
+  does not ask for another review. Do not paste them yourself as well.
 - **Idle with nothing pushed and no blocker** → it probably stopped early.
   Send it a nudge naming what is still missing.
 - **A question only the human can answer** (product decisions, tradeoffs,
@@ -946,11 +950,12 @@ So:
   next delivery cannot be spliced onto it. Set `APEX_SEND_CLEAR=0` to keep the
   old append-anyway behaviour if you ever need it.
 - **A pane in copy mode or another tmux mode is not typed into**, and `send` says
-  so: somebody may be reading there. Send again later. A pair loop that met one is
-  stuck until `pair-resume`.
+  so: somebody may be reading there. Send again later. A pair loop that met one tries
+  again by itself for about 10 minutes before it is stuck. Until then leave it alone.
 - **codex members are the exception.** `send` does not clear their box: with
   text in it nothing is typed, and someone has to clear it in the pane first.
-  Only apex's own leftover (`[apex from:…`) is cleared.
+  Only apex's own leftover (`[apex from:…`, or the watcher's nudge) is cleared, and
+  not when its first line has scrolled out of the box.
 
 A `send-unsubmitted` event means the opposite and does matter: the text was
 typed into the pane, Enter was re-sent three times, and it is still unsent.

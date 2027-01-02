@@ -223,5 +223,128 @@ contains "…and is typed by a later tick" "nudged A" "$(tick)"
 contains "…and arrives" "a member just changed state" "$(got)"
 detach
 
+# A manager that stays there gets no nudges, and has to hear of that from somewhere
+# else, once (issue #184).
+STATE="$XDG_CACHE_HOME/tmux-delta/apex/A/watch-state.json" LOG="$XDG_CACHE_HOME/tmux-delta/apex/A/events.jsonl"
+state() { jq -r --arg k "$1" '.[$k] // "" | tostring' "$STATE" }
+logged() { cat "$LOG" 2>/dev/null | grep -c watch-degraded || true }
+# What the client was shown since `waits` began. tmux logs the command beside it.
+told() { print $(( $(shown) - shown_before )) }
+shown() { tmux show-messages -t "$(tmux list-clients -t '=A' -F '#{client_name}')" | grep -c ' message: apex: events are waiting for this manager' || true }
+since() { jq -c --argjson s "$1" '.blocked_since -= $s' "$STATE" > "$STATE.new" && mv "$STATE.new" "$STATE" }
+status() {
+	timeout 20 zsh -c 's=$1; set --; source "$s" >/dev/null 2>&1
+		_apex_pending_sig() { print -r -- pending }
+		_require_manager() { print -r -- A }
+		_cmd_status' _ "$SCRIPTS/tmux-apex.sh" 2>&1
+}
+# waits <what> — a manager that has just been held back, with a client attached.
+waits() {
+	shown_before=$(shown)
+	tick >/dev/null
+	eq "$1 for a moment is not worth a word" "0 0" "$(logged) $(told)"
+	eq "…nor in status" "" "$(status | grep Wakes || true)"
+	since 200
+	tick >/dev/null; tick >/dev/null; tick >/dev/null
+	eq "after some minutes the client is told, once" 1 "$(told)"
+	eq "…and the log, once" 1 "$(logged)"
+	contains "…with the reason" "$2" "$(grep watch-degraded "$LOG")"
+	out=$(status)
+	contains "…which status has too" "Wakes: WAITING. Events have been waiting for 3 min" "$out"
+	contains "…" "$2" "$out"
+}
+print "a manager that stays in copy mode"
+box; attach; tmux copy-mode -t $P
+command rm -f "$LOG" "$STATE"
+waits "copy mode" "that pane is in copy mode or another tmux mode"
+eq "…and nothing is typed" "" "$(got)"
+tmux send-keys -t $P -X cancel
+contains "once it is out the nudge comes" "nudged A" "$(tick)"
+eq "…and that is over" "///" "$(state blocked_since)/$(state blocked_why)/$(state blocked_told)/$(state blocked_logged)"
+eq "…in status as well" "" "$(status | grep Wakes || true)"
+tmux copy-mode -t $P; tick >/dev/null
+eq "the next time starts anew" "1 1" "$(logged) $(told)"
+detach
+
+print "a manager that stays at a dialog"
+print -r -- "cat '${0:A:h}/fixtures/claude-2.1.358-permission.txt'
+stty raw -echo; exec cat -v > '$TMPROOT/got'" > "$TMPROOT/dialog.sh"
+box dialog.sh; sleep 0.3; attach
+command rm -f "$LOG" "$STATE"
+waits "a dialog" "a dialog is open there"
+eq "…and it gets no keys" "" "$(got)"
+detach
+
+# recover tells a resumed agent to go on, and waits with that for a pane that
+# somebody is reading in, but not for one at a dialog.
+nudge() {
+	timeout 40 zsh -c 's=$1 at=$2 for=$3; set --; source "$s" >/dev/null 2>&1
+		_resolve_manager() { print -r -- M }; _member_reachable() { : }; _agent_pane() { print -r -- $at }
+		_apex_nudge_confirmed() { : }
+		APEX_SEND_SETTLE_TICKS=1 APEX_RECOVER_NUDGE_WAIT=$for _apex_continue_resumed M "A:$at" $at' \
+		_ "$SCRIPTS/tmux-apex.sh" $P $1 2>&1
+}
+member() { jq -nc --argjson m "${2:-{\}}" '{agent:"claude", worktree:"/nowhere", status:"idle", seq:1, pinged_seq:1} + $m' > "$MEMBERS/$1.json" }
+MEMBERS="$XDG_CACHE_HOME/tmux-delta/apex/M/members"; mkdir -p "$MEMBERS"
+print "recover's message to a pane in copy mode"
+box; member "A:$P"; tmux copy-mode -t $P
+{ sleep 3; tmux send-keys -t $P -X cancel } &
+out=$(nudge 30)
+wait $!
+contains "is typed once the pane is out of it" "[apex from:recover]" "$(got)"
+contains "…and says so" "Nudged it to continue" "$out"
+box; member "A:$P"; tmux copy-mode -t $P
+out=$(nudge 2)
+contains "a pane that stays in it is named" "NOT nudged: nothing was typed: that pane is in copy mode or another tmux mode" "$out"
+eq "…and gets nothing" "" "$(got)"
+box dialog.sh; sleep 0.3; member "A:$P"
+start=$SECONDS
+out=$(nudge 30)
+eq "one at a dialog is not waited for" 1 $(( SECONDS - start < 15 ))
+contains "…but named" "nothing was typed: a dialog is open" "$out"
+eq "…and not answered" "" "$(got)"
+
+# A relay of a pair, with the timer that tmux runs. What else comes of it is in
+# apex-pair.test.sh.
+print "a pair's relay to a pane in copy mode"
+LOG="$XDG_CACHE_HOME/tmux-delta/apex/M/events.jsonl"
+print -r -- '{"agent":"claude"}' > "$XDG_CACHE_HOME/tmux-delta/apex/M.json"
+tmux new-session -d -s M -x 80 -y 20 "sleep 600"
+tmux set-option -t M @apex_role manager
+tmux set-environment -g APEX_PAIR_DEFER_SECS 1
+tmux set-environment -g APEX_PAIR_DEFER_MAX_CHECKS 4
+# findings — a reviewer that has two, for the worker in $P, which is in copy mode.
+findings() {
+	local common='"pair_pr":"5","pair_round":1,"pair_max_rounds":3,"pair_turn":"reviewer","pair_state":"active"'
+	box; tmux copy-mode -t $P
+	R=$(tmux display-message -p -t keep '#{pane_id}')
+	command rm -f "$LOG" "$MEMBERS"/*.json
+	member "A:$P" "{\"pair\":\"keep:$R\",\"pair_role\":\"worker\",$common}"
+	member "keep:$R" "{\"pair\":\"A:$P\",\"pair_role\":\"reviewer\",\"verdict_round\":1,\"verdict_findings\":2,$common}"
+	local p
+	for p in $P $R; do tmux set-option -p -t $p @apex_session M; tmux set-option -p -t $p @apex_role worker; done
+	APEX_PAIR_DEFER_SECS=1 timeout 30 "$SCRIPTS/tmux-apex.sh" _settle "keep:$R" M 1 >/dev/null 2>&1
+}
+field() { jq -r --arg k "$1" '.[$k] // "" | tostring' "$MEMBERS/A:$P.json" }
+# until_is <field> <value> — for 30 s at most.
+until_is() { local -i i; for (( i = 0; i < 150; i++ )); do [[ $(field $1) != "$2" ]] || return 0; sleep 0.2; done }
+findings
+eq "is not typed" "" "$(got)"
+eq "…but kept, with the loop active" "untyped active" "$(field pair_defer_kind) $(field pair_state)"
+tmux send-keys -t $P -X cancel
+until_is pair_defer_kind ""
+eq "once the pane is out of it, it arrives" 1 "$(got | grep -o 'recorded 2 finding(s)' | wc -l | tr -d ' ')"
+sleep 2
+eq "…once" 1 "$(got | grep -o 'recorded 2 finding(s)' | wc -l | tr -d ' ')"
+eq "…and the loop goes on" "active worker 2" "$(field pair_state) $(field pair_turn) $(field pair_round)"
+findings
+until_is pair_state stuck
+eq "a pane that stays in it ends the loop" stuck "$(field pair_state)"
+contains "…with the reason" "copy mode or another tmux mode" "$(field pair_message)"
+eq "…after the tries it has" 5 "$(grep -c pair-relay-refused "$LOG")"
+eq "…with nothing typed" "" "$(got)"
+tmux send-keys -t $P -X cancel; sleep 2
+eq "…nor later" "" "$(got)"
+
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

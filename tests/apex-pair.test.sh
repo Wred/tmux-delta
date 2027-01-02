@@ -95,6 +95,7 @@ case "$cmd" in
 		case "$fmt" in
 			'#S')                     print -r -- "$STUB_SESSION" ;;
 			'#{pane_current_command}') print -r -- "${STUB_PANE_CMD:-node}" ;;
+			'#{pane_in_mode}') print -r -- "${STUB_PANE_MODE:-0}" ;;   # 1: copy mode
 		esac
 		;;
 	show-option)
@@ -144,7 +145,10 @@ case "$cmd" in
 				-l|--) shift ;;
 				# Submitting empties the box, unless the test is modelling a
 				# swallowed Enter.
-				Enter) [[ -n ${STUB_PANE_NO_DRAIN:-} ]] || box_write ""; shift ;;
+				# STUB_ON_ENTER is what happens elsewhere at that moment.
+				Enter) [[ -n ${STUB_PANE_NO_DRAIN:-} ]] || box_write ""
+				   [[ -z ${STUB_ON_ENTER:-} ]] || eval "$STUB_ON_ENTER"
+				   shift ;;
 				# Key names, not text: cursor/kill keys from _clear_pane_input.
 				C-e) shift ;;
 				C-u) [[ -n ${STUB_PANE_NO_CLEAR:-} ]] || box_write ""; shift ;;
@@ -194,6 +198,8 @@ case "$cmd" in
 			print -n -- "$n" > "$STUB_SENT.busy"
 			print -r -- "esc to interrupt · $n tokens"
 		}
+		# STUB_PANE_SCREEN is a file to show instead, as of a dialog.
+		[[ -z ${STUB_PANE_SCREEN:-} ]] || { cat "$STUB_PANE_SCREEN"; exit 0 }
 		local box
 		box=$(box_read)
 		[[ -n $box ]] && print -r -- "│ > ${box}   │"
@@ -201,18 +207,21 @@ case "$cmd" in
 		exit 0
 		;;
 	has-session)  exit 0 ;;
-	run-shell)    exit 0 ;;   # settle callbacks are driven explicitly here
+	run-shell)    print -r -- "$*" >> "$STUB_TIMERS"; exit 0 ;;   # settle callbacks are driven explicitly here
 	*)            exit 0 ;;
 esac
 EOF
 
+export GH_REFUSE="$ROOT/tests/lib/gh-refuse"
 # gh stub: record argv so a `gh pr ready` (a real, outward-facing state
 # change on the PR) can be asserted on, and fail on demand.
 cat > "$BIN/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_GH"
+"$GH_REFUSE" "$@" || exit 1
 [ -n "${STUB_GH_FAIL:-}" ] && exit 1
 case "$*" in
+	*"pr view"*"--json state --jq"*) printf '%s\n' "${STUB_GH_PR_STATE:-OPEN}" ;;
 	*"pr view"*"--jq"*)
 		if [ -n "${STUB_GH_COMMENTS:-}" ]; then
 			printf '%s\n' "$STUB_GH_COMMENTS"
@@ -284,6 +293,7 @@ export STUB_PANES="$TMPROOT/panes"
 export STUB_PANE_SESSION=wt
 export STUB_SENT="$TMPROOT/sent.tsv"
 export STUB_GH="$TMPROOT/gh.log"
+export STUB_TIMERS="$TMPROOT/timers"
 # Not a log: only `$STUB_GIT.n` is used, as the ls-remote stub's SHA counter.
 export STUB_GIT="$TMPROOT/git-stub"
 export STUB_SESSION=mgr
@@ -313,7 +323,7 @@ reset() {
 	done
 	rm -rf "$XDG_CACHE_HOME" "$STUB_OPTS" "$STUB_PANES" "$STUB_SENT" "$STUB_GH" "$STUB_GH.count" "$STUB_SENT.box" "$STUB_SENT.boxseed" "$STUB_SENT.busy" "$STUB_SENT.reads"
 	mkdir -p "$MEMBERS"
-	: > "$STUB_OPTS"; : > "$STUB_SENT"; : > "$STUB_GH"
+	: > "$STUB_OPTS"; : > "$STUB_SENT"; : > "$STUB_GH"; : > "$STUB_TIMERS"
 	printf '%%1\n%%2\n' > "$STUB_PANES"
 	unset STUB_GH_FAIL
 
@@ -1595,6 +1605,265 @@ export STUB_GH_COMMENTS=1              # a real issue-level comment this round
 out=$(verdict --findings 1 2>&1)
 eq "the channel with a real baseline still satisfies it" issue "$(mget "$REVIEWER" verdict_channel)"
 unset STUB_GH_COMMENTS STUB_GH_INLINE
+
+# ── a relay that is refused (issue #184) ─────────────────────────────
+# Nothing was typed, because the partner's pane is in copy mode or at a dialog. That
+# passes, so the relay is kept and sent once it can be, and only after a while is the
+# loop stuck. Nobody else would send it: a pane that leaves copy mode is no
+# transition.
+# mset <member> <jq-filter> — edit a record.
+mset() { jq -c "$2" "$MEMBERS/$1.json" > "$TMPROOT/ms" && mv "$TMPROOT/ms" "$MEMBERS/$1.json" }
+timers() { grep -c '_pair-defer-check' "$STUB_TIMERS" || true }
+sends() { sent_to "$1" | wc -l | tr -d ' ' }
+# check — the timer of the relay that <member> sent, the reviewer unless given.
+check() { apex _pair-defer-check "${1:-$REVIEWER}" "$MGR" }
+# refused — the reviewer's 2 findings, and a worker whose pane is in copy mode. What
+# it has pushed stays the same until a test says otherwise.
+refused() {
+	unset STUB_PANE_MODE STUB_PANE_SCREEN
+	reset --max=3
+	export STUB_GIT_HEAD=aaaa
+	verdict --findings 2 >/dev/null
+	export STUB_PANE_MODE=1
+	: > "$STUB_TIMERS"
+	settle "$REVIEWER" >/dev/null
+}
+
+print "\na relay refused by copy mode is sent once the pane is out of it"
+refused
+eq "nothing is typed" 0 "$(sends %1)"
+eq "the loop stays active" "active active" "$(mget "$REVIEWER" pair_state) $(mget "$WORKER" pair_state)"
+lacks "the manager is not woken" "STUCK" "$(apex pending)"
+eq "the worker's turn has come" "worker 2" "$(mget "$WORKER" pair_turn) $(mget "$WORKER" pair_round)"
+eq "both halves have the relay" "untyped untyped" "$(mget "$REVIEWER" pair_defer_kind) $(mget "$WORKER" pair_defer_kind)"
+contains "the log says what was in the way" "copy mode or another tmux mode" "$(ev pair-relay-refused)"
+eq "…and does not call it failed" "" "$(ev pair-relay-failed)"
+eq "one timer is set" 1 "$(timers)"
+check >/dev/null
+eq "a try while it is still in the mode types nothing" 0 "$(sends %1)"
+eq "…and sets the next" 2 "$(timers)"
+eq "…and is counted on both halves" "1 1" "$(mget "$REVIEWER" pair_defer_checks) $(mget "$WORKER" pair_defer_checks)"
+unset STUB_PANE_MODE
+check >/dev/null
+eq "after it the findings are sent" 1 "$(sends %1)"
+contains "…as they were" "recorded 2 finding(s)" "$(sent_to %1)"
+eq "…and nothing waits any more" "//" "$(mget "$REVIEWER" pair_defer_kind)/$(mget "$WORKER" pair_defer_target)/$(mget "$WORKER" pair_defer_kind)"
+eq "…nor is another timer set" 2 "$(timers)"
+check >/dev/null; check "$WORKER" >/dev/null
+eq "a timer that comes late does not send them again" 1 "$(sends %1)"
+eq "the loop goes on" "active worker 2" "$(mget "$WORKER" pair_state) $(mget "$WORKER" pair_turn) $(mget "$WORKER" pair_round)"
+export STUB_GIT_HEAD=bbbb; settle "$WORKER" >/dev/null
+contains "…to the next review" "re-review" "${(L)$(sent_to %2)}"
+
+print "\n…and one that stays in it is reported as stuck, with the reason"
+refused
+mset "$REVIEWER" '.pair_defer_at -= 620'
+export APEX_PAIR_DEFER_MAX_CHECKS=2
+check >/dev/null
+eq "not before the limit" active "$(mget "$REVIEWER" pair_state)"
+: > "$STUB_TIMERS"
+check >/dev/null
+unset APEX_PAIR_DEFER_MAX_CHECKS
+eq "at the limit the loop is stuck" "stuck stuck" "$(mget "$REVIEWER" pair_state) $(mget "$WORKER" pair_state)"
+eq "…with no more timers" 0 "$(timers)"
+out=$(apex pending --mark-delivered)
+contains "the manager is told" "PAIRED REVIEW STUCK" "$out"
+contains "…what is in the way" "copy mode or another tmux mode" "$out"
+contains "…for how long it was tried" "tried again for 10 min" "$out"
+contains "…what the worker did not get" "2 finding(s)" "$out"
+contains "…and what to do" "pair-resume $REVIEWER" "$out"
+lacks "…once" "STUCK" "$(apex pending)"
+contains "the log has the failure and the text" "recorded 2 finding(s)" "$(ev pair-relay-failed)"
+eq "the round that did not happen is not counted" "1 reviewer" "$(mget "$WORKER" pair_round) $(mget "$WORKER" pair_turn)"
+
+print "\npair-resume then sends the findings, and asks for no second review"
+mset "$WORKER" '.status = "working"'
+unset STUB_PANE_MODE
+: > "$STUB_SENT"
+out=$(apex pair-resume "$REVIEWER")
+eq "the worker gets them" 1 "$(sends %1)"
+contains "…" "recorded 2 finding(s)" "$(sent_to %1)"
+eq "the reviewer is not asked again" 0 "$(sends %2)"
+contains "…and it says so" "the worker was sent the 2 finding(s) of round 1, without another review" "$out"
+eq "the loop goes on" "active worker 2" "$(mget "$WORKER" pair_state) $(mget "$WORKER" pair_turn) $(mget "$WORKER" pair_round)"
+eq "…with nothing left undelivered" "/" "$(mget "$WORKER" pair_undelivered)/$(mget "$REVIEWER" pair_undelivered)"
+
+# stuck_at_mode — as above, up to pair-resume.
+stuck_at_mode() {
+	refused
+	export APEX_PAIR_DEFER_MAX_CHECKS=1
+	check >/dev/null
+	unset APEX_PAIR_DEFER_MAX_CHECKS
+	: > "$STUB_SENT"; : > "$STUB_TIMERS"
+}
+stuck_at_mode
+out=$(apex pair-resume "$WORKER")
+eq "with the pane still in the mode nothing is typed" "0 0" "$(sends %1) $(sends %2)"
+contains "…it says what is in the way" "copy mode or another tmux mode" "$out"
+contains "…and that it will be tried" "It is tried for" "$out"
+eq "…and it is" "untyped 1 active" "$(mget "$REVIEWER" pair_defer_kind) $(timers) $(mget "$WORKER" pair_state)"
+unset STUB_PANE_MODE; check >/dev/null
+eq "…until it gets there" 1 "$(sends %1)"
+
+# The findings are of a commit that is not the last any more.
+stuck_at_mode
+export STUB_GIT_HEAD=bbbb
+unset STUB_PANE_MODE
+apex pair-resume "$REVIEWER" >/dev/null
+eq "a worker that has pushed since gets a review instead" "0 1" "$(sends %1) $(sends %2)"
+# Typed and never submitted: a human may have pressed Enter on it since.
+unset STUB_PANE_MODE; reset --max=3; export STUB_GIT_HEAD=aaaa
+verdict --findings 2 >/dev/null
+export STUB_PANE_NO_DRAIN=1 APEX_SEND_SETTLE_TICKS=3 APEX_SEND_IDLE_TICKS=1
+settle "$REVIEWER" >/dev/null
+unset STUB_PANE_NO_DRAIN APEX_SEND_SETTLE_TICKS APEX_SEND_IDLE_TICKS
+eq "with the findings left in the box the loop is stuck" "stuck typed" "$(mget "$WORKER" pair_state) $(mget "$WORKER" pair_undelivered)"
+: > "$STUB_SENT"; mset "$WORKER" '.status = "working"'
+contains "…and with the worker at it they are not sent again" "it may have the findings after all" "$(apex pair-resume "$REVIEWER")"
+eq "…" "0 0" "$(sends %1) $(sends %2)"
+mset "$WORKER" '.status = "idle"'; apex pair-resume "$REVIEWER" >/dev/null
+eq "…but once it is idle, having pushed nothing" "1 0" "$(sends %1) $(sends %2)"
+
+# What is stuck for another reason needs the reviewer, as before.
+reset --max=3
+settle "$REVIEWER" >/dev/null
+: > "$STUB_SENT"
+apex pair-resume "$REVIEWER" >/dev/null
+eq "without a verdict it is the reviewer who is asked" "0 1" "$(sends %1) $(sends %2)"
+
+print "\npair-resume while the relay still waits"
+refused
+unset STUB_PANE_MODE
+out=$(apex pair-resume "$REVIEWER")
+eq "sends it at once, and no review is asked for" "1 0" "$(sends %1) $(sends %2)"
+eq "…for the same round" 2 "$(mget "$WORKER" pair_round)"
+check >/dev/null
+eq "…and the timer does not send it again" 1 "$(sends %1)"
+
+# While one is on its way neither command may cut in: the lock is that of its sender.
+refused
+hold="$XDG_CACHE_HOME/tmux-delta/apex/$MGR/.pair-defer-${REVIEWER//[^A-Za-z0-9_-]/_}.lock"
+( zmodload zsh/system; : >> "$hold"; zsystem flock -f fd "$hold"; : > "$TMPROOT/held"; repeat 300; do sleep 0.1; done ) &
+holder=$!
+while [[ ! -e $TMPROOT/held ]]; do sleep 0.1; done
+unset STUB_PANE_MODE
+out=$(APEX_LOCK_WAIT=1 apex pair-resume "$REVIEWER")
+contains "pair-resume does not cut in on a relay that is being sent" "Try again in a minute" "$out"
+eq "…and sends nothing" "0 0" "$(sends %1) $(sends %2)"
+eq "…and leaves the relay" untyped "$(mget "$WORKER" pair_defer_kind)"
+APEX_LOCK_WAIT=1 apex unlink "$REVIEWER" >/dev/null
+eq "unlink is done all the same" "/" "$(mget "$WORKER" pair)/$(mget "$WORKER" pair_defer_kind)"
+kill $holder 2>/dev/null || true; wait $holder 2>/dev/null || true; rm -f "$TMPROOT/held"
+
+print "\na dialog is waited for too, and never answered"
+unset STUB_PANE_MODE; reset --max=3; verdict --findings 2 >/dev/null
+export STUB_PANE_SCREEN="$ROOT/tests/fixtures/claude-2.1.358-permission.txt"
+settle "$REVIEWER" >/dev/null
+eq "nothing is typed" 0 "$(sends %1)"
+contains "…and the log says why" "a dialog is open there" "$(ev pair-relay-refused)"
+check >/dev/null
+eq "…nor on the next try" 0 "$(sends %1)"
+unset STUB_PANE_SCREEN; check >/dev/null
+eq "once it is answered the findings are sent" 1 "$(sends %1)"
+
+print "\na relay that nobody wants any more is not sent"
+# after <what> — with the pane free again, the timer.
+after() {
+	unset STUB_PANE_MODE
+	check "${2:-$REVIEWER}" >/dev/null
+	eq "$1: nothing is sent" "0 0" "$(sends %1) $(sends %2)"
+	eq "…and nothing waits" "" "$(jq -r '.pair_defer_kind // ""' "$MEMBERS"/*.json | tr -d '\n')"
+}
+refused; apex unlink "$REVIEWER" >/dev/null; after "unlinked"
+lacks "…with nothing to report" "PAIRED" "$(apex pending)"
+refused; mset "$WORKER" '.pair_round = 3'; mset "$REVIEWER" '.pair_round = 3'; after "the round has moved on"
+contains "…which is logged" "moved on" "$(ev pair-relay-dropped)"
+refused; mset "$WORKER" '.pair_state = "stuck"'; after "the loop has ended"
+for state in MERGED CLOSED; do
+	refused; export STUB_GH_PR_STATE=$state; after "the PR was ${(L)state}"; unset STUB_GH_PR_STATE
+	eq "…and the loop is over" "complete complete" "$(mget "$WORKER" pair_state) $(mget "$REVIEWER" pair_state)"
+	out=$(apex pending)
+	contains "…which the manager hears" "PR #42 was ${(L)state} while the reviewer's findings waited" "$out"
+	lacks "…not as a loop that is stuck" "STUCK" "$out"
+done
+refused; export STUB_GH_FAIL=1; unset STUB_PANE_MODE; check >/dev/null; unset STUB_GH_FAIL
+eq "with GitHub not answering it is sent all the same" 1 "$(sends %1)"
+refused; rm "$MEMBERS/$REVIEWER.json"; after "the sender was reaped"
+contains "…and the manager is told" "$REVIEWER is no longer a member" "$(apex pending)"
+refused; rm "$MEMBERS/$WORKER.json"; after "the target was reaped"
+contains "…and the manager is told" "$WORKER is no longer a member" "$(apex pending)"
+eq "…with no record made for it" "" "$(ls "$MEMBERS" | grep -F "$WORKER" || true)"
+refused; mset "$WORKER" ".reaping = $(date +%s)"; unset STUB_PANE_MODE; check >/dev/null
+eq "to one that is being reaped nothing is sent" 0 "$(sends %1)"
+eq "…but it still waits, as a reap can be called off" untyped "$(mget "$REVIEWER" pair_defer_kind)"
+
+print "\nthe end of a turn is a try as well"
+refused; unset STUB_PANE_MODE; : > "$STUB_TIMERS"
+settle "$WORKER" >/dev/null
+eq "the worker's own sends it" 1 "$(sends %1)"
+eq "…and is not taken for the turn it is about" "worker 2" "$(mget "$WORKER" pair_turn) $(mget "$WORKER" pair_round)"
+lacks "…nor reported" "went idle" "$(apex pending)"
+refused; : > "$STUB_TIMERS"; settle "$WORKER" >/dev/null
+eq "one in the mode is not counted, and sets no second timer" "0 0" "$(mget "$WORKER" pair_defer_checks) $(timers)"
+# The relay wakes it, and it is at a question before the send has returned.
+refused; unset STUB_PANE_MODE
+export STUB_ON_ENTER='f="$XDG_CACHE_HOME/tmux-delta/apex/mgr/members/wt:%1.json"
+	jq -c ".seq = 50 | .status = \"attention\"" "$f" > "$f.new" && mv "$f.new" "$f"'
+settle "$WORKER" >/dev/null
+unset STUB_ON_ENTER
+contains "what it does after the relay is still reported" "$WORKER" "$(apex pending)"
+
+print "\na send that was cut short is not repeated"
+refused; mset "$REVIEWER" '.pair_defer_kind = "sending"'; mset "$WORKER" '.pair_defer_kind = "sending"'
+unset STUB_PANE_MODE; check >/dev/null
+eq "nothing is sent" 0 "$(sends %1)"
+out=$(apex pending)
+contains "the manager is told that it may have arrived" "PAIRED REVIEW UNCONFIRMED: apex was interrupted" "$out"
+contains "…and the log has the text" "recorded 2 finding(s)" "$(ev pair-relay-unanswered)"
+eq "…and the loop stays armed" active "$(mget "$WORKER" pair_state)"
+
+print "\nwhat comes of a later try"
+refused; unset STUB_PANE_MODE; : > "$STUB_PANES"; print -r -- '%2' > "$STUB_PANES"; check >/dev/null
+eq "a pane that has gone ends it" stuck "$(mget "$REVIEWER" pair_state)"
+lacks "…with its own reason" "copy mode" "$(apex pending)"
+refused; unset STUB_PANE_MODE
+export STUB_PANE_NO_DRAIN=1 STUB_PANE_BUSY=1 APEX_SEND_SETTLE_TICKS=6
+check >/dev/null
+unset STUB_PANE_NO_DRAIN STUB_PANE_BUSY APEX_SEND_SETTLE_TICKS
+eq "one that is typed and not confirmed is watched as any other" "/$WORKER" \
+	"$(mget "$REVIEWER" pair_defer_kind)/$(mget "$REVIEWER" pair_defer_target)"
+
+print "\nthe request for a review, refused"
+reset --max=3; verdict --findings 2 >/dev/null; settle "$REVIEWER" >/dev/null
+: > "$STUB_SENT"; export STUB_PANE_MODE=1
+settle "$WORKER" >/dev/null
+eq "waits as well" "0 untyped active" "$(sends %2) $(mget "$WORKER" pair_defer_kind) $(mget "$WORKER" pair_state)"
+unset STUB_PANE_MODE; check "$WORKER" >/dev/null
+eq "…and is sent once" 1 "$(sends %2)"
+reset --max=3; verdict --findings 2 >/dev/null; settle "$REVIEWER" >/dev/null
+export STUB_PANE_MODE=1 APEX_PAIR_DEFER_MAX_CHECKS=1
+settle "$WORKER" >/dev/null; check "$WORKER" >/dev/null
+unset STUB_PANE_MODE APEX_PAIR_DEFER_MAX_CHECKS
+contains "…or is reported with the reason" "the reviewer ($REVIEWER) could not be reached for round 2 on PR #42 — nothing was typed into that pane: that pane is in copy mode" "$(apex pending)"
+: > "$STUB_SENT"; apex pair-resume "$WORKER" >/dev/null
+eq "…and there pair-resume asks the reviewer" "0 1" "$(sends %1) $(sends %2)"
+
+print "\nthe briefing of link, and pair-resume's request, refused"
+reset --no-link; export STUB_PANE_MODE=1
+out=$(apex link --worker "$WORKER" --reviewer "$REVIEWER" --pr 42)
+contains "link says that it is still to come" "the reviewer has yet to get its briefing" "$out"
+contains "…and why" "copy mode or another tmux mode" "$out"
+unset STUB_PANE_MODE; check "$WORKER" >/dev/null
+eq "…and it is sent" 1 "$(sends %2)"
+reset --max=3; settle "$REVIEWER" >/dev/null; : > "$STUB_SENT"; export STUB_PANE_MODE=1
+out=$(apex pair-resume "$REVIEWER")
+contains "pair-resume says so too" "the request for a review will be sent once that has passed" "$out"
+unset STUB_PANE_MODE; check "$WORKER" >/dev/null
+eq "…and it is sent" "0 1" "$(sends %1) $(sends %2)"
+refused; : > "$STUB_SENT"; unset STUB_PANE_MODE
+apex link --worker "$WORKER" --reviewer "$REVIEWER" --pr 43 >/dev/null
+check >/dev/null
+eq "a new link drops what the old one had waiting" "0 1" "$(sends %1) $(sends %2)"
 
 # ── two-argument option guards ───────────────────────────────────────
 # zsh's `shift 2` with one positional left fails *and leaves $# unchanged*, so

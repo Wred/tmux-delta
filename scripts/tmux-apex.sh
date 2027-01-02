@@ -776,13 +776,25 @@ _codex_turn_live() {
 	[[ $since == <1-> ]] && (( $2 - since < 10 ))
 }
 
+# What the watcher types into a manager's input box.
+typeset -g _APEX_NUDGE="[apex] a member just changed state — the pending events are attached to this message; review them and act."
+
+# _apex_nudge_left <draft> — is that the watcher's nudge, left there unsubmitted? Only
+# when it is all there is, but for where the box wraps it: with a word more, or
+# less, somebody has been at it, and it is theirs.
+_apex_nudge_left() {
+	[[ -n $1 && ${1//[[:space:]]/} == "${_APEX_NUDGE//[[:space:]]/}" ]]
+}
+
 # _codex_ready <manager> <pane> <now> — may a codex manager be typed into? Only when
 # its own input box has the keyboard, with nothing in it and no turn running. A
 # draft, a dialog (where Enter could approve a command) or a screen it does not know
-# is no.
+# is no. A nudge that was left there is no draft: _send_to_pane clears it.
 _codex_ready() {
 	_codex_look "$2"
-	[[ -n $codex_box && -z $codex_draft ]] && ! _codex_turn_live "$1" "$3"
+	[[ -n $codex_box ]] || return 1
+	[[ -z $codex_draft ]] || { [[ ${APEX_SEND_CLEAR:-1} == 1 ]] && _apex_nudge_left "$codex_draft" } || return 1
+	! _codex_turn_live "$1" "$3"
 }
 
 # _codex_dialog <capture> — is codex waiting for an answer, as for an approval? 0
@@ -804,15 +816,16 @@ _codex_ready() {
 #     the directory is changed inside codex; whether to open a folder that is
 #     saved as untrusted; which directory to resume in; and hooks to review.
 #     Their footers are "enter continue · esc …", with "· ^c quit" ("⌃c" on
-#     macOS) unless the pane is narrow, and "enter confirm · esc skip". What they
-#     ask is in _APEX_CODEX_STARTUP.
+#     macOS) unless the pane is narrow, and "enter confirm · esc skip". And
+#     whether to update codex, "enter continue · esc skip", where Enter installs it
+#     with npm or the like. What they ask is in _APEX_CODEX_STARTUP.
 #   - "Submit with unanswered questions?" after a form.
 #
 # Only for knowing and saying what a pane shows. What may be typed into is decided
 # the other way round, by _pane_refuses.
 typeset -g _APEX_CODEX_TRUST="Trust this folder?"
 typeset -ga _APEX_CODEX_STARTUP=("$_APEX_CODEX_TRUST" "Open this untrusted folder?"
-	"Which directory to resume in?" "Hooks need review")
+	"Which directory to resume in?" "Hooks need review" "Update available")
 _codex_dialog() {
 	setopt localoptions extendedglob
 	local line
@@ -863,6 +876,9 @@ _codex_dialog() {
 	elif [[ $foot == *"enter confirm · esc skip" && -n ${(M)lines:#Hooks need review} ]]; then
 		REPLY=$_APEX_CODEX_STARTUP[4]
 		return 0
+	elif [[ $foot == *"enter continue · esc skip" && -n ${(M)lines:#Update available*} ]]; then
+		REPLY=$_APEX_CODEX_STARTUP[5]
+		return 0
 	elif [[ $foot == *"press enter to confirm or esc to go back" \
 		&& -n ${(M)lines:#Submit with unanswered questions\?} ]]; then
 		REPLY="Submit with unanswered questions?"
@@ -882,6 +898,15 @@ _pane_codex_dialog() {
 	local cap
 	cap=$(tmux capture-pane -p -t "$1" 2>/dev/null) || return 1
 	_codex_dialog "$cap"
+}
+
+# _codex_asks <what> — the same in words, for a _codex_dialog that left <what>.
+_codex_asks() {
+	case $1 in
+		"$_APEX_CODEX_TRUST")       print "codex is asking there whether to trust the folder" ;;
+		"$_APEX_CODEX_STARTUP[5]")  print "codex is asking there whether to update itself" ;;
+		*)                          print "codex is asking for an approval or an answer there" ;;
+	esac
 }
 
 # _pane_codex_startup <pane> — is codex at a question that comes before anything
@@ -1415,11 +1440,7 @@ _pane_refuses() {
 	if [[ -n $codex_in_mode ]]; then
 		APEX_SEND_BLOCKED=$_APEX_IN_MODE
 	elif _pane_codex_dialog "$1"; then
-		if [[ $REPLY == "$_APEX_CODEX_TRUST" ]]; then
-			APEX_SEND_BLOCKED="codex is asking there whether to trust the folder"
-		else
-			APEX_SEND_BLOCKED="codex is asking for an approval or an answer there"
-		fi
+		APEX_SEND_BLOCKED=$(_codex_asks "$REPLY")
 	elif [[ -n $codex_starting ]]; then
 		APEX_SEND_BLOCKED="codex is still starting there, or resuming or forking a conversation"
 	else
@@ -1677,9 +1698,12 @@ _send_to_pane() {
 	fi
 	# From here on it is held to codex's rule, whatever it shows next.
 	[[ -z $codex_box ]] || agent=codex
-	# What apex itself left there nobody else will clear, and it blocks the pane.
+	# What apex itself left there nobody else will clear, and it blocks the pane. Of a
+	# message whose first line has scrolled out of the box the rest does not say whose
+	# it is, so that stays, and the sender is told.
 	if [[ -n $codex_draft ]] \
-		&& ! { [[ $codex_draft == '[apex from:'* ]] && [[ ${APEX_SEND_CLEAR:-1} == 1 ]] }; then
+		&& ! { { [[ $codex_draft == '[apex from:'* ]] || _apex_nudge_left "$codex_draft" } \
+			&& [[ ${APEX_SEND_CLEAR:-1} == 1 ]] }; then
 		APEX_SEND_BLOCKED="codex's input box there holds unsent input"
 		print -u2 "tmux-apex: pane $pane: $APEX_SEND_BLOCKED; not typing into it"
 		return 3
@@ -1721,8 +1745,13 @@ _send_to_pane() {
 		fi
 	fi
 
-	local typed=0
-	_pane_type "$pane" "$text" "$agent" || typed=$?
+	# With the cursor right behind "@word" or "$word" codex offers files or skills, and
+	# Enter then takes the first of those into the box instead of submitting it (issue
+	# #170). A space closes that list, and codex trims it off. $text stays as it is, to
+	# be found in the box again.
+	local typed=0 keys="$text"
+	[[ $agent != codex || ${text##*[[:space:]]} != *[@$]* ]] || keys+=" "
+	_pane_type "$pane" "$keys" "$agent" || typed=$?
 	# 2 or 3: a tmux mode came up since the look.
 	if (( typed == 3 )); then
 		APEX_SEND_BLOCKED=$_APEX_IN_MODE
@@ -1829,7 +1858,7 @@ _send_to_pane() {
 		# A dialog that replaced the box meanwhile reads as cleared.
 		_pane_refuses "$pane" "$agent" && return 2
 		typed=0
-		_pane_type "$pane" "$text" "$agent" || typed=$?
+		_pane_type "$pane" "$keys" "$agent" || typed=$?
 		# The first try typed it, so a tmux mode here is not "nothing was typed".
 		(( typed < 2 )) || return 2
 		(( typed == 0 )) || return 1
@@ -4174,6 +4203,10 @@ _cmd_send() {
 #   pair_state      active | complete | stuck
 #   pair_worker_head  remote tip of the worker's branch when its turn began;
 #                   unchanged at its idle means it pushed nothing (issue #48)
+#   pair_undelivered  on a stuck loop: the worker never got the findings of this
+#                   round. "untyped" when nothing was typed, "typed" when they may
+#                   be in its input box. `pair-resume` then sends those (issue #184)
+#   pair_defer_*    a relay with no outcome yet: see "deferred relays" below
 #   pair_message    text for `pending` to surface. Either a terminal
 #                   escalation (pair_state complete | stuck), or the
 #                   non-terminal no-push advisory of issue #48, which
@@ -4269,7 +4302,9 @@ _pair_reviewer_msg() {
 # Returns 0 delivered, 1 undelivered (caller escalates), 2 *deferred* — the box
 # still holds the relay but the pane is repainting, so delivery is neither
 # confirmed nor refuted yet and the caller must arm a re-check rather than
-# decide (issue #49), 3 codex may or may not have it (_deliver rc 7).
+# decide (issue #49), 3 codex may or may not have it (_deliver rc 7), 4 refused
+# with nothing typed (_deliver rc 6), for a reason that can pass: the caller has it
+# sent again in a while (_pair_defer_hold).
 #
 # Whatever the box held before the send (APEX_SEND_CLEARED, see _send_to_pane)
 # is recorded as cleared_input on the event, the same as `send` does — and on
@@ -4290,11 +4325,14 @@ _PAIR_RELAY_WHY=""
 _PAIR_RELAY_RESIDUE=""
 # The text as it went into the box, sender tag included — see APEX_SEND_TEXT.
 _PAIR_RELAY_SENT=""
+# "untyped" when the relay failed without a key typed, "typed" when that is not sure.
+_PAIR_RELAY_LEFT=""
 _pair_relay() {
 	local manager="$1" target="$2" text="$3" rc=0
 	_PAIR_RELAY_WHY=""
 	_PAIR_RELAY_RESIDUE=""
 	_PAIR_RELAY_SENT=""
+	_PAIR_RELAY_LEFT=typed
 	# `send`'s confirmation ceiling (APEX_SEND_SETTLE_TICKS, 25 ticks = 5s) is
 	# tuned for a human at a terminal: give up quickly and let them look at the
 	# pane themselves. Here nobody is going to look, and the thing being waited
@@ -4361,11 +4399,18 @@ _pair_relay() {
 			"$(print -r -- "$ev" | jq -c '{event:"pair-relay-unanswered"} + .')"
 		return 3
 	fi
+	# Without the text, as this comes again on every try.
+	if (( rc == 6 )); then
+		_PAIR_RELAY_LEFT=untyped
+		_PAIR_RELAY_WHY="nothing was typed into that pane: ${APEX_SEND_BLOCKED:-a dialog is open there}"
+		apex_event "$manager" "$(print -r -- "$ev" | jq -c --arg why "$_PAIR_RELAY_WHY" \
+			'{event:"pair-relay-refused", reason:$why} + del(.text)')"
+		return 4
+	fi
 	if (( rc )); then
+		(( rc > 3 )) || _PAIR_RELAY_LEFT=untyped
 		if [[ -z $_PAIR_RELAY_WHY ]]; then
 			case $rc in
-				6) _PAIR_RELAY_WHY="that pane has a dialog open, so nothing was typed"
-					[[ -z ${APEX_SEND_BLOCKED:-} ]] || _PAIR_RELAY_WHY="nothing was typed into that pane: ${APEX_SEND_BLOCKED}" ;;
 				5) _PAIR_RELAY_WHY="the relay was typed into that pane but never submitted; it is sitting unsent in the input box" ;;
 				2|3) _PAIR_RELAY_WHY="no reachable coding agent in that pane" ;;
 				*) _PAIR_RELAY_WHY="delivery to that pane failed" ;;
@@ -4380,29 +4425,54 @@ _pair_relay() {
 	return 0
 }
 
-# _pair_unanswered <manager> <sender> <target> <pr> — tell the manager about a
-# relay that codex may or may not have (_pair_relay's 3). The loop stays armed with
-# the turn passed on, so it carries on by itself if the target did get it. If not,
-# no transition will ever say so, which is why this does.
+# _pair_unanswered <manager> <sender> <target> <pr> [<what happened>] — tell the
+# manager about a relay that the target may or may not have (_pair_relay's 3). The
+# loop stays armed with the turn passed on, so it carries on by itself if the target
+# did get it. If not, no transition will ever say so, which is why this does.
 _pair_unanswered() {
+	local what="${5:-}"
+	[[ -n $what ]] || what="'codex queue' did not answer while relaying to $3 on PR #$4. codex may have the message, so it was not typed as well"
 	apex_member_merge "$1" "$2" "$(jq -nc --arg m \
-		"PAIRED REVIEW UNCONFIRMED: 'codex queue' did not answer while relaying to $3 on PR #$4. codex may have the message, so it was not typed as well, and the loop stays armed. If $3 is working, nothing is needed. If it is idle, send it the message, which the event log has as pair-relay-unanswered." \
+		"PAIRED REVIEW UNCONFIRMED: ${what}, and the loop stays armed. If $3 is working, nothing is needed. If it is idle, send it the message, which the event log has as pair-relay-unanswered." \
 		'{pair_message:$m, pinged_seq:-1}')"
 }
 
-# _pair_rollback <manager> <member> <pair> <round> <turn>
+# _pair_rollback <manager> <member> <pair> <round> <turn> [untyped]
 #
 # Undo the pair state written ahead of a relay that then failed to deliver.
 # The pre-write is deliberate (it must not race the wake-up it causes), so the
 # undelivered case is the one that has to clean up after it.
+#
+# Back to the reviewer's turn, it was the findings that the worker did not get.
+# pair_undelivered says so to `pair-resume`, which sends those: "untyped", or
+# "typed" if they may be in the worker's input box.
 _pair_rollback() {
 	local manager="$1" round="$4" turn="$5" m
 	for m in "$2" "$3"; do
 		[[ -n $m ]] || continue
 		apex_member_merge "$manager" "$m" "$(jq -nc \
-			--argjson r "$round" --arg t "$turn" \
-			'{pair_round:$r, pair_turn:$t}')"
+			--argjson r "$round" --arg t "$turn" --arg left "${6:-typed}" \
+			'{pair_round:$r, pair_turn:$t, pair_undelivered:(if $t == "reviewer" then $left else "" end)}')"
 	done
+}
+
+# _pair_undelivered <manager> <sender> <target> <round> <turn> [<since>] — a relay
+# did not get through, for the reason in _PAIR_RELAY_WHY: take back the state that
+# was written ahead of it, and hand the loop over. <round> and <turn> are those from
+# before it, <since> when it was first tried.
+_pair_undelivered() {
+	local manager="$1" from="$2" pair="$3" round="$4" turn="$5" why="$_PAIR_RELAY_WHY" msg pr
+	local -i mins=0
+	[[ -z ${6:-} ]] || mins=$(( ($(date +%s) - $6) / 60 ))
+	(( ! mins )) || why+=" (tried again for ${mins} min)"
+	_pair_rollback "$manager" "$from" "$pair" "$round" "$turn" "$_PAIR_RELAY_LEFT"
+	pr=$(apex_member_get "$manager" "$from" pair_pr)
+	if [[ $turn == reviewer ]]; then
+		msg="could not deliver the reviewer's $(apex_member_get "$manager" "$from" verdict_findings) finding(s) on PR #${pr} to the worker ($pair) — ${why}. Once that is seen to, 'tmux-apex.sh pair-resume ${from}' sends them again, without another review."
+	else
+		msg="the reviewer ($pair) could not be reached for round ${round} on PR #${pr} — ${why}."
+	fi
+	_pair_escalate "$manager" "$from" stuck "PAIRED REVIEW STUCK: $msg"
 }
 
 # ─── deferred relays (issue #49) ─────────────────────────────────────
@@ -4428,6 +4498,10 @@ _pair_rollback() {
 # transition would wait forever. Between them the bound is real, which is the
 # fail-safe argument #36 made, honoured with a deadline measured in "the pane
 # went quiet" rather than in seconds.
+#
+# A relay that was refused with nothing typed (issue #184) is kept in the same
+# record and looked at by the same triggers, as pair_defer_kind "untyped". There is
+# no box to read then: each look sends it again (_pair_defer_resend).
 APEX_PAIR_DEFER_SECS=${APEX_PAIR_DEFER_SECS:-30}
 APEX_PAIR_DEFER_MAX_CHECKS=${APEX_PAIR_DEFER_MAX_CHECKS:-20}
 APEX_PAIR_DEFER_IDLE_TICKS=${APEX_PAIR_DEFER_IDLE_TICKS:-10}
@@ -4501,29 +4575,36 @@ _pair_defer_knobs() {
 	fi
 }
 
-# _pair_defer_write <manager> <from> <pair> <target> <prev-round> <prev-turn> <text> <residue> <checks>
+# _pair_defer_write <manager> <from> <pair> <target> <prev-round> <prev-turn> <text> <residue> <checks> [<kind>]
 #
 # Write the record to both halves. Shared by the arm and the re-arm so the two
 # cannot disagree about which fields make up a deferral, and so a re-check that
 # defers again updates the same set of members the arm wrote.
 #
-# pair_defer_at is when the text was typed, so only the arm (<checks> 0) sets it.
+# pair_defer_at is when the text was typed, or first refused, so only the arm
+# (<checks> 0) sets it.
 _pair_defer_write() {
 	local manager="$1" from="$2" pair="$3" target="$4"
-	local prev_round="$5" prev_turn="$6" text="$7" residue="$8" checks="$9"
-	local rec m
+	local prev_round="$5" prev_turn="$6" text="$7" residue="$8" checks="$9" kind="${10:-}"
+	local rec
 	rec=$(jq -nc --arg t "$target" --arg text "$text" --arg res "$residue" \
-		--arg from "$from" --arg pair "$pair" --arg pt "$prev_turn" \
+		--arg from "$from" --arg pair "$pair" --arg pt "$prev_turn" --arg kind "$kind" \
 		--argjson pr "${prev_round:-1}" --argjson n "${checks:-0}" \
 		--argjson now "$(date +%s)" \
 		'{pair_defer_target:$t, pair_defer_text:$text, pair_defer_residue:$res,
 		  pair_defer_from:$from, pair_defer_pair:$pair,
 		  pair_defer_prev_round:$pr, pair_defer_prev_turn:$pt,
-		  pair_defer_checks:$n}
+		  pair_defer_checks:$n, pair_defer_kind:$kind}
 		 + (if $n == 0 then {pair_defer_at:$now} else {} end)')
-	for m in "$from" "$pair"; do
+	_pair_defer_mark "$manager" "$from" "$pair" "$rec"
+}
+
+# _pair_defer_mark <manager> <from> <pair> <json> — change the record on both halves.
+_pair_defer_mark() {
+	local m
+	for m in "$2" "$3"; do
 		[[ -n $m ]] || continue
-		apex_member_merge "$manager" "$m" "$rec"
+		apex_member_merge "$1" "$m" "$4"
 	done
 }
 
@@ -4551,6 +4632,25 @@ _pair_defer_arm() {
 	apex_event "$manager" "$(jq -nc --arg s "$from" --arg t "$target" \
 		'{event:"pair-relay-deferred-armed", session:$s, target:$t}')"
 	_pair_defer_schedule "$manager" "$from"
+}
+
+# _pair_defer_hold <manager> <from> <pair> <prev-round> <prev-turn> <text>
+#
+# Keep a relay that was refused with nothing typed (_pair_relay's 4), to be sent
+# again (_pair_defer_resend). The pair state stays advanced here too: the turn of
+# the half that sent it is over either way.
+_pair_defer_hold() {
+	_pair_defer_write "$1" "$2" "$3" "$3" "$4" "$5" "$6" "" 0 untyped
+	_pair_defer_schedule "$1" "$2"
+}
+
+# _pair_held_note <what> — tell who ran the command about a relay that is held.
+_pair_held_note() {
+	local _PAIR_DEFER_SECS _PAIR_DEFER_MAX _PAIR_DEFER_TICKS _PAIR_DEFER_RETRIES
+	_pair_defer_knobs
+	print -ru2 -- "tmux-apex: ${_PAIR_RELAY_WHY}."
+	print -ru2 -- "  Nothing is lost: $1 will be sent once that has passed. It is tried for"
+	print -ru2 -- "  $(( (_PAIR_DEFER_SECS * _PAIR_DEFER_MAX + 59) / 60 )) min, and then the loop is reported as stuck."
 }
 
 # _pair_defer_schedule <manager> <member> — next re-check, deferred inside the
@@ -4590,8 +4690,39 @@ _pair_defer_clear() {
 		apex_member_merge "$manager" "$m" \
 			'{"pair_defer_target":"","pair_defer_text":"","pair_defer_residue":"",
 			  "pair_defer_from":"","pair_defer_pair":"","pair_defer_prev_turn":"",
-			  "pair_defer_prev_round":0,"pair_defer_checks":0}'
+			  "pair_defer_prev_round":0,"pair_defer_checks":0,"pair_defer_kind":""}'
 	done
+}
+
+# _pair_defer_lock <manager> <member> — the lock that a deferral is decided under.
+# Keyed on the deferral's sender, which both halves carry identically, so it
+# excludes the two triggers of *this* deferral and no others: with one lock per
+# manager an unrelated pair's re-check would queue behind a sample it has no stake
+# in, and every added pair would widen _pair_defer_settle's timeout window for all.
+_pair_defer_lock() {
+	local key
+	key=$(apex_member_get "$1" "$2" pair_defer_from 2>/dev/null)
+	[[ -n $key ]] || key="$2"
+	print -r -- "$APEX_ROOT/$1/.pair-defer-${key//[^A-Za-z0-9_-]/_}.lock"
+}
+
+# _pair_defer_cancel <manager> <member> [<kind>] — drop the record for a command that
+# decides the loop anew, such as `pair-resume`. Under the lock, as its relay may be on
+# its way at this moment. 1 when that could not be had, and 2 when the record is not
+# of <kind> any more: then nothing was dropped.
+_pair_defer_cancel() {
+	setopt localoptions no_err_return
+	local lock rc=0
+	[[ -n $(apex_member_get "$1" "$2" pair_defer_target) ]] || return 0
+	lock=$(_pair_defer_lock "$1" "$2")
+	apex_lock_acquire "$lock" || return 1
+	if (( $# < 3 )) || [[ $(apex_member_get "$1" "$2" pair_defer_kind) == "$3" ]]; then
+		_pair_defer_clear "$1" "$2"
+	else
+		rc=2
+	fi
+	apex_lock_release "$lock"
+	return $rc
 }
 
 # _pair_defer_sender <manager> <member> — who sent the relay deferred on
@@ -4627,9 +4758,10 @@ _pair_defer_wedged() {
 		"PAIRED REVIEW STUCK: a deferred relay on PR #${pr} could not be adjudicated after ${attempts} attempts, because another check held its lock every time. This is a stuck lock, not a stuck pane — nothing ever got to look at the pane, so the round was left as it is. Read the panes to see where the loop actually got to, then 'pair-resume' this member."
 }
 
-# _pair_defer_settle <manager> <member>
+# _pair_defer_settle <manager> <member> [timer]
 #
-# Adjudicate the deferred relay recorded on <member>, if any.
+# Adjudicate the deferred relay recorded on <member>, if any. `timer` when its own
+# timer asks, and not the end of a member's turn.
 #
 # Returns 0 when there is nothing outstanding — no record, or one this call
 # resolved as delivered — so the caller can carry on with the normal loop; 1
@@ -4651,19 +4783,11 @@ _pair_defer_wedged() {
 # roll the round back" is worse than the double escalation the lock removes.
 _pair_defer_settle() {
 	setopt localoptions no_err_return
-	local manager="$1" member="$2" lock key rc
+	local manager="$1" member="$2" lock rc
 	# Nothing to serialise if there is no record; the recheck under the lock is
 	# what decides, so this only keeps the uncontended common path cheap.
 	[[ -n $(apex_member_get "$manager" "$member" pair_defer_target 2>/dev/null) ]] || return 0
-	# Keyed on the deferral's sender, which both halves carry identically, so
-	# the lock excludes the two triggers of *this* deferral and no others: with
-	# one lock per manager an unrelated pair's re-check would queue behind a
-	# sample it has no stake in, and every added pair would widen the timeout
-	# window below for all of them.
-	key=$(apex_member_get "$manager" "$member" pair_defer_from 2>/dev/null)
-	[[ -n $key ]] || key="$member"
-	key=${key//[^A-Za-z0-9_-]/_}
-	lock="$APEX_ROOT/$manager/.pair-defer-${key}.lock"
+	lock=$(_pair_defer_lock "$manager" "$member")
 	if ! apex_lock_acquire "$lock"; then
 		# Recorded rather than silent, the way _apex_authority_set records its
 		# own: an unexplained skip here reads as a lost deferral, and if this
@@ -4679,13 +4803,138 @@ _pair_defer_settle() {
 		# rule rather than the exception.
 		return 3
 	fi
-	_pair_defer_adjudicate "$manager" "$member"
+	_pair_defer_adjudicate "$manager" "$member" "${3:-}"
 	rc=$?
 	apex_lock_release "$lock"
 	return $rc
 }
 
-# _pair_defer_adjudicate <manager> <member> — _pair_defer_settle's body, run
+# _pair_pr_over <manager> <member> <pr> — "merged" or "closed" when the PR is. 1 when
+# it is open, or when that cannot be told: an outage is not to stop the loop.
+_pair_pr_over() {
+	local wt state
+	wt=$(apex_member_get "$1" "$2" worktree)
+	[[ -n $3 && -n $wt && -d $wt ]] || return 1
+	state=$(cd "$wt" && _bounded "$APEX_PAIR_HEAD_TIMEOUT" gh pr view "$3" --json state --jq .state) || return 1
+	[[ $state == (MERGED|CLOSED) ]] && print -r -- "${(L)state}"
+}
+
+# _pair_defer_resend <manager> <member> [timer] — _pair_defer_adjudicate for a relay
+# that was refused with nothing typed: send it, once, if it is still wanted. Same
+# return contract.
+#
+# Only the looks of the timer count towards the limit, and arm the next one. A
+# member's idle looks in between, with that timer still to come.
+#
+# The record says "sending" from before the first key until the outcome is known.
+# One that is found like that is from a process that was killed in between, or that
+# lost the lock. Whether its message arrived cannot be told, so it is not sent again.
+_pair_defer_resend() {
+	setopt localoptions no_err_return
+	local manager="$1" member="$2" timer="${3:-}"
+	local from pair sender prev_round prev_turn text since pr over seq m other gone="" reaping=""
+	local turn=worker what="the reviewer's findings"
+	local -i round checks rrc=0
+	seq=$(apex_member_get "$manager" "$member" seq)
+	# As recorded, unlike the sender: one that was reaped is a reason not to send.
+	from=$(apex_member_get "$manager" "$member" pair_defer_from)
+	pair=$(apex_member_get "$manager" "$member" pair_defer_pair)
+	sender=$(_pair_defer_sender "$manager" "$member")
+	prev_round=$(apex_member_get "$manager" "$member" pair_defer_prev_round)
+	[[ $prev_round == <-> ]] || prev_round=1
+	prev_turn=$(apex_member_get "$manager" "$member" pair_defer_prev_turn)
+	text=$(apex_member_get "$manager" "$member" pair_defer_text)
+	since=$(apex_member_get "$manager" "$member" pair_defer_at)
+	checks=$(apex_member_get "$manager" "$member" pair_defer_checks)
+	pr=$(apex_member_get "$manager" "$member" pair_pr)
+	# The state that was written ahead of it.
+	round=$prev_round
+	if [[ $prev_turn == reviewer ]]; then
+		(( round += 1 ))
+	else
+		turn=reviewer what="the request for a review"
+	fi
+
+	if [[ $(apex_member_get "$manager" "$member" pair_defer_kind) == sending ]]; then
+		_pair_defer_clear "$manager" "$member"
+		apex_event "$manager" "$(jq -nc --arg s "$pair" --arg text "$text" \
+			'{event:"pair-relay-unanswered", session:$s, text:$text, interrupted:true}')"
+		_pair_unanswered "$manager" "$sender" "$pair" "$pr" \
+			"apex was interrupted while it sent $what on PR #$pr to $pair. It may have arrived, so it is not sent again"
+		return 1
+	fi
+
+	if over=$(_pair_pr_over "$manager" "$member" "$pr"); then
+		_pair_defer_clear "$manager" "$member"
+		_pair_escalate "$manager" "$sender" complete \
+			"PAIRED REVIEW OVER: PR #${pr} was ${over} while ${what} waited until something could be typed into the pane of ${pair}. Nothing was sent, and the loop has ended."
+		return 1
+	fi
+
+	_pair_defer_mark "$manager" "$from" "$pair" '{"pair_defer_kind":"sending"}'
+	# Only now, so that what changes from here on is seen after the relay.
+	for m other in "$from" "$pair" "$pair" "$from"; do
+		if ! apex_member_exists "$manager" "$m"; then
+			gone=$m
+		elif [[ $(apex_member_key "$manager" "$(apex_member_get "$manager" "$m" pair)") \
+				!= "$(apex_member_key "$manager" "$other")" \
+			|| $(apex_member_get "$manager" "$m" pair_state) != active \
+			|| $(apex_member_get "$manager" "$m" pair_round) != "$round" \
+			|| $(apex_member_get "$manager" "$m" pair_turn) != "$turn" ]]; then
+			_pair_defer_clear "$manager" "$member"
+			apex_event "$manager" "$(jq -nc --arg s "$pair" --arg text "$text" \
+				'{event:"pair-relay-dropped", session:$s, text:$text, reason:"the loop has moved on"}')"
+			return 0
+		elif jq -e "$_APEX_REPORTABLE_JQ"'reaping' "$(apex_member_file "$manager" "$m")" >/dev/null 2>&1; then
+			reaping=$m
+		fi
+	done
+	if [[ -n $gone ]]; then
+		_pair_defer_clear "$manager" "$member"
+		_pair_rollback "$manager" "$from" "$pair" "$prev_round" "$prev_turn" untyped
+		_pair_escalate "$manager" "$sender" stuck \
+			"PAIRED REVIEW STUCK: ${what} on PR #${pr} waited until something could be typed into the pane of ${pair}, and ${gone} is no longer a member. Nothing was sent, and the loop cannot continue on its own."
+		return 1
+	fi
+
+	if [[ -n $reaping ]]; then
+		_PAIR_RELAY_WHY="${reaping} is being reaped" _PAIR_RELAY_LEFT=untyped rrc=4
+	elif [[ $(apex_member_get "$manager" "$member" pair_defer_kind) != sending ]]; then
+		_PAIR_RELAY_WHY="the record of ${member} cannot be written" _PAIR_RELAY_LEFT=untyped rrc=4
+	else
+		_pair_relay "$manager" "$pair" "$text" || rrc=$?
+		# Unlinked or resumed meanwhile, which has decided it.
+		[[ $(apex_member_get "$manager" "$member" pair_defer_kind) == sending ]] || return 1
+	fi
+	[[ -z $timer ]] || (( checks += 1 ))
+	if (( rrc == 4 && checks < _PAIR_DEFER_MAX )); then
+		_pair_defer_mark "$manager" "$from" "$pair" \
+			"{\"pair_defer_kind\":\"untyped\",\"pair_defer_checks\":$checks}"
+		[[ -z $timer ]] || _pair_defer_schedule "$manager" "$member"
+	elif (( rrc == 2 )); then
+		_pair_defer_arm "$manager" "$from" "$pair" "$pair" \
+			"$prev_round" "$prev_turn" "$_PAIR_RELAY_SENT" "$_PAIR_RELAY_RESIDUE"
+	else
+		_pair_defer_clear "$manager" "$member"
+		if (( rrc == 3 )); then
+			_pair_unanswered "$manager" "$from" "$pair" "$pr"
+			return 1
+		elif (( rrc )); then
+			# Any other failure _pair_relay has logged.
+			(( rrc != 4 )) || apex_event "$manager" "$(jq -nc --arg s "$pair" --arg text "$text" \
+				--arg why "$_PAIR_RELAY_WHY" '{event:"pair-relay-failed", session:$s, text:$text, reason:$why}')"
+			_pair_undelivered "$manager" "$from" "$pair" "$prev_round" "$prev_turn" "$since"
+			return 1
+		fi
+	fi
+	# A half that went idle while the loop goes on is no news for the manager. What it
+	# has done since is: the relay may have woken it, and it may be at a question.
+	[[ -n $timer || -z $seq ]] \
+		|| apex_member_merge_cas "$manager" "$member" "{\"pinged_seq\":$seq}" seq "$seq" || true
+	return 1
+}
+
+# _pair_defer_adjudicate <manager> <member> [timer] — _pair_defer_settle's body, run
 # with the pair-defer lock held. Same return contract.
 _pair_defer_adjudicate() {
 	setopt localoptions no_err_return
@@ -4696,6 +4945,10 @@ _pair_defer_adjudicate() {
 
 	target=$(apex_member_get "$manager" "$member" pair_defer_target 2>/dev/null)
 	[[ -n $target ]] || return 0
+	if [[ -n $(apex_member_get "$manager" "$member" pair_defer_kind 2>/dev/null) ]]; then
+		_pair_defer_resend "$manager" "$member" "${3:-}"
+		return
+	fi
 	text=$(apex_member_get "$manager" "$member" pair_defer_text 2>/dev/null)
 	residue=$(apex_member_get "$manager" "$member" pair_defer_residue 2>/dev/null)
 	from=$(_pair_defer_sender "$manager" "$member")
@@ -4835,7 +5088,7 @@ _cmd_pair_defer_check() {
 		member=$now
 	fi
 	local rc=0
-	_pair_defer_settle "$manager" "$member" || rc=$?
+	_pair_defer_settle "$manager" "$member" timer || rc=$?
 	# Contended: the timer chain is one of the two triggers, so returning here
 	# would end it and leave the deferral riding transitions alone. Re-arm it,
 	# under the same bound as _cmd_settle's hand-back and for the same reason —
@@ -4961,8 +5214,12 @@ _pair_finish() {
 }
 
 # _git_bounded <secs> <git-args...> — `git "$@"` under a hard wall-clock bound.
+_git_bounded() { _bounded "$1" git "${@:2}"; }
+
+# _bounded <secs> <command> [<args...>] — run it under that bound. Written for git,
+# which the rest of this is about, and the same for gh.
 #
-# On success prints git's stdout and returns 0. On failure prints nothing and
+# On success prints its stdout and returns 0. On failure prints nothing and
 # returns git's exit status, or 124 when the bound was hit rather than reached.
 # GIT_TERMINAL_PROMPT=0 throughout: a call worth bounding is by definition one
 # nobody is watching, so a credential prompt is only ever a stall.
@@ -5010,7 +5267,7 @@ _pair_finish() {
 #
 # The one honest gap is the few instructions between `mktemp` and `rm`, which
 # fork nothing and cannot block.
-_git_bounded() {
+_bounded() {
 	local secs="$1"; shift
 	local tmp rc=0 wfd rfd
 	tmp=$(mktemp "${TMPDIR:-/tmp}/tmux-apex-git.XXXXXX") || return 1
@@ -5018,7 +5275,7 @@ _git_bounded() {
 	rm -f "$tmp"
 	(
 		export GIT_TERMINAL_PROMPT=0
-		git "$@" >&$wfd 2>/dev/null &
+		"$@" >&$wfd 2>/dev/null &
 		gitpid=$!
 		{ sleep "$secs"; kill -TERM $gitpid 2>/dev/null; } >/dev/null 2>&1 &
 		dogpid=$!
@@ -5167,7 +5424,7 @@ _pair_advance() {
 		# the partner's write blocks rather than racing.
 		local turn_worker
 		turn_worker=$(jq -nc --argjson r "$next" --arg h "$whead" \
-			'{pair_round:$r, pair_turn:"worker", pair_worker_head:$h}')
+			'{pair_round:$r, pair_turn:"worker", pair_worker_head:$h, pair_undelivered:""}')
 		apex_member_merge "$manager" "$member" "$turn_worker"
 		apex_member_merge "$manager" "$pair" "$turn_worker"
 		local msg rrc=0
@@ -5184,15 +5441,17 @@ _pair_advance() {
 			# both are right if it landed — and let the re-check decide.
 			_pair_defer_arm "$manager" "$member" "$pair" "$pair" \
 				"$round" reviewer "$_PAIR_RELAY_SENT" "$_PAIR_RELAY_RESIDUE"
+		elif (( rrc == 4 )); then
+			# Refused, by a dialog or copy mode, which passes: try again for a while
+			# before calling the loop stuck (issue #184).
+			_pair_defer_hold "$manager" "$member" "$pair" "$round" reviewer "$msg"
 		elif (( rrc )); then
 			# Roll the pre-written state back: nobody performed round
 			# $next, and leaving it bumped spends one of the cap's
 			# attempts on a round that never happened — which now costs
 			# more, since `pair-resume` refuses to resume at the cap
 			# without a raised --max-rounds.
-			_pair_rollback "$manager" "$member" "$pair" "$round" reviewer
-			_pair_escalate "$manager" "$member" stuck \
-				"PAIRED REVIEW STUCK: could not deliver the reviewer's ${findings} finding(s) on PR #${pr} to the worker ($pair) — ${_PAIR_RELAY_WHY}."
+			_pair_undelivered "$manager" "$member" "$pair" "$round" reviewer
 			return 0
 		fi
 	else
@@ -5275,10 +5534,10 @@ _pair_advance() {
 		elif (( rrc == 2 )); then
 			_pair_defer_arm "$manager" "$member" "$pair" "$pair" \
 				"$round" worker "$_PAIR_RELAY_SENT" "$_PAIR_RELAY_RESIDUE"
+		elif (( rrc == 4 )); then
+			_pair_defer_hold "$manager" "$member" "$pair" "$round" worker "$msg"
 		elif (( rrc )); then
-			_pair_rollback "$manager" "$member" "$pair" "$round" worker
-			_pair_escalate "$manager" "$member" stuck \
-				"PAIRED REVIEW STUCK: the worker finished round ${round} on PR #${pr} but the reviewer ($pair) could not be reached — ${_PAIR_RELAY_WHY}."
+			_pair_undelivered "$manager" "$member" "$pair" "$round" worker
 			return 0
 		fi
 	fi
@@ -5341,17 +5600,21 @@ _cmd_link() {
 	fi
 	rbaseline=${rcounts%% *}; rinline=${rcounts##* }
 
+	# A relay that still waits belongs to the loop they were in before.
+	for m in "$worker" "$reviewer"; do
+		_pair_defer_cancel "$manager" "$m" || _pair_defer_clear "$manager" "$m"
+	done
 	apex_member_merge "$manager" "$worker" "$(jq -nc \
 		--arg pair "$reviewer" --arg pr "$pr" --argjson max "$max" \
 		'{pair:$pair, pair_role:"worker", pair_pr:$pr, pair_round:1,
 		  pair_max_rounds:$max, pair_turn:"reviewer", pair_state:"active",
-		  pair_message:"", pair_worker_head:""}')"
+		  pair_message:"", pair_worker_head:"", pair_undelivered:""}')"
 	apex_member_merge "$manager" "$reviewer" "$(jq -nc \
 		--arg pair "$worker" --arg pr "$pr" --argjson max "$max" \
 		--argjson b "$rbaseline" --argjson bi "$rinline" \
 		'{pair:$pair, pair_role:"reviewer", pair_pr:$pr, pair_round:1,
 		  pair_max_rounds:$max, pair_turn:"reviewer", pair_state:"active",
-		  pair_message:"", pair_worker_head:"", verdict_round:"",
+		  pair_message:"", pair_worker_head:"", pair_undelivered:"", verdict_round:"",
 		  verdict_findings:"", verdict_note:"", verdict_override:"",
 		  verdict_channel:"",
 		  pair_comment_baseline:$b, pair_inline_baseline:$bi}')"
@@ -5362,9 +5625,9 @@ _cmd_link() {
 
 	# The reviewer is already running with its own review prompt and knows
 	# nothing about the verdict protocol until told.
-	local brief_rc=0
-	_pair_relay "$manager" "$reviewer" \
-		"$(_pair_reviewer_msg "$pr" 1 initial "$(apex_member_get "$manager" "$reviewer" agent)")" || brief_rc=$?
+	local brief_rc=0 brief
+	brief=$(_pair_reviewer_msg "$pr" 1 initial "$(apex_member_get "$manager" "$reviewer" agent)")
+	_pair_relay "$manager" "$reviewer" "$brief" || brief_rc=$?
 	if (( brief_rc == 0 )); then
 		print "Linked pair on PR #${pr} (max ${max} rounds); reviewer briefed on the verdict protocol."
 	elif (( brief_rc == 2 )); then
@@ -5378,6 +5641,10 @@ _cmd_link() {
 		print "Linked pair on PR #${pr} (max ${max} rounds); the briefing may or may not have reached the reviewer."
 		print -u2 "tmux-apex: WARNING — 'codex queue' did not answer in time. codex may have the briefing,"
 		print -u2 "  so it was not typed as well. Check the reviewer's pane; if it is idle, send it again."
+	elif (( brief_rc == 4 )); then
+		_pair_defer_hold "$manager" "$worker" "$reviewer" 1 worker "$brief"
+		print "Linked pair on PR #${pr} (max ${max} rounds); the reviewer has yet to get its briefing."
+		_pair_held_note "the briefing"
 	else
 		print -ru2 -- "tmux-apex: WARNING — linked, but could not brief the reviewer ($reviewer)."
 		print -u2 "  it will not know to record a verdict, and the loop will escalate as stuck."
@@ -5396,14 +5663,17 @@ _cmd_unlink() {
 	member=$(_apex_member_current "$manager" "$member")
 	local pair m
 	pair=$(apex_member_get "$manager" "$member" pair)
+	# One that is being sent now is let finish, so that none goes out after this. What
+	# that does not get to, the merge below drops.
+	_pair_defer_cancel "$manager" "$member" || true
 	for m in "$member" "$pair"; do
 		[[ -n $m ]] || continue
 		apex_member_merge "$manager" "$m" \
 			'{"pair":"","pair_role":"","pair_state":"","pair_turn":"","pair_message":"",
 			  "pair_defer_target":"","pair_defer_text":"","pair_defer_residue":"",
 			  "pair_defer_from":"","pair_defer_pair":"","pair_defer_prev_turn":"",
-			  "pair_defer_prev_round":0,"pair_defer_checks":0,
-			  "pair_worker_head":""}'
+			  "pair_defer_prev_round":0,"pair_defer_checks":0,"pair_defer_kind":"",
+			  "pair_worker_head":"","pair_undelivered":""}'
 	done
 	apex_event "$manager" "$(jq -nc --arg s "$member" '{event:"pair-unlink", session:$s}')"
 	print -r -- "Unlinked ${member}${pair:+ and $pair}."
@@ -5440,6 +5710,26 @@ _cmd_pair_resume() {
 	round=$(apex_member_get "$manager" "$member" pair_round); [[ -n $round ]] || round=1
 	max=$(apex_member_get "$manager" "$member" pair_max_rounds); [[ -n $max ]] || max=$APEX_PAIR_MAX_ROUNDS
 
+	# The worker never got the findings, or they wait for their next try: then those
+	# are what is missing, not another review of the same commit (issue #184). If it
+	# has pushed since, that is to be reviewed.
+	local undelivered findings kind head_base head_now=""
+	undelivered=$(apex_member_get "$manager" "$reviewer" pair_undelivered)
+	kind=$(apex_member_get "$manager" "$member" pair_defer_kind)
+	if [[ $kind == untyped && $(apex_member_get "$manager" "$member" pair_defer_prev_turn) == reviewer ]]; then
+		undelivered=untyped
+		round=$(apex_member_get "$manager" "$member" pair_defer_prev_round)
+	fi
+	if [[ -n $undelivered ]]; then
+		findings=$(apex_member_get "$manager" "$reviewer" verdict_findings)
+		[[ $(apex_member_get "$manager" "$reviewer" verdict_round) == "$round" \
+			&& $findings == <1-> ]] || undelivered=""
+		head_base=$(apex_member_get "$manager" "$worker" pair_worker_head)
+		[[ -z $undelivered || -z $head_base ]] \
+			|| head_now=$(_pair_pushed_head "$(apex_member_get "$manager" "$worker" worktree)") || head_now=""
+		[[ -z $head_now || $head_now == "$head_base" ]] || undelivered=""
+	fi
+
 	# Resuming a cap-stuck loop without raising the cap re-invokes the
 	# reviewer at round == max, so the moment it reports any finding the cap
 	# check fires again: a wasted review turn, duplicate PR comments, and the
@@ -5462,7 +5752,9 @@ _cmd_pair_resume() {
 	# received (issue #29), and that escalation names `pair-resume` as the
 	# remedy — so the remedy has to refuse the state it is most often reached
 	# from, rather than warn about it in prose that goes unread.
-	if [[ -z $force ]]; then
+	#
+	# Findings of which nothing was typed are not in its pane, whatever it is doing.
+	if [[ -z $force && $undelivered != untyped ]]; then
 		local wstatus wdirty why=""
 		wstatus=$(apex_member_get "$manager" "$worker" status 2>/dev/null)
 		wdirty=$(_member_facts "$worker" 2>/dev/null | jq -r '.dirty // false')
@@ -5470,18 +5762,48 @@ _cmd_pair_resume() {
 		if [[ $wdirty == true ]]; then
 			why="${why:+${why} and }its worktree is dirty"
 		fi
+		[[ -n $why && -n $undelivered ]] && _die "pair-resume: the worker ($worker) is still mid-change (${why}), so it may have the findings after all. Wait for it to finish and push, then resume. To send them again anyway: pair-resume ${(q)member} --force"
 		[[ -n $why ]] && _die "pair-resume: the worker ($worker) is still mid-change (${why}), so re-invoking the reviewer now would re-review unchanged code and spend a round doing it. Wait for it to finish and push, then resume. To resume anyway: pair-resume ${(q)member} --force"
 	fi
+
+	# A human has now adjudicated whatever the loop was stuck on, so any relay
+	# still awaiting a verdict of its own is moot — and left armed it would fire
+	# a re-check against a pane the resume is about to make busy again, and
+	# escalate the loop straight back out of the state this command just put it
+	# in (issue #49). Under its lock: one that is being sent at this moment is not
+	# to be sent a second time.
+	local crc=0
+	_pair_defer_cancel "$manager" "$member" "$kind" || crc=$?
+	(( crc != 1 )) || _die "pair-resume: a relay of this pair is being sent or checked right now. Try again in a minute"
+	(( crc != 2 )) || _die "pair-resume: the loop has just gone on by itself. See 'status' before you resume it"
 
 	local m
 	for m in "$member" "$pair"; do
 		# Do not resurrect a reaped partner as a phantom member — `status`
 		# and `pending` would then report a pane that no longer exists.
 		apex_member_exists "$manager" "$m" || continue
-		apex_member_merge "$manager" "$m" "$(jq -nc --argjson max "$max" \
+		apex_member_merge "$manager" "$m" "$(jq -nc --argjson max "$max" --argjson r "$round" \
 			'{pair_state:"active", pair_turn:"reviewer", pair_message:"",
-			  pair_max_rounds:$max}')"
+			  pair_round:$r, pair_max_rounds:$max, pair_undelivered:""}')"
 	done
+
+	# As when the reviewer went idle with this verdict, which is still there.
+	if [[ -n $undelivered ]]; then
+		apex_event "$manager" "$(jq -nc --arg s "$member" --argjson max "$max" \
+			'{event:"pair-resume", session:$s, max_rounds:$max, findings_only:true}')"
+		_pair_advance "$manager" "$reviewer" last || true
+		[[ $(apex_member_get "$manager" "$reviewer" pair_state) == active ]] \
+			|| _die "pair-resume: the worker ($worker) still did not get the findings${_PAIR_RELAY_WHY:+ — $_PAIR_RELAY_WHY}"
+		if [[ $(apex_member_get "$manager" "$reviewer" pair_defer_kind) == untyped ]]; then
+			print "Resumed the loop on PR #${pr}; the worker has yet to get the ${findings} finding(s) of round ${round}."
+			_pair_held_note "the findings"
+		elif [[ -n $(apex_member_get "$manager" "$reviewer" pair_defer_target)$(apex_member_get "$manager" "$reviewer" pair_message) ]]; then
+			print "Resumed the loop on PR #${pr}; whether the worker got the ${findings} finding(s) of round ${round} is not confirmed yet."
+		else
+			print "Resumed the loop on PR #${pr}; the worker was sent the ${findings} finding(s) of round ${round}, without another review."
+		fi
+		return 0
+	fi
 
 	# Clear the reviewer's verdict. A resume re-invokes the reviewer for the
 	# *same* round, and the freshness check only compares verdict_round to
@@ -5494,17 +5816,9 @@ _cmd_pair_resume() {
 			'{"verdict_round":"","verdict_findings":"","verdict_note":"","verdict_override":"","verdict_channel":""}'
 	fi
 
-	# A human has now adjudicated whatever the loop was stuck on, so any relay
-	# still awaiting a verdict of its own is moot — and left armed it would fire
-	# a re-check against a pane the resume is about to make busy again, and
-	# escalate the loop straight back out of the state this command just put it
-	# in (issue #49).
-	_pair_defer_clear "$manager" "$member"
-
-	local resume_rc=0
-	_pair_relay "$manager" "$reviewer" \
-		"$(_pair_reviewer_msg "$pr" "$round" rereview "$(apex_member_get "$manager" "$reviewer" agent)")" \
-		|| resume_rc=$?
+	local resume_rc=0 request
+	request=$(_pair_reviewer_msg "$pr" "$round" rereview "$(apex_member_get "$manager" "$reviewer" agent)")
+	_pair_relay "$manager" "$reviewer" "$request" || resume_rc=$?
 	# rc 2 is "the box still holds it and the pane is busy" — for the unattended
 	# loop that is a deferral, but a human ran this command and can look at the
 	# pane, so report it rather than either dying or claiming confirmation.
@@ -5515,12 +5829,15 @@ _cmd_pair_resume() {
 	elif (( resume_rc == 3 )); then
 		print -u2 "tmux-apex: pair-resume: 'codex queue' did not answer in time. codex may have the re-review"
 		print -ru2 -- "  request, so it was not typed as well. Check ${reviewer}'s pane; if it is idle, resume again."
+	elif (( resume_rc == 4 )); then
+		_pair_defer_hold "$manager" "$worker" "$reviewer" "$round" worker "$request"
+		_pair_held_note "the request for a review"
 	elif (( resume_rc )); then
 		_die "pair-resume: could not reach the reviewer ($reviewer)"
 	fi
 	apex_event "$manager" "$(jq -nc --arg s "$member" --argjson max "$max" \
 		'{event:"pair-resume", session:$s, max_rounds:$max}')"
-	if (( resume_rc == 3 )); then
+	if (( resume_rc == 3 || resume_rc == 4 )); then
 		print "Resumed the loop on PR #${pr} for round ${round} of ${max}."
 	else
 		print "Resumed the loop on PR #${pr}; reviewer re-invoked for round ${round} of ${max}."
@@ -6011,6 +6328,7 @@ _cmd_status() {
 	repo=$(_apex_authority_repo "$manager") && rreap=$(apex_authority_reap_state "$(apex_repo_key "$repo" 2>/dev/null)")
 	print "           $(apex_auto_reap_describe "$rreap" "$confirmed")"
 	print "           $(apex_confirmed_describe "$confirmed")"
+	_apex_blocked_line "$manager"
 	if (( ${#rows} == 0 )); then
 		print "\nNo members yet. Spawn one with: ${SELF##*/} spawn --issue N"
 		return
@@ -7751,17 +8069,14 @@ _apex_continue_resumed() {
 
 	# codex is up as a process before it has drawn its input box, and is typed into
 	# only once that is there (_pane_refuses). opencode is up before it has loaded the
-	# plugin that takes messages. Refused (6) means nothing was typed, so try again for
-	# a while, unless it is at a dialog, which only a person answers. Only the last
-	# refusal is worth printing.
-	local -i wait=0 deadline
-	local codex_pane="" nudged_agent
-	nudged_agent=$(apex_member_get "$manager" "$member" agent)
-	[[ $nudged_agent != codex ]] || codex_pane=$pane
-	if [[ $nudged_agent == (codex|opencode) ]]; then
-		wait=60
-		[[ $APEX_RECOVER_NUDGE_WAIT != <-> ]] || wait=$APEX_RECOVER_NUDGE_WAIT
-	fi
+	# plugin that takes messages. And any pane may be in copy mode, with somebody
+	# reading there. Refused (6) means nothing was typed, so try again for a while,
+	# unless it is at a dialog, which only a person answers. Only the last refusal is
+	# worth printing.
+	local -i wait=60 deadline
+	local codex_pane=""
+	[[ $(apex_member_get "$manager" "$member" agent) != codex ]] || codex_pane=$pane
+	[[ $APEX_RECOVER_NUDGE_WAIT != <-> ]] || wait=$APEX_RECOVER_NUDGE_WAIT
 	(( deadline = SECONDS + wait ))
 	local err
 	err=$(mktemp "${TMPDIR:-/tmp}/tmux-apex-nudge.XXXXXX") || err=/dev/null
@@ -7769,6 +8084,8 @@ _apex_continue_resumed() {
 		rc=0
 		_deliver "$member" recover "$text" 2>|"$err" || rc=$?
 		(( rc == 6 && SECONDS < deadline )) || break
+		# No reason given: a dialog, of any agent but codex.
+		[[ -n ${APEX_SEND_BLOCKED:-} ]] || break
 		! _pane_codex_dialog "$pane" || break
 		sleep 1
 	done
@@ -7804,6 +8121,7 @@ _apex_continue_resumed() {
 		local REPLY asks="whether to trust the folder" until="the folder is trusted"
 		if ! _pane_codex_trust "$pane" && _pane_codex_startup "$pane"; then
 			asks="\"${REPLY}\"" until="that is answered"
+			[[ $REPLY != "$_APEX_CODEX_STARTUP[5]" ]] || asks="whether to update itself"
 		fi
 		print "  codex is asking in pane ${pane} ${asks}, so it has not started a turn. Only a person answers that."
 		if (( rc == 7 )); then
@@ -8477,13 +8795,13 @@ _apex_watch_codex() {
 			|| $(_apex_watch_state "$manager" queue_rc) == 124 ]] && return 0
 
 	if [[ $wake != eager ]]; then
-		local since
+		local since REPLY
 		_codex_look "$pane"
 		# codex would take the message into its queue, where it stays if the
 		# approval is declined with Esc.
 		if [[ -z $codex_box ]] && _pane_codex_dialog "$pane"; then
 			print -r -- "$manager is asking for an approval or an answer; deferring"
-			_apex_watch_unblocked "$manager"
+			_apex_watch_blocked "$manager" "$sig" "$now" "$(_codex_asks "$REPLY")" passing
 			return 0
 		fi
 		if _codex_turn_live "$manager" "$now"; then
@@ -8491,7 +8809,7 @@ _apex_watch_codex() {
 			_apex_watch_unblocked "$manager"
 			return 0
 		fi
-		if [[ -n $codex_draft ]]; then
+		if [[ -n $codex_draft ]] && ! _apex_nudge_left "$codex_draft"; then
 			since=$(_apex_watch_state "$manager" box_since)
 			if [[ $codex_draft != "$(_apex_watch_state "$manager" box)" || $since != <1-> ]]; then
 				since=$now
@@ -8544,36 +8862,57 @@ _apex_watch_codex() {
 	fi
 }
 
-# _apex_watch_blocked <manager> <sig> <now> <why> — the events cannot be delivered
-# to a codex or opencode manager at the moment. Nothing it shows would say so, so
-# this is logged when it starts, kept for `doctor`, and once it has lasted a few
+# _apex_watch_blocked <manager> <sig> <now> <why> [passing] — the events cannot be
+# delivered to a manager at the moment. Nothing it shows would say so, so this is
+# logged when it starts, kept for `doctor` and `status`, and once it has lasted a few
 # minutes shown to whoever is attached: each once, until _apex_watch_unblocked.
+#
+# With `passing` it is something that people do there all the time, as reading in
+# copy mode (issue #184). That is logged only once it has lasted as well.
 typeset -g _APEX_BLOCKED_TELL_SECS=180
+typeset -g _APEX_UNBLOCKED='"blocked_since":"","blocked_why":"","blocked_told":"","blocked_logged":"","blocked_passing":""'
 _apex_watch_blocked() {
-	local manager="$1" sig="$2" now="$3" why="$4" since c told=""
+	local manager="$1" sig="$2" now="$3" why="$4" passing="${5:-}" since c told=""
+	local say="apex: events cannot be delivered to this manager, see 'tmux-apex.sh doctor'"
+	[[ -z $passing ]] || say="apex: events are waiting for this manager, because $why"
 	since=$(_apex_watch_state "$manager" blocked_since)
-	if [[ $since != <1-> ]]; then
-		since=$now
-		_apex_watch_save "$manager" "{\"blocked_since\":$now}" || return 0
-		apex_event "$manager" "$(jq -nc --arg r "events are not being delivered: $why" --arg s "$sig" \
-			'{event:"watch-degraded", reason:$r, pending:$s}')"
+	[[ $since == <1-> ]] || since=$now
+	_apex_watch_save "$manager" "$(jq -nc --argjson t "$since" --arg w "$why" --arg p "$passing" \
+		'{blocked_since:$t, blocked_why:$w, blocked_passing:$p}')" || return 0
+	if [[ -z $passing ]] || (( now - since >= _APEX_BLOCKED_TELL_SECS )); then
+		if [[ -z $(_apex_watch_state "$manager" blocked_logged) ]] \
+			&& _apex_watch_save "$manager" '{"blocked_logged":1}'; then
+			apex_event "$manager" "$(jq -nc --arg r "events are not being delivered: $why" --arg s "$sig" \
+				'{event:"watch-degraded", reason:$r, pending:$s}')"
+		fi
 	fi
-	_apex_watch_save "$manager" "$(jq -nc --arg w "$why" '{blocked_why:$w}')" || true
 	(( now - since >= _APEX_BLOCKED_TELL_SECS )) || return 0
 	[[ -z $(_apex_watch_state "$manager" blocked_told) ]] || return 0
 	for c in ${(f)"$(tmux list-clients -t "$(delta_tmux_arg "=$manager")" -F '#{client_name}' 2>/dev/null)"}; do
-		tmux display-message -c "$c" -d 15000 \
-			"apex: events cannot be delivered to this manager, see 'tmux-apex.sh doctor'" \
-			2>/dev/null && told=1
+		tmux display-message -c "$c" -d 15000 "$say" 2>/dev/null && told=1
 	done
 	[[ -z $told ]] || _apex_watch_save "$manager" '{"blocked_told":1}' || true
 }
 
 _apex_watch_unblocked() {
 	[[ -z $(_apex_watch_state "$1" blocked_since) ]] \
-		|| _apex_watch_save "$1" '{"blocked_since":"","blocked_why":"","blocked_told":""}' || true
+		|| _apex_watch_save "$1" "{$_APEX_UNBLOCKED}" || true
 }
 
+# _apex_blocked_line <manager> [<pane>] — what _apex_watch_blocked has kept, for `status` and
+# `doctor`. Nothing when it is not blocked, or only for a moment so far by something
+# that passes.
+_apex_blocked_line() {
+	local since passing verb="NOT WORKING"
+	since=$(_apex_watch_state "$1" blocked_since)
+	[[ $since == <1-> && -n $(_apex_pending_sig "$1") ]] || return 0
+	passing=$(_apex_watch_state "$1" blocked_passing)
+	since=$(( $(date +%s) - since ))
+	[[ -z $passing ]] || { (( since >= _APEX_BLOCKED_TELL_SECS )) || return 0; verb=WAITING }
+	print -r -- "Wakes: $verb. Events have been waiting for $(( since / 60 )) min and are not being delivered to ${2:-the manager}:"
+	print -r -- "  $(_apex_watch_state "$1" blocked_why)."
+	print -r -- "  '${SELF} pending' shows them."
+}
 
 # _apex_watch_tick <manager> — one poll. Prints a line per action taken so
 # `watch --once` is inspectable by hand; silent when there is nothing to do.
@@ -8591,8 +8930,7 @@ _apex_watch_tick() {
 		# Nothing outstanding: forget the box we were waiting on, so the next
 		# real event starts its grace window from scratch instead of inheriting
 		# a stale timestamp and clearing someone's draft immediately.
-		_apex_watch_save "$manager" \
-			'{"box":"","box_since":0,"turn":"","blocked_since":"","blocked_why":"","blocked_told":""}'
+		_apex_watch_save "$manager" "{\"box\":\"\",\"box_since\":0,\"turn\":\"\",$_APEX_UNBLOCKED}"
 		return 0
 	fi
 
@@ -8629,25 +8967,34 @@ _apex_watch_tick() {
 	if _pane_in_mode "$pane"; then
 		# As under a dialog: a draft seen before is timed afresh.
 		_apex_watch_save "$manager" '{"box":"","box_since":0}' || true
-		# A codex manager that 'codex queue' failed for hears of one that lasts.
-		(( codex != 2 )) || _apex_watch_blocked "$manager" "$sig" "$now" "$codex_why, and $_APEX_IN_MODE"
+		if (( codex == 2 )); then
+			_apex_watch_blocked "$manager" "$sig" "$now" "$codex_why, and $_APEX_IN_MODE"
+		else
+			_apex_watch_blocked "$manager" "$sig" "$now" "$_APEX_IN_MODE" passing
+		fi
 		print -r -- "the manager's pane is in copy mode or another tmux mode; deferring"
 		return 0
 	fi
 	if (( codex == 2 )) && ! _codex_ready "$manager" "$pane" "$now"; then
 		print -r -- "$codex_why, and $manager shows no empty codex input box; not typing"
-		# A draft or a running turn passes. Anything else may stay like this.
-		[[ -n $codex_box ]] \
-			|| _apex_watch_blocked "$manager" "$sig" "$now" "$codex_why, and codex's input box is not recognised on screen"
+		# A draft or a running turn passes. Anything else may stay like this, and
+		# _pane_refuses says what it is: none when it is gone by now.
+		if [[ -z $codex_box ]] && _pane_refuses "$pane" codex; then
+			_apex_watch_blocked "$manager" "$sig" "$now" "$codex_why, and $APEX_SEND_BLOCKED" \
+				${codex_starting:+passing}
+		fi
 		return 0
 	fi
 	# For codex the box check above has answered this already.
 	if (( codex != 2 )) && _pane_dialog_open "$pane"; then
 		# A draft that sat under the dialog was not abandoned: time it afresh.
 		_apex_watch_save "$manager" '{"box":"","box_since":0}' || true
+		_apex_watch_blocked "$manager" "$sig" "$now" "a dialog is open there" passing
 		print -r -- "manager has a dialog open; deferring"
 		return 0
 	fi
+	# Neither now. Anything else that blocks it has its own end.
+	[[ -z $(_apex_watch_state "$manager" blocked_passing) ]] || _apex_watch_unblocked "$manager"
 
 	local box last_box box_since
 	box=$(_pane_input_text "$pane" 2>/dev/null)
@@ -8736,9 +9083,7 @@ _apex_watch_tick() {
 	local rc=0
 	local agent
 	agent=$(jq -r '.agent // empty' "$(apex_file "$manager")" 2>/dev/null) || agent=""
-	_send_to_pane "$pane" \
-		"[apex] a member just changed state — the pending events are attached to this message; review them and act." \
-		"$agent" || rc=$?
+	_send_to_pane "$pane" "$_APEX_NUDGE" "$agent" || rc=$?
 
 	apex_event "$manager" "$(jq -nc --arg s "$sig" --argjson rc "$rc" \
 		--arg cleared "${APEX_SEND_CLEARED:-}" \
@@ -9338,19 +9683,17 @@ _cmd_doctor() {
 	# How pings reach a Claude or codex manager's pane between its turns. Only said
 	# for a known pane, and advisory like the poller: typing still delivers. Asked
 	# of the manager on record, as this may be running in a member of another kind.
-	local mpane mwake wpid wagent=""
+	local mpane mwake wpid wagent="" blocked=""
+	[[ -z $mgr ]] || blocked=$(_apex_blocked_line "$mgr" "$(_agent_pane "$mgr")")
 	if [[ -n $mgr ]]; then wagent=$(jq -r '.agent // empty' "$(apex_file "$mgr")" 2>/dev/null) || wagent=""; fi
 	[[ -n $wagent ]] || wagent=$mgr_agent
 	if [[ -n $mgr && ( -z $wagent || $wagent == (claude|codex) ) ]] && mpane=$(_agent_pane "$mgr") && [[ -n $mpane ]]; then
 		mwake=$(tmux display-message -p -t "$mpane" '#{@apex_wake_mode}' 2>/dev/null) || mwake=""
 		if [[ $wagent == codex ]]; then
-			local qrc blocked viewed=0 typed="Wakes: TYPED into $mpane by the poller, only while its input box is empty and no turn is running."
+			local qrc viewed=0 typed="Wakes: TYPED into $mpane by the poller, only while its input box is empty and no turn is running."
 			qrc=$(_apex_watch_state "$mgr" queue_rc)
-			blocked=$(_apex_watch_state "$mgr" blocked_since)
-			if [[ $blocked == <1-> && -n $(_apex_pending_sig "$mgr") ]]; then
-				watch_line+=$'\n'"Wakes: NOT WORKING. Events have been waiting for $(( ($(date +%s) - blocked) / 60 )) min and are not being delivered to $mpane:
-  $(_apex_watch_state "$mgr" blocked_why).
-  '${SELF} pending' shows them."
+			if [[ -n $blocked ]]; then
+				watch_line+=$'\n'"$blocked"
 				_codex_manager_thread "$mgr" >/dev/null || watch_line+=" '${SELF} init', run in codex, records its conversation."
 			elif ! wpid=$(_codex_manager_thread "$mgr"); then
 				watch_line+=$'\n'"$typed
@@ -9385,9 +9728,7 @@ _cmd_doctor() {
 	fi
 	# codex's branch above says this itself. The poller's message sends every
 	# manager here.
-	if [[ -n $mgr && $wagent != codex && $(_apex_watch_state "$mgr" blocked_since) == <1-> && -n $(_apex_pending_sig "$mgr") ]]; then
-		watch_line+=$'\n'"Wakes: NOT WORKING, $(_apex_watch_state "$mgr" blocked_why). '${SELF} pending' shows the events."
-	fi
+	[[ -z $blocked || $wagent == codex ]] || watch_line+=$'\n'"$blocked"
 
 	# Authority is advisory here too, and for the same reason as the poller: not
 	# having it is a correct state, not a broken one, so it never moves the exit

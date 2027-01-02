@@ -15,7 +15,8 @@
 # field. *-trust is codex asking whether to trust the folder. shaded-model is
 # another thing with the keyboard, and shaded-list is a reply that lists a
 # dialog's words. The other questions of codex's start, and "unanswered", are
-# captures too: *-untrusted, *-cd-trust, *-resume-cwd and *-hooks. *-starting,
+# captures too: *-untrusted, *-cd-trust, *-resume-cwd, *-hooks and *-update (issue
+# #170). *-starting,
 # *-resuming and *-forking are the box codex shows before it has a conversation,
 # and *-nostatus-* a ready one with `status_line = []`.
 #
@@ -139,7 +140,7 @@ APPROVALS=(shaded-dialog dialog shaded-patch-dialog narrow-dialog)
 MANY=({shaded,narrow}-{many,many-notes,all-notes}-dialog)
 FORMS=({shaded,narrow}-{mcp,elicit,question,notes}-dialog $MANY)
 TRUST=({shaded,narrow}-trust)
-QUESTIONS=({shaded,narrow}-{untrusted,cd-trust,resume-cwd,hooks,unanswered,remapped-question})
+QUESTIONS=({shaded,narrow}-{untrusted,cd-trust,resume-cwd,hooks,update,unanswered,remapped-question})
 EARLY=({shaded,narrow}-{starting,resuming,forking})
 DIALOGS=($APPROVALS $FORMS $TRUST $QUESTIONS)
 
@@ -160,6 +161,7 @@ for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 	for f in {shaded,narrow}-untrusted; do eq "$f is one" "yes: Open this untrusted folder?" "$(dialog_of $f)"; done
 	for f in {shaded,narrow}-resume-cwd; do eq "$f is one" "yes: Which directory to resume in?" "$(dialog_of $f)"; done
 	for f in {shaded,narrow}-hooks; do eq "$f is one" "yes: Hooks need review" "$(dialog_of $f)"; done
+	for f in {shaded,narrow}-update; do eq "$f is one" "yes: Update available" "$(dialog_of $f)"; done
 	for f in {shaded,narrow}-unanswered; do eq "$f is one" "yes: Submit with unanswered questions?" "$(dialog_of $f)"; done
 	for f in {shaded,narrow}-remapped-question; do eq "$f is one" "yes: Which one 1?" "$(dialog_of $f)"; done
 	for f in $EARLY {shaded,narrow}-nostatus-{idle,draft}; do eq "$f is not" no "$(dialog_of $f)"; done
@@ -181,10 +183,17 @@ for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 		eq "$f with another interrupt key is one" yes $got
 	done
 
+	# Without its title that footer is not known.
+	untitled=$(plain shaded-update)
+	contains "…and the capture has the title" "Update available" "$untitled"
+	REPLY=""; _codex_dialog "${untitled/Update available/Something else}" && got=yes || got=no
+	eq "the update question's footer under another title is not one" no $got
+
 	# The words of a footer in a draft, or in the reply above it, with codex's
 	# status line below them as always.
 	print "[$loc] a footer's words are not a dialog"
-	for words in "esc to clear notes | enter to submit answer" "esc to clear notes | enter to submit all"; do
+	for words in "esc to clear notes | enter to submit answer" "esc to clear notes | enter to submit all" \
+		"Update available, enter continue · esc skip"; do
 		draft=$(sed '$d' "$FIX/codex-0.180.0-shaded-draft1.ansi")
 		for screen_text in "${draft/a draft of one line/$words}" \
 			"${draft/a draft of one line/why does it say $words ?}" \
@@ -330,6 +339,39 @@ reset
 rc=$( tmux() { [[ $1 != if-shell ]] || { screen shaded-trust; }; command tmux "$@" }; fast )
 eq "the trust question in that instant gets no Enter" "2 0" "$rc $(grep -c Enter "$LOG/keys" || true)"
 
+# Enter there installs an update with npm (issue #170).
+for f in {shaded,narrow}-update; do
+	reset; screen $f; print 2 > "$LOG/exit"
+	out=$(send_to) && rc=0 || rc=$?
+	eq "$f: send fails" 1 $rc
+	contains "…and names it" "codex is asking there whether to update itself" "$out"
+	eq "…and does not answer it" "" "$(typed)"
+done
+
+print "a message that ends in @word or \$word"
+# codex lists files or skills for the word at the cursor, and Enter would take one
+# of those instead of submitting (issue #170).
+pasted() { grep '^paste ' "$LOG/keys" | sed 's/^paste .* -- //; s/$/|/' }
+for text in 'look at @src' 'use $skill' 'mail (@team' 'is it $word?' '@src'; do
+	reset; rc=0; _send_to_pane %7 "$text" codex 2>/dev/null || rc=$?
+	eq "$text: gets a space to close the list" "0 $text |" "$rc $(pasted)"
+done
+for text in 'hello' 'look at @src now' 'use $skill ' '5$ and more'; do
+	reset; _send_to_pane %7 "$text" codex 2>/dev/null || true
+	eq "$text: is typed as it is" "$text|" "$(pasted)"
+done
+# An Enter that the list took: the text is found in the box again, and the retype
+# closes the list as well.
+reset; screen shaded-draft1 then-
+sed 's/a draft of one line/look at @src/' "$LOG/then-screen" > "$LOG/s"; mv "$LOG/s" "$LOG/then-screen"
+screen shaded-idle clear-
+rc=0; APEX_SEND_SETTLE_TICKS=3 APEX_SEND_IDLE_TICKS=2 _send_to_pane %7 'look at @src' codex 2>/dev/null || rc=$?
+eq "one that stays in the box is not taken for sent" "0 2" "$rc $(pasted | grep -c '^look at @src |$')"
+reset; cp "$FIX/claude-2.1.358-idle.ansi" "$LOG/screen"
+print "0 0" > "$LOG/cursor"; print claude > "$LOG/command"
+_pane_type %7 'look at @src' claude || true
+eq "another agent's is not changed" "look at @src|" "$(pasted)"
+
 print "codex queue does not answer: it may have the message, so it is not typed too"
 _APEX_CODEX_QUEUE_SECS=1
 events() { cat "$(apex_dir $MGR)/events.jsonl" }
@@ -418,6 +460,8 @@ for f in {shaded,narrow}-resuming; do
 	contains "$f is not typed into" "codex is still starting there" "$out"
 	eq "…" "" "$(typed)"
 done
+reset; print 2 > "$LOG/exit"; screen shaded-update
+contains "the one about an update is named" "nothing was typed: codex is asking there whether to update itself" "$(nudge 30)"
 for f in $QUESTIONS; do
 	reset; print 2 > "$LOG/exit"; screen $f
 	start=$SECONDS
@@ -466,6 +510,11 @@ for f q in hooks "Hooks need review" untrusted "Open this untrusted folder?" \
 	contains "…and that the nudge is queued" "once that is answered: do not send it again" "$out"
 	eq "…and is not answered" "" "$(typed)"
 done
+reset; screen shaded-update; apex_member_merge $MGR w:%7 '{"status":"starting","seq":0}'
+out=$(trust_nudge)
+contains "so at the one about an update" "codex is asking in pane %7 whether to update itself" "$out"
+contains "…" "once that is answered: do not send it again" "$out"
+eq "…which is not answered" "" "$(typed)"
 # It is drawn a moment after codex starts.
 reset; print 'starting' > "$LOG/screen"; apex_member_merge $MGR w:%7 '{"status":"starting","seq":0}'
 { sleep 2; screen shaded-trust } &
@@ -561,17 +610,45 @@ contains "…and says so" "did not clear; not typing into it" "$err"
 eq "…not that it is appended to" 0 "$(print -r -- "$err" | grep -c 'appended' || true)"
 reset; leftover; print 2 > "$LOG/exit"
 _pair_relay $MGR w:%7 "2 findings" >/dev/null 2>&1 || true
-ev=$(grep pair-relay-failed "$(apex_dir $MGR)/events.jsonl")
+ev=$(grep pair-relay-refused "$(apex_dir $MGR)/events.jsonl")
 eq "…nor does the event claim it, or that anything was cleared" "null null" \
 	"$(print -r -- "$ev" | jq -r '"\(.spliced_onto) \(.cleared_input)"')"
 reset; leftover; screen dialog clear-
 eq "nor is a dialog that opens while clearing" 3 "$(send_rc codex)"
 eq "…" 0 "$(grep -c '^paste ' "$LOG/keys" || true)"
 
+
+# in_box <text> [<prefix>] — a box that holds that.
+in_box() {
+	screen shaded-draft1 ${2:-}
+	ALT="$1" perl -pe 's/a draft of one line/$ENV{ALT}/' "$LOG/${2:-}screen" > "$LOG/s"; mv "$LOG/s" "$LOG/${2:-}screen"
+}
+# The watcher's own nudge (issue #170).
+reset; in_box "$_APEX_NUDGE"; screen shaded-idle clear-
+eq "the watcher's nudge is cleared as well" 0 "$(send_rc codex)"
+contains "…" " -- hello" "$(typed)"
+half=${_APEX_NUDGE%% — *}
+for left in "${_APEX_NUDGE} and hold the merge" "please: ${_APEX_NUDGE}" "$half" "[apex] my own note"; do
+	reset; in_box "$left"; screen shaded-idle clear-
+	eq "'${left[1,12]}…${left[-12,-1]}': somebody has been at it, so it stays" 3 "$(send_rc codex)"
+	eq "…untouched" "" "$(typed)"
+done
+reset; in_box "$_APEX_NUDGE"; screen shaded-idle clear-
+eq "with APEX_SEND_CLEAR=0 it stays" "3 " "$(APEX_SEND_CLEAR=0 send_rc codex) $(typed)"
+nl=$'\n  '
+_apex_nudge_left "${_APEX_NUDGE/ attached/$nl attached}" && got=yes || got=no
+eq "where the box wraps it does not matter" yes $got
+# Of a message taller than the box only the end shows, and that could be anyone's.
+reset; screen shaded-tall; screen shaded-idle clear-
+err=$(_send_to_pane %7 hello codex 2>&1) && rc=0 || rc=$?
+eq "text whose first line has scrolled away stays" "3 " "$rc $(typed)"
+contains "…and the sender is told" "codex's input box there holds unsent input" "$err"
+
 print "pair relay"
 reset; screen shaded-dialog; print 2 > "$LOG/exit"
 rc=0; _pair_relay $MGR w:%7 "2 findings" 2>/dev/null || rc=$?
-eq "fails" 1 $rc
+eq "is refused, which is not the same as failed" 4 $rc
+eq "…and logged as that" "1 0" "$(events | grep -c pair-relay-refused || true) $(events | grep -c pair-relay-failed || true)"
 contains "…saying why" "codex is asking for an approval" "$_PAIR_RELAY_WHY"
 eq "…and types nothing" "" "$(typed)"
 
@@ -588,6 +665,32 @@ eq "and sends it once that is answered" 3 "$(apex_member_get $MGR w:%7 pinged_se
 reset; screen shaded-dialog; apex_write_atomic "$(apex_file $MGR)" '{"session":"mgr","agent":"codex"}'
 tick >/dev/null
 eq "with no conversation on record it types nothing" "" "$(typed)"
+# Its own nudge, left unsubmitted, holds nothing back. A draft does (issue #170).
+reset; in_box "$_APEX_NUDGE"; tick >/dev/null
+eq "its own leftover is no draft to wait for" 3 "$(apex_member_get $MGR w:%7 pinged_seq)"
+reset; in_box "$_APEX_NUDGE, later"; out=$(tick)
+contains "…with a word more it is" "has a draft; deferring" "$out"
+eq "…" "2 " "$(apex_member_get $MGR w:%7 pinged_seq) $(typed)"
+no_thread() { apex_write_atomic "$(apex_file $MGR)" '{"session":"mgr","agent":"codex"}' }
+reset; no_thread; in_box "$_APEX_NUDGE"; screen shaded-idle clear-; tick >/dev/null
+eq "where it has to type, the leftover gets the time that any text gets" "" "$(typed)"
+_apex_watch_save $MGR '{"box_since":1}'; tick >/dev/null
+contains "…and is cleared then" "C-u" "$(typed)"
+eq "…and the nudge typed anew" 1 "$(grep -c "^paste .* -- .apex. a member" "$LOG/keys" || true)"
+reset; no_thread; in_box "$_APEX_NUDGE, later"; screen shaded-idle clear-; tick >/dev/null
+_apex_watch_save $MGR '{"box_since":1}'; tick >/dev/null
+eq "…but not with a word more" "" "$(typed)"
+# Why it cannot deliver is what the pane shows.
+why() { _apex_watch_state $MGR blocked_why }
+reset; no_thread; screen shaded-update; tick >/dev/null
+contains "a question there is named" "and codex is asking there whether to update itself" "$(why)"
+eq "…and gets no keys" "" "$(typed)"
+reset; no_thread; screen shaded-starting; tick >/dev/null
+contains "one that is starting is called that" "and codex is still starting there" "$(why)"
+eq "…and not logged at once, as it passes" 0 "$(events 2>/dev/null | grep -c watch-degraded || true)"
+reset; no_thread; print 'no box at all' > "$LOG/screen"; tick >/dev/null
+contains "a screen it does not know is called that" "input box is not recognised" "$(why)"
+eq "…and logged at once" 1 "$(events | grep -c watch-degraded || true)"
 
 print "status"
 # What reads as this member's facts, with its attention flag as given.

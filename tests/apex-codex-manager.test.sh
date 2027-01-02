@@ -391,6 +391,17 @@ for s in draft shaded-draft working shaded-working; do
 	eq "$s: is no reason for any of this" "0 " "$(degraded) $(<"$LOG/told")"
 done
 
+# A question holds the events back until a person answers it (issue #184).
+reset; screen dialog; print /dev/pts/1 > "$LOG/clients"; tick >/dev/null; tick >/dev/null
+eq "a question: is no reason for any of this at first" "0 " "${$(degraded):-0} $(<"$LOG/told")"
+later blocked_since 181; tick >/dev/null; tick >/dev/null
+eq "…but is once it has stayed for some minutes" "1 1" "$(degraded) $(wc -l < "$LOG/told" | tr -d ' ')"
+contains "…with the reason" "codex is asking for an approval or an answer there" "$(grep watch-degraded "$(apex_events_file $MGR)")"
+contains "…which the client sees too" "events are waiting for this manager, because codex is asking" "$(<"$LOG/told")"
+eq "…and nothing is sent to it" 0 "$(sent)"
+screen idle; tick >/dev/null
+eq "the answer ends it" "1 " "$(sent) $(_apex_watch_state $MGR blocked_since)"
+
 print "\nwhen codex does not answer"
 # Short only where codex is not to answer: a busy machine can take over 1s to get
 # an answer from the stub (issue #132).
@@ -528,7 +539,7 @@ contains "after an interrupt it says that it types" "Wakes: TYPED into %1" "$(wa
 contains "…and why" "codex was interrupted" "$(wakes)"
 reset; screen unknown; touch "$LOG/refuse"; tick >/dev/null; later blocked_since 125
 contains "when nothing can be delivered it says so, and since when" "Wakes: NOT WORKING. Events have been waiting for 2 min and are not being delivered to %1" "$(wakes)"
-contains "…and why" "'codex queue' failed (exit 1), and codex's input box is not recognised on screen" "$(wakes)"
+contains "…and why" "'codex queue' failed (exit 1), and codex's input box is not recognised there" "$(wakes)"
 lacks "…and not that it types" TYPED "$(wakes)"
 _cmd_pending --mark-delivered >/dev/null 2>&1; lacks "…until the events are taken" "NOT WORKING" "$(wakes)"
 reset; used 300 $started $complete; locked other 300
