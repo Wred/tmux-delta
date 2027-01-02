@@ -173,7 +173,9 @@ split-window)
 	# untargeted split landing in no session.
 	[[ -z $s ]] && s="${STUB_SPLIT_SESSION:-}"
 	local p="%$(( $(grep -c '' "$STUB/panes" 2>/dev/null) + 90 ))"
-	printf '%s\t%s\t%s\n' "$p" "$s" "${a[-1]}" >> "$STUB/panes"
+	# The command is the rest of the arguments.
+	i=${a[(i)direnv]}
+	printf '%s\t%s\t%s\n' "$p" "$s" "${a[i,-1]}" >> "$STUB/panes"
 	print -r -- "$p"
 	;;
 list-panes)
@@ -809,7 +811,7 @@ print "\napex spawn into an existing session"
 cat > "$BIN/gh" <<'EOF'
 #!/bin/sh
 case "$*" in
-	*"pr view"*number*) echo 43 ;;
+	*"pr list"*number*) echo 43 ;;
 	*) echo "" ;;
 esac
 EOF
