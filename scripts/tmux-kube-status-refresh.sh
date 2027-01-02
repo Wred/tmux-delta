@@ -10,7 +10,7 @@
 
 set -u
 
-LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
+LIB="$(dirname "${BASH_SOURCE[0]}")/lib"
 source "$LIB/tmux-literal.sh"
 source "$LIB/worktree.sh"
 
@@ -33,9 +33,10 @@ pane_path=$(tmux display-message -p -F '#{pane_current_path}' 2>/dev/null || tru
 # sees from an interactive shell. stderr is preserved so we can classify
 # failures below.
 #
-# Without direnv in the worktree of a PR from another repo: nobody has looked at
-# the .envrc there, and a whitelist can have it loaded unasked.
-if command -v direnv >/dev/null 2>&1 && ! delta_fork_pr "$pane_path" >/dev/null; then
+# Without direnv in the worktree of a PR from another repo, or where that cannot be
+# told (2): nobody has looked at the .envrc there, and a whitelist can have it loaded
+# unasked.
+if command -v direnv >/dev/null 2>&1 && { delta_fork_pr "$pane_path" >/dev/null; (( $? == 1 )); }; then
   run_in_dir() { (cd "$pane_path" && direnv exec "$pane_path" "$@"); }
 else
   run_in_dir() { (cd "$pane_path" && "$@"); }

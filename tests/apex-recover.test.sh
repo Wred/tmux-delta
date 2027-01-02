@@ -469,7 +469,7 @@ eq "…and plants no suppression env var" 0 \
 
 source "$SCRIPTS/lib/agent-launch.sh"
 contains "launch command exports the managed flag" "DELTA_AGENT_MANAGED=1" \
-	"$(delta_agent_launch_cmd claude '' '' '' p /tmp/w /a/adapter.sh sid-9 1)"
+	"$(delta_agent_launch_cmd claude '' '' '' p "$WT" /a/adapter.sh sid-9 1)"
 contains "launch command exports an empty managed flag when omitted" \
 	"DELTA_AGENT_MANAGED=''" \
 	"$(delta_agent_launch_cmd claude '' '' '' p /tmp/w /a/adapter.sh)"

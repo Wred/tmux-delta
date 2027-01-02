@@ -260,19 +260,30 @@ tmux run-shell -t "=app-fork-pr-48:" "'$SCRIPTS/tmux-git-status-refresh.sh'; '$S
 touch "$WT/a.txt"
 git -C "$WT" status >/dev/null
 nothing_ran "git status and the pills in it"
-# pill <session> — the kube pill, for the folder of the pane that is shown there.
-pill() { TMUX_PANE=$(tmux display-message -p -t "=$1:" '#{pane_id}') "$SCRIPTS/tmux-kube-status-refresh.sh" </dev/null }
-for name in . pkg to-pkg looks-like-git; do
-	tmux new-window -t "=app-fork-pr-48:" -n look "cd ${(qq)WT}/$name && exec sleep 60"
-	for i in {1..50}; do [[ $(tmux display-message -p -t "=app-fork-pr-48:" '#{pane_current_path}') == ${WT:A}/${name:#.}* ]] && break; sleep 0.1; done
+# pill <session> <folder> — the kube pill, for the pane that is shown there, once that
+# is in this folder: a new one is not at first.
+pill() {
+	local i at
+	for i in {1..150}; do
+		at=$(tmux display-message -p -t "=$1:" '#{pane_current_path}')
+		[[ $at != ${2:A} ]] || break
+		sleep 0.1
+	done
+	eq "(the pane is in its folder)" "${2:A}" "$at"
 	: >"$T/direnv/log"
-	pill app-fork-pr-48
+	TMUX_PANE=$(tmux display-message -p -t "=$1:" '#{pane_id}') "$SCRIPTS/tmux-kube-status-refresh.sh" </dev/null
+}
+# A repository in it, as a submodule is one, is the PR's choice too.
+git init -q "$WT/cloned"
+for name in . pkg to-pkg looks-like-git cloned; do
+	tmux new-window -t "=app-fork-pr-48:" -n look "cd ${(qq)WT}/$name && exec sleep 60"
+	pill app-fork-pr-48 "$WT/$name"
 	eq "the kube pill does not run direnv in $name" "" "$(<"$T/direnv/log")"
 	tmux kill-window -t "=app-fork-pr-48:look"
 done
+rm -rf "${WT:?}/cloned"
 tmux new-window -t "=base:" -n look "cd ${(qq)T}/above && exec sleep 60"
-for i in {1..50}; do [[ $(tmux display-message -p -t "=base:" '#{pane_current_path}') == $T/above ]] && break; sleep 0.1; done
-pill base
+pill base "$T/above"
 has "but does in any other folder" "$T/above" "$(<"$T/direnv/log")"
 tmux kill-window -t "=base:look"
 nothing_ran "the kube pill"
@@ -290,7 +301,10 @@ has "the .envrc above still counts" "FROM_ENVRC=above" "$(direnv exec "$T/above"
 print "\nthe question"
 asked=$(screen app-fork-pr-48)
 has "names a safe way to look" "git diff --no-ext-diff --no-textconv " "$asked"
-eq "fits in 80 columns" "" "${(F)${(M)${(f)asked}:#?(#c81,)}:#*tmux-dev-layout*}"
+# too_wide <screen> — its lines of more than 80 columns, but for the command that the
+# picker typed.
+too_wide() { local line; for line in ${(f)1}; do (( ${#line} <= 80 )) || [[ $line == *tmux-dev-layout* ]] || print -r -- "$line"; done }
+eq "fits in 80 columns" "" "$(too_wide "$asked")"
 tmux send-keys -t "=app-fork-pr-48:" n
 shows app-fork-pr-48 "Not started" && ok "no: nothing is started" || bad "no: nothing is started" "$(screen app-fork-pr-48)"
 eq "there is one pane" 1 "$(tmux list-panes -t "=app-fork-pr-48:" | grep -c .)"
@@ -433,6 +447,112 @@ on_github 43 main; pr 43 x stranger/app
 enter 43 >/dev/null
 eq "one without an .envrc gets no copy of one's own" "$(head_of 43) no" \
 	"$(git -C "$REPO-fork-pr-43" rev-parse HEAD 2>&1) $([[ -e $REPO-fork-pr-43/.envrc ]] && print yes || print no)"
+
+# ─── whose code is it ─────────────────────────────────────────────────────────
+print "\nwhose code is in a folder"
+# whose <folder> — the answer of the check in zsh and in bash, as they print it.
+whose() {
+	local sh
+	for sh in zsh bash; do
+		$sh -c 'source "$1/lib/worktree.sh"; delta_fork_pr "$2"; echo "rc=$?"' _ "$SCRIPTS" "$1" 2>&1
+	done | tr '\n' ' '
+}
+# layout <folder> — run the dev layout in a session of its own there: does it ask, or
+# start the agent? What was on the screen is left in $T/asked.
+layout() {
+	local i did=nothing
+	rm -f "${T:?}/claude"
+	tmux new-session -d -s try -x 200 -y 50 -c "$1"
+	tmux send-keys -t "=try:" "$SCRIPTS/tmux-dev-layout.sh" Enter
+	for i in {1..150}; do
+		[[ $(screen try) != *'[y/N]'* ]] || { did=asks; break }
+		[[ ! -s $T/claude ]] || { did="starts in $(head -n 1 "$T/claude")"; break }
+		sleep 0.1
+	done
+	screen try >"$T/asked"
+	tmux kill-session -t "=try:"
+	print -r -- "$did"
+}
+sure_no="rc=1 rc=1 " of_45="45 rc=0 45 rc=0 " unsure="rc=2 rc=2 "
+O=$T/others
+mkdir -p "$O/none/sub"
+git init -q -b main "$O/repo"; git -C "$O/repo" commit -q --allow-empty -m i; mkdir "$O/repo/sub"
+git -C "$O/repo" worktree add -q "$O/tree"; mkdir "$O/tree/sub"
+git -C "$O/repo" worktree add -q "$O/relative"
+print 'gitdir: ../repo/.git/worktrees/relative' >"$O/relative/.git"
+git -C "$O/repo" worktree add -q "$O/crlf"
+print -r -- "$(<"$O/crlf/.git")"$'\r' >"$O/crlf/.git"
+# All worktrees next to a bare repo, which a .git file names.
+mkdir "$O/bare"; git clone -q --bare "$O/repo" "$O/bare/.bare" 2>/dev/null
+print 'gitdir: ./.bare' >"$O/bare/.git"
+git -C "$O/bare" worktree add -q "$O/bare/main" main
+git init -q "$O/tree/inner"
+for name in none/sub repo repo/sub repo/.git tree tree/sub tree/inner relative crlf bare bare/main; do
+	eq "$name: nobody else's" "$sure_no" "$(whose "$O/$name")"
+done
+for name in none/sub repo tree relative bare/main; do
+	eq "$name: the dev layout does not ask" "starts in $O/$name" "$(layout "$O/$name")"
+done
+eq "a relative path" "$sure_no" "$(cd "$O" && whose tree)"
+eq "the PR's worktree" "$of_45" "$(whose "$WT45")"
+eq "and a relative path to it" "$of_45" "$(cd "$WT45" && whose pkg)"
+git init -q "$WT45/cloned"; mkdir "$WT45/cloned/sub"
+eq "a repository in it" "$of_45" "$(whose "$WT45/cloned/sub")"
+eq "is asked about" asks "$(layout "$WT45/cloned")"
+has "as of that PR" "PR #45 is from another repository" "$(<"$T/asked")"
+has "and gets no unattended agent" "it is the worktree of PR #45" "$(launch "$WT45/cloned" 1)"
+rm -rf "${WT45:?}/cloned"
+
+print "\na cd that prints or goes elsewhere"
+touch "$O/tree/file" "$O/elsewhere"
+for hook in 'chpwd() { ls }' 'chpwd() { pwd }' 'chpwd_functions=(p); p() { ls }' 'cd() { builtin cd "$@" && pwd }' "chpwd() { builtin cd -q ${(qq)O} }"; do
+	print -r -- "$hook" >>"$HOME/.zshenv"
+	eq "${${hook%%[ =\{]*}%%\(*}: an ordinary worktree" "rc=1" "$(whose "$O/tree" | cut -d' ' -f1)"
+	eq "and the PR's" "45" "$(whose "$WT45" | cut -d' ' -f1)"
+	if [[ $hook == *ls* && $hook == 'chpwd()'* ]]; then
+		eq "the dev layout starts in one" "starts in $O/tree" "$(layout "$O/tree")"
+		eq "and asks in the other" asks "$(layout "$WT45")"
+	fi
+	print 'skip_global_compinit=1' >"$HOME/.zshenv"
+done
+in_bash() { bash -c 'cd() { builtin cd "$@" && ls && pwd; }; CDPATH=$3; source "$1/lib/worktree.sh"; builtin cd "$4" && delta_fork_pr "$2"; echo "rc=$?"' _ "$SCRIPTS" "$@" 2>&1 | tr '\n' ' ' }
+eq "a function and CDPATH in bash" "45 rc=0 " "$(in_bash pkg "$O/repo" "$WT45")"
+mkdir "$O/repo/pkg"
+eq "and a folder of that name there" "45 rc=0 " "$(in_bash pkg "$O/repo" "$WT45")"
+
+print "\nwhere it cannot be told"
+GITDIR45=$(git -C "$WT45" rev-parse --absolute-git-dir)
+# unsure <what> — nothing may go on as if it were a no.
+unsure() {
+	eq "$1" "$unsure" "$(whose "$WT45")"
+	has "no agent unattended" "could not find out whose code that is" "$(launch "$WT45" 1)"
+	tmux new-session -d -s try -c "$WT45"
+	pill try "$WT45"
+	tmux kill-session -t "=try:"
+	eq "no direnv for the kube pill" "" "$(<"$T/direnv/log")"
+	eq "the dev layout asks" asks "$(layout "$WT45")"
+}
+cp "$WT45/.git" "$T/dotgit"
+chmod 000 "$WT45/.git"; unsure "its .git cannot be read"; chmod 644 "$WT45/.git"
+has "and says why" "Could not find out whose code" "$(<"$T/asked")"
+eq "in 80 columns too" "" "$(too_wide "$(<"$T/asked")")"
+chmod 000 "$GITDIR45/tmux-delta.config"; unsure "the mark cannot be read"; chmod 644 "$GITDIR45/tmux-delta.config"
+print nonsense >"$WT45/.git"; unsure "its .git says nothing"
+rm -f "${WT45:?}/.git"; ln -s nowhere "$WT45/.git"; unsure "its .git is a link to nothing"
+rm -f "${WT45:?}/.git"; cp "$T/dotgit" "$WT45/.git"
+mkdir "$T/no-git"; for name in zsh bash; do ln -s "$(whence -p $name)" "$T/no-git/$name"; done
+no_git() { PATH=$T/no-git zsh -c 'source "$1/lib/worktree.sh"; delta_fork_pr "$2"; print "rc=$?"' _ "$SCRIPTS" "$1" }
+eq "there is no git" "rc=2" "$(no_git "$WT45")"
+eq "which an ordinary worktree does not need" "rc=1" "$(no_git "$O/tree")"
+cd "$T"; mv "$REPO" "$REPO.moved"
+unsure "the repo was moved"
+cd "$REPO.moved"
+has "the PR is not opened there" "run \`git worktree repair\`" "$(enter 45)"
+git worktree repair >/dev/null 2>&1
+eq "after the command that it names, it is known" "$of_45" "$(whose "$WT45")"
+cd "$T"; mv "$REPO.moved" "$REPO"; cd "$REPO"; git worktree repair >/dev/null 2>&1
+eq "and back again" "$of_45" "$(whose "$WT45")"
+nothing_ran "all that"
 
 print "\na pull request of the repo itself"
 rm -f "${T:?}/direnv/whitelist" "${T:?}/claude"
@@ -582,6 +702,21 @@ git -C "$FORK" checkout -q in-upstream
 git -C "$FORK" push -q "$HUB" in-upstream:Pushed-Later in-upstream:moves
 on_github 25 in-upstream; pr 25 Pushed-Later acme/app
 print "  (pushed since the clone)"
+# What fetches from a repo that is a folder runs this.
+print -r -- "#!/bin/sh
+printf '%s\\n' \"prompt=\${GIT_TERMINAL_PROMPT:-yes}\" >>'$T/asks'
+exec git-upload-pack \"\$@\"" >"$T/bin/upload-pack"
+chmod +x "$T/bin/upload-pack"
+git config remote.origin.uploadpack "$T/bin/upload-pack"
+# Not to be had, so all of its calls are made.
+pr 20 never-pushed acme/app '.headRefOid = "1234567890123456789012345678901234567890"'
+picker --spawn-pr-review 20 no-switch >/dev/null
+eq "a spawn has git ask for no password" "prompt=0" "$(sort -u "$T/asks")"
+eq "in each of its calls" 3 "$(grep -c . "$T/asks")"
+rm -f "${T:?}/asks"
+picker --list-prs >/dev/null; enter 20 >/dev/null
+eq "the picker lets it ask" "prompt=yes" "$(sort -u "$T/asks")"
+git config --unset remote.origin.uploadpack
 opened 25 Pushed-Later $'origin\nrefs/heads/Pushed-Later'
 git fetch -q origin
 git -C "$FORK" commit -q --allow-empty -m newer

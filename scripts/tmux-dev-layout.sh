@@ -73,13 +73,21 @@ source "${SELF:h}/lib/tmux-literal.sh"
 # codex MCP servers and opencode plugins from the folder, without asking if the main
 # repository is trusted. So ask, and start nothing where nobody is there to answer.
 source "${SELF:h}/lib/worktree.sh"
-local fork_pr
-if fork_pr=$(delta_fork_pr "$PWD"); then
-	print "
+local fork_pr whose=0
+fork_pr=$(delta_fork_pr "$PWD") || whose=$?
+if (( whose != 1 )); then
+	if (( whose == 0 )); then
+		print "
 PR #$fork_pr is from another repository than your origin, such as a fork:
-somebody else wrote what is in this folder. Git hooks and .envrc are off here.
-But a coding agent, and some editors, can run hooks, plugins or MCP servers
-from it as soon as they start, and the agent may not ask you first.
+somebody else wrote what is in this folder."
+	else
+		print "
+Could not find out whose code is in this folder. It may be from somebody else's
+pull request. If you have moved the repository, run \`git worktree repair\` there."
+	fi
+	print "
+A coding agent, and some editors, can run hooks, plugins or MCP servers from it
+as soon as they start, and the agent may not ask you first.
 
 Look at the changes first, on the PR's page or with
   git diff --no-ext-diff --no-textconv <base branch>...
@@ -108,8 +116,8 @@ managed_prompt=$(delta_managed_prompt "$agent_role" "$apex_session")
 # from the worktree's .envrc is the source of truth.
 local project_dir=$PWD
 local -a in_env=(direnv exec "$project_dir")
-# Not for the folder of such a PR, as in the kube pill.
-[[ -z $fork_pr ]] || in_env=()
+# Not in such a folder, as in the kube pill.
+(( whose == 1 )) || in_env=()
 
 # The agent the pane will run. The pane resolves CODING_AGENT only after
 # `direnv exec` has loaded the worktree's .envrc and `zsh -ic` its rc files; the

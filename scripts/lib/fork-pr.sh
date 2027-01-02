@@ -57,7 +57,7 @@ _delta_direnv_reads_env() {
 	local dir found
 	dir=$(mktemp -d "${TMPDIR:-/tmp}/tmux-delta.XXXXXX") || return 1
 	: >"$dir/.env"
-	found=$(cd -q "$dir" && direnv status 2>/dev/null)
+	found=$(builtin cd -q -- "$dir" && direnv status 2>/dev/null)
 	rm -rf -- "${dir:?}"
 	[[ $found == *"RC path "*"${dir:t}/.env"* ]]
 }
@@ -136,7 +136,7 @@ delta_fork_worktree() {
 		print -r -- "Error: there is a branch '$branch' already, and it is not for PR #$number. Rename it to open the PR. Nothing opened."
 		return 1
 	elif at=$(delta_worktree_of_branch "$branch" "$main") && [[ $(delta_fork_pr "$at") != "$number" ]]; then
-		print -r -- "Error: '$branch' is checked out at $at, where its hooks and .envrc are not turned off. Remove that worktree to open the PR. Nothing opened."
+		print -r -- "Error: '$branch' is checked out at $at, where its hooks and .envrc are not turned off. If you have moved the repository, run \`git worktree repair\`. Otherwise remove that worktree to open the PR. Nothing opened."
 		return 1
 	fi
 

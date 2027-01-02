@@ -1176,6 +1176,8 @@ _make_pr_branch() {
 _pr_worktree() {
 	local number="$1"
 	typeset -g _pr_wt=""
+	# Nobody sees git ask for a password in a spawn. In the picker it can.
+	[[ -z $_APEX_SPAWN ]] || local -x GIT_TERMINAL_PROMPT=0
 	# Its head commit, page, the repo of its branch, and the branch.
 	local -a pr=("${(@f)$([[ $number == <1-> ]] && gh pr view "$number" --json "$_PR_FIELDS,headRefOid" \
 		| jq -r '(.headRefOid, .url, "\(.headRepositoryOwner.login)/\(.headRepository.name)", .headRefName) | tostring')}")

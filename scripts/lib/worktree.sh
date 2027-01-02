@@ -90,28 +90,62 @@ delta_worktree_of_branch() {
 }
 
 # delta_fork_pr <dir> — the number of the PR from another repo that the worktree with
-# this folder was made for, by delta_fork_worktree (lib/fork-pr.sh). Fails for any
-# other folder. Goes by the worktree's own `.git`, which no commit can hold: git would
-# go by a folder in the PR that looks like a repository.
+# this folder was made for, by delta_fork_worktree (lib/fork-pr.sh). Fails with 1 if it
+# is in no such worktree, and with 2 if that cannot be told. Only 1 is a no.
+#
+# Goes by the `.git` files on the way up, which no commit can hold: git would go by a
+# folder in the PR that looks like a repository. All the way up, as the PR also says
+# what a submodule in it is. The kube pill asks this at each refresh, so git is started
+# only where there is a mark.
 delta_fork_pr() {
-	local dir="" gitdir=""
-	dir=$(cd "$1" 2>/dev/null && pwd -P) || return 1
-	while [ ! -e "$dir/.git" ]; do
-		[ -n "$dir" ] || return 1
-		dir=${dir%/*}
+	local dir="" gitdir="" pr="" no=1
+	# A hook, a function or CDPATH can make cd print, or go elsewhere. The dot is for a
+	# path that ends in a newline.
+	dir=$(
+		unset -f chpwd 2>/dev/null || :
+		unset chpwd_functions CDPATH 2>/dev/null || :
+		builtin cd -- "$1" >/dev/null 2>&1 && builtin pwd -P && printf .
+	) || return 2
+	dir=${dir%$'\n.'}
+	case $dir in /*) ;; *) return 2 ;; esac
+	while :; do
+		if [ -f "$dir/.git" ]; then
+			{ gitdir=$(<"$dir/.git"); } 2>/dev/null || gitdir=""
+			gitdir=${gitdir%$'\r'}
+			case $gitdir in
+				"gitdir: /"*) gitdir=${gitdir#gitdir: } ;;
+				"gitdir: "?*) gitdir=$dir/${gitdir#gitdir: } ;;
+				*) gitdir="" ;;
+			esac
+			if [ -z "$gitdir" ] || [ ! -d "$gitdir" ] || [ ! -x "$gitdir" ]; then
+				no=2
+			elif [ -e "$gitdir/tmux-delta.config" ] || [ -L "$gitdir/tmux-delta.config" ]; then
+				pr=$(git config -f "$gitdir/tmux-delta.config" --get tmux-delta.forkPr 2>/dev/null) || pr=""
+				if [ -n "$pr" ]; then
+					printf '%s\n' "$pr"
+					return 0
+				fi
+				no=2
+			fi
+		elif [ ! -d "$dir/.git" ] && { [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; }; then
+			no=2
+		fi
+		# Each round takes a part off, down to "" for `/`.
+		case $dir in /?*) dir=${dir%/*} ;; *) return $no ;; esac
 	done
-	[ -f "$dir/.git" ] || return 1
-	IFS= read -r gitdir <"$dir/.git" || [ -n "$gitdir" ] || return 1
-	gitdir=${gitdir#gitdir: }
-	case $gitdir in /*) ;; *) gitdir=$dir/$gitdir ;; esac
-	git config -f "$gitdir/tmux-delta.config" --get tmux-delta.forkPr 2>/dev/null
 }
 
 # delta_unattended_ok <worktree> — may an agent start there with nobody to ask? Not
-# where a stranger's code is: it can run what the folder brings as soon as it starts.
+# where a stranger's code is, or may be: it can run what the folder brings as soon as
+# it starts.
 delta_unattended_ok() {
-	local pr=""
-	pr=$(delta_fork_pr "$1") || return 0
-	printf '%s\n' "No agent is started unattended in $1: it is the worktree of PR #$pr, and the code is from another repository." >&2
+	local pr="" rc=0 why=""
+	pr=$(delta_fork_pr "$1") || rc=$?
+	case $rc in
+		0) why="it is the worktree of PR #$pr, and the code is from another repository." ;;
+		1) return 0 ;;
+		*) why="could not find out whose code that is. If its repository was moved, run \`git worktree repair\` there." ;;
+	esac
+	printf '%s\n' "No agent is started unattended in $1: $why" >&2
 	return 1
 }

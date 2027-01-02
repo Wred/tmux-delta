@@ -111,9 +111,10 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   and the picker says so if it doesn't have the PR's head commit.
 - **Security: nothing of a fork runs because you open its PR.** Git hooks, filters and
   `.envrc` are off in that worktree, and the editor and the agent start only after you
-  say yes there. apex starts no agent in it at all. Claude Code, codex and opencode can run what a folder brings without
-  asking. See "Pull requests from another repository" in the README, also for what is
-  not covered.
+  say yes there. apex starts no agent in it at all. Claude Code, codex and opencode can
+  run what a folder brings without asking. Where tmux-delta can't find out whose folder
+  it is, as in the worktrees of a repository that you have moved, it asks too. See "Pull
+  requests from another repository" in the README, also for what is not covered.
 - **The picker goes by a PR's number, not its branch.** One whose branch is named like
   a number, or like another PR's branch, was taken for the other one. The mark for an
   open session had the same problem.

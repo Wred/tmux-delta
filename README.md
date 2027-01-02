@@ -647,6 +647,11 @@ Somebody else wrote what is in that folder, so nothing of it runs because you op
 - **apex starts no agent there**, as nobody is asked: `tmux-apex.sh spawn` and
   `recover` refuse such a PR and such a worktree, whatever branch is checked out in it.
 
+The last two, and that tmux-delta doesn't run direnv, also count in a repository inside
+the worktree, such as a submodule that you fetch. They count as well where tmux-delta
+can't find out whose folder it is, for example in the worktrees of a repository that
+you have moved. `git worktree repair` in the repository puts that right.
+
 Look at the changes before you say yes, on the PR's page or with
 `git diff --no-ext-diff --no-textconv <base branch>...`.
 
@@ -658,6 +663,8 @@ What is not covered:
 - **Files for direnv that come later.** In a whitelisted folder, an `.envrc` that `git
   pull` brings loads until you open the PR again. After `git worktree move`, all of them
   do, as `direnv deny` goes by the path.
+- **A repository inside the worktree.** Its hooks are its own, and your shell can load an
+  `.envrc` from it in a whitelisted folder.
 - **What you run there yourself**, and all that happens after your yes: an agent reads
   the fork's `AGENTS.md` or `CLAUDE.md` and can run its code.
 - **Other programs that your shell starts for a folder**, such as mise.
