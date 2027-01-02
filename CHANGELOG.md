@@ -10,12 +10,16 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   do, also with several opencode panes open, and an opencode manager gets its pings
   without typing, by `@apex_wake_mode`. The installer replaces the old link; restart an
   opencode that does not show a pill after that.
-- `spawn --agent opencode` works with opencode 2.x, which has no `--model`. One that
-  opencode does not have is refused in the pane, instead of leaving a worker that never
-  starts.
+- `spawn --agent opencode` works with opencode 2.x, which has no `--model`. A model
+  that opencode does not have is refused in the pane, instead of leaving a worker that
+  never starts.
 - `send` to an opencode whose plugin is not loaded fails and says so, and nothing is
   typed there. `tmux-apex.sh doctor` names the panes where it is loaded and where it is
   not, and both doctors say when opencode is too old.
+- **The installer offers to set the Nerd Font in your terminals.** It asks which you
+  use, shows each change before it makes it, backs up the file and prints how to
+  undo it. Where a terminal has no safe way to set it, it prints the line to add.
+  `scripts/configure-terminal-font.sh` does the same on its own.
 - With `/tmp` full, a relinked pane no longer gets an empty role, a shared codex
   is no longer taken for the caller's own, `spawn --profile` no longer refuses a
   known profile or drops its model and flags, and `recover` still finds a pi

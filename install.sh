@@ -7,6 +7,7 @@ if [[ ${1:-} == --help ]]; then
     echo 'Installs dependencies, plugins and JetBrains Mono Nerd Font on Ubuntu 22.04+, Arch Linux or macOS,'
     echo 'creates ~/.tmux.conf, bootstraps Homebrew on macOS if needed,'
     echo 'and appends shell setup to ~/.zshrc. Refuses an existing tmux config.'
+    echo 'At the end it offers to set the font in your terminals, asking before each change.'
     exit 0
 fi
 [[ $# == 0 ]] || { echo 'Usage: bash install.sh' >&2; exit 1; }
@@ -177,10 +178,18 @@ Press Ctrl-g for the picker. Put projects in ~/work (or change
 TMUX_SESSIONIZER_SEARCH_DIRS in ~/.zshrc).
 
 For GitHub features, run: gh auth login
-JetBrains Mono Nerd Font is installed. In your terminal preferences, select
-"JetBrainsMono Nerd Font Mono" as the font for status-bar icons.
-Terminal preferences are not changed automatically. If using SSH, the font
-must also be installed and selected on the machine running your terminal.
 Coding agents are not installed; hooks are wired when tmux-delta loads.
 Your login shell and any running tmux server have not been changed.
+
+JetBrains Mono Nerd Font is installed. Your terminal has to use it for the
+status-bar icons.
 EOF
+
+# A clone from an earlier run may predate the script. The installation is done
+# by now, so a failure here is not the installer's.
+font_script="$plugins/tmux-delta/scripts/configure-terminal-font.sh"
+if [[ -f $font_script ]]; then
+    bash "$font_script" || echo "To set the font later, run: bash $font_script" >&2
+else
+    echo 'In your terminal preferences, select "JetBrainsMono Nerd Font Mono" as the font.'
+fi
