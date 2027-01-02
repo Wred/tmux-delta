@@ -1583,7 +1583,7 @@ hold, nor does a hidden change of a file's mode alone.
 - **A folder that git still has as a worktree, but whose `.git` is gone or leads
   elsewhere**, as when its disk is not mounted. Put that right first.
 
-Neither these two nor a submodule matter while another member is still at work in the
+None of these, nor a submodule, matters while another member is still at work in the
 worktree: then it stays, and only the finished member's pane and record go.
 
 `reap --yes` names what it deletes too. It judges each member again right before
