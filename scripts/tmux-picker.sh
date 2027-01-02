@@ -27,11 +27,7 @@ _run_status_refresh() {
 
 # ─── Folders in rows ─────────────────────────────────────────────────
 
-# A row is one line, its key ends at a tab, and fzf takes escape sequences and
-# other control characters out of it. A folder with any of them in its name
-# cannot be in a row: what is left could name another folder. So no list has it.
-_NOT_IN_A_ROW='*[[:cntrl:]]*'
-_fits_row() { [[ $1 != ${~_NOT_IN_A_ROW} ]] }
+# Which folders fit one: _fits_row, in lib/session-mark.sh.
 
 # `<name>:<path>` for each session, and an empty line for one whose path does not
 # fit a row. tmux has to tell: in its list a newline has already cut the path.
@@ -131,8 +127,6 @@ _list_worktrees() {
 	delta_worktrees | while IFS= read -r line; do
 		local branch=${line%%$'\t'*}
 		local wt_path=${line#*$'\t'}
-		# delta_worktrees leaves out most paths with a newline. One that goes on
-		# with a line like git's own (`HEAD …`) still comes through, cut.
 		_fits_row "$wt_path" || continue
 		local folder=${wt_path:t}
 		# Neither a bare repo nor a submodule's main worktree has a .git in it.

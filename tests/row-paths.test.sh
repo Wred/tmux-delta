@@ -121,13 +121,15 @@ eq "every session is left" "base odd1 odd2 odd3 odd4 odd5 odd6" \
 	"${(j: :)${(of)$(tmux list-sessions -F '#{session_name}')}}"
 eq "nothing was switched to" "" "$(cat "$T/switched" 2>/dev/null)"
 
-# A branch is not picked by its path, so its worktree is still opened: here for
-# an issue that has a PR from it. The history is a line per folder and must not
-# get it.
+# A branch is not picked by its path, and still its worktree is not opened, here
+# as the one there is for issue #1: tmux 3.8 takes no session name with a tab.
 rm -f "${HIST:?}" "$T/switched"
-print -r -- "interactive"$'\n'"issue:9" >|"$T/fzf-out"
-(cd "$REPO" && TMUX_DELTA_ASSUME_YES=1 "$PICKER") >/dev/null 2>&1
-eq "the branch of such a worktree still opens it" "1" "$(wc -l <"$T/switched" 2>/dev/null | tr -d ' ')"
+print -r -- "interactive"$'\n'"issue:1" >|"$T/fzf-out"
+integer sessions_before=$(tmux list-sessions | wc -l)
+out=$(cd "$REPO" && TMUX_DELTA_ASSUME_YES=1 "$PICKER" 2>&1)
+eq "the branch of such a worktree does not open it" "" "$(cat "$T/switched" 2>/dev/null)"
+[[ $out == *"a folder with a tab, a newline"* ]] && ok "and says why" || bad "and says why" "$out"
+eq "and no session is made" $sessions_before "$(tmux list-sessions | wc -l | tr -d ' ')"
 eq "and leaves no line in the history" "" "$(cat "$HIST" 2>/dev/null)"
 
 # ─── from a pane's folder ─────────────────────────────────────────────────────

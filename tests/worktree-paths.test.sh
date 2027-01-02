@@ -107,6 +107,32 @@ eq "a linked one is not listed" "main	$T/nl" \
 out=$(cd "$T/nl"$'\n'"x" && zsh -c 'source "$1"; gwtrm main' _ "$SCRIPTS/gwt.zsh" 2>&1)
 has "gwtrm refuses to work from such a repo" "cannot read the main worktree" "$out"
 
+# A name that goes on like git's own next line, with and without `-z`.
+mkrepo "$T/hd"
+git -C "$T/hd" worktree add -q -b short "$T/hd-f"
+git -C "$T/hd" worktree add -q -b long "$T/hd-f"$'\n''HEAD x'
+git -C "$T/hd" worktree add -q -b bared "$T/hd-f"$'\n'bare
+mkrepo "$T/hd"$'\n''HEAD x'
+# git before 2.36.
+mkdir -p "$T/oldgit"
+cat >"$T/oldgit/git" <<EOF
+#!/bin/sh
+case "\$*" in *'--porcelain -z') exit 129 ;; esac
+exec '$(whence -p git)' "\$@"
+EOF
+chmod +x "$T/oldgit/git"
+for sh in zsh bash; do
+	for old in '' "$T/oldgit:"; do
+		how="$sh${old:+, old git}"
+		eq "$how: one row for the folder, on its own branch" "main	$T/hd"$'\n'"short	$T/hd-f" \
+			"$(PATH=$old$PATH $sh -c 'source "$1"; delta_worktrees "$2"' _ "$SCRIPTS/lib/worktree.sh" "$T/hd")"
+		PATH=$old$PATH $sh -c 'source "$1"; delta_main_worktree "$2"' _ "$SCRIPTS/lib/worktree.sh" "$T/hd"$'\n''HEAD x' >/dev/null
+		eq "$how: no main worktree is given for such a repo" 1 $?
+		eq "$how: an ordinary one is read" "$T/hd" \
+			"$(PATH=$old$PATH $sh -c 'source "$1"; delta_main_worktree "$2"' _ "$SCRIPTS/lib/worktree.sh" "$T/hd-f")"
+	done
+done
+
 # ─── the picker, gwt ──────────────────────────────────────────────────────────
 print "\nthe Worktrees tab, and what is removed from it"
 cd "$T/my repo"
@@ -347,7 +373,7 @@ git worktree add -q -f "$T/pf-two" twice
 cat >"$T/bin/git" <<EOF
 #!/bin/sh
 '$REAL_GIT' "\$@" || exit
-case "\$*" in *'worktree list --porcelain') seq 200000 ;; esac
+case "\$*" in *'worktree list --porcelain -z') seq 200000 | tr '\\n' '\\0' ;; esac
 EOF
 chmod +x "$T/bin/git"
 rehash

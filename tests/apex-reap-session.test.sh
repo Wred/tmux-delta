@@ -398,6 +398,43 @@ eq "is made all the same" "0 unmarked" "$rc $(sessions unmarked)"
 command rm -f "$TMPROOT/nomark"
 clean unmarked
 
+# ─── folders with a newline or a tab in their name (issue #193) ──────
+# mine <session> — so that it passes for one from a spawn.
+mine() {
+	tmux set-environment -t "$1" CODING_AGENT_APEX_SESSION mgr
+	tmux set-environment -t "$1" CODING_AGENT_ISSUE 1
+}
+marked() { source "$SCRIPTS/lib/session-mark.sh"; delta_new_session "$1" "$2" }
+
+rc=0
+print "\nsessions of a folder that has a newline after the reaped one's name"
+spawn nl
+other="$TREE"$'\n'
+git -C "$TMPROOT/repo" worktree add -q -b nl-other "$other"
+rc=0
+( marked nl-new "$other" ) || rc=$?
+eq "none is made by tmux-delta, which would make it in the shorter folder" "1 " "$rc $(sessions nl-new)"
+# As made and marked before: the name cut at the newline.
+tmux new-session -d -s nl-old -x 200 -y 50 -c "$other"; mine nl-old
+tmux set-option -t nl-old @delta_session_dir "$TREE"
+reap --yes >/dev/null
+eq "the worktree goes, with its session" "no " "$(there "$TREE") $(sessions nl)"
+eq "the session of the other folder stays" nl-old "$(sessions nl-old)"
+clean nl nl-new nl-old
+
+print "\na member whose worktree has a newline in its name"
+worktree kept
+other="$TREE"$'\n'
+git -C "$TMPROOT/repo" worktree add -q -b kept-other "$other"
+tmux new-session -d -s odd -x 200 -y 50 -c "$TMPROOT"
+pane=$(first_pane '=odd:')
+register "$pane" worker "$other"
+out=$(reap --yes --force)
+contains "is kept, saying why" "its worktree has a newline in its name" "$out"
+eq "both folders stay" "yes yes" "$(there "$TREE") $(there "$other")"
+eq "and the record" "odd:$pane" "$(records)"
+clean odd
+
 # ─── 1. the manager's own session and worktree ───────────────────────
 # Last: a reap that closes this one takes the test's own member list with it.
 
