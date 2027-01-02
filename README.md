@@ -875,6 +875,15 @@ drain, and a busy pane can hold the text on screen long after the Enter landed
 | yes | still repainting | probably working on it → **defer** and look again |
 | no  | — | delivered |
 
+A relay that was never typed, because the partner's pane was in copy mode or at a
+dialog, held a draft (codex), or codex was still starting, is no failure either: it
+is kept and sent once the pane takes text. The same timer tries it, and so does the
+end of either half's turn, up to the same ceiling, which is 10 minutes by default.
+It goes out once, and not at all if the PR was merged or closed meanwhile, the pair
+was unlinked or has moved on, or one of the two was reaped. After that the loop is
+stuck, and the ping says what was in the way. `link` and `pair-resume` keep a refused
+message in the same way and say so.
+
 Deferring costs nothing: no round is spent, no escalation is written, and the
 loop stays armed. The deferral is recorded on both halves, so either member's
 next idle transition adjudicates it, and a timer covers the case that produces
@@ -903,7 +912,10 @@ releases is not a busy pair and must not read as a loop that quietly went
 away. `pair-resume` on a loop that stuck *at the cap* requires a higher
 `--max-rounds`: resuming at `round == max` would burn a full review turn and
 re-escalate on the reviewer's first finding. Resuming also clears the reviewer's
-last verdict, so a stale one cannot pass for the resumed round's. The terminal
+last verdict, so a stale one cannot pass for the resumed round's. Except when what
+was missing is the findings themselves: if the worker never got them and has pushed
+nothing since, `pair-resume` sends it those, and the reviewer is not asked to review
+the same commit again. The terminal
 ping is framed around what is left to decide rather than as a generic "a member
 went idle" — which, on a repo where merge authority is granted (the
 fail-closed `authority` switch above), means telling the manager the merge is
@@ -1138,8 +1150,10 @@ Checked against codex 0.180.0. Things to know:
   it is not at those questions and approvals. A pane in a tmux mode is not typed into
   either (below).
 - When neither way works, for another reason than a draft or a running turn, `doctor`
-  says so and why, the event log gets one `watch-degraded`, and after three minutes
-  the tmux clients of the manager show a message, once.
+  and `status` say so and why, the event log gets one `watch-degraded`, and after three
+  minutes the tmux clients of the manager show a message, once. With any agent, a
+  manager that stays in copy mode or at a dialog is reported the same way, but only
+  once that has lasted three minutes.
 - `polite` also waits for a running turn to end. codex would hold the message until
   then anyway, and this way several events make one turn. Both are read off the
   pane. A draft holds for at most `APEX_POLITE_STALE`, as for Claude Code, here from
@@ -1255,21 +1269,24 @@ the state of the pane itself:
   it, and the mode is not left: somebody may be reading there. Keys would go to the
   mode, where a letter can act on the pane list or open a prompt that `send` then
   waits at. `send` fails and says why, so send again later. The watcher's nudge of a
-  manager comes with a later tick. A pair relay is not tried again by itself: the
-  loop is escalated as stuck, saying why, and `pair-resume` restarts it. `recover`
-  tries its nudge again for a while for codex and opencode, and otherwise says that
-  the member was not nudged.
+  manager comes with a later tick, and a pair relay is tried again for a while (see
+  "Linked pairs" above). `recover` tries its nudge again for up to
+  `APEX_RECOVER_NUDGE_WAIT` seconds, and then says that the member was not nudged. It
+  does not wait for a dialog, which only a person answers.
 - **A codex pane is typed into only while its input box is there and empty.** codex
   draws its approval dialogs and menus with another caret and in many shapes, and
   Enter in one could approve a command. So unless apex recognises codex's own box,
   with the cursor in it and nothing typed, `send` and pair relays type nothing and
   say why. A draft is not cleared there, except what apex itself left unsent
-  (`[apex from:…`). A pane of an unknown agent that shows codex's box or
+  (`[apex from:…`, or the watcher's nudge with not a word changed). When the first line
+  of a long one has scrolled out of the box, apex cannot tell whose it is and leaves
+  it. A message that ends in `@word` or `$word` gets a space after it, as Enter would
+  otherwise pick from the list that codex opens there. A pane of an unknown agent that shows codex's box or
   something like its dialogs is treated the same. This goes for a codex member whose
   `codex queue` fails, including a codex that has no such command.
 - **`status` reads codex's dialogs off the pane** (approvals for commands, file edits,
-  permissions and MCP tools, questions from codex or an MCP server, and whether to
-  trust the folder, as codex 0.180.0 draws them) and shows
+  permissions and MCP tools, questions from codex or an MCP server, whether to
+  trust the folder and whether to update codex, as codex 0.180.0 draws them) and shows
   `needs-attention(permission-prompt)` with what is asked. A ping needs the member
   to report the change, which codex does through its `PermissionRequest` hook.
 - **It tries to clear the box first.** An idle Claude Code box is not reliably
@@ -1295,7 +1312,8 @@ the state of the pane itself:
   own choosing, scoped to the call.
 
 A linked pair's relays go through the same path and get the same treatment, on
-the `pair-relay` and `pair-relay-failed` events. That matters more there than
+the `pair-relay`, `pair-relay-failed` and `pair-relay-refused` events (the last for a
+try with nothing typed). That matters more there than
 for `send`: a relay fires from a background `run-shell` with no operator
 attached, so the stderr report is unread and the event is the only surviving
 record — including when the delivery that displaced the text then failed, since

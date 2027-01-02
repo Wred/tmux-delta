@@ -212,11 +212,13 @@ case "$cmd" in
 esac
 EOF
 
+export GH_REFUSE="$ROOT/tests/lib/gh-refuse"
 # gh stub: record argv so a `gh pr ready` (a real, outward-facing state
 # change on the PR) can be asserted on, and fail on demand.
 cat > "$BIN/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_GH"
+"$GH_REFUSE" "$@" || exit 1
 [ -n "${STUB_GH_FAIL:-}" ] && exit 1
 case "$*" in
 	*"pr view"*"--json state --jq"*) printf '%s\n' "${STUB_GH_PR_STATE:-OPEN}" ;;
@@ -1737,6 +1739,21 @@ eq "sends it at once, and no review is asked for" "1 0" "$(sends %1) $(sends %2)
 eq "…for the same round" 2 "$(mget "$WORKER" pair_round)"
 check >/dev/null
 eq "…and the timer does not send it again" 1 "$(sends %1)"
+
+# While one is on its way neither command may cut in: the lock is that of its sender.
+refused
+hold="$XDG_CACHE_HOME/tmux-delta/apex/$MGR/.pair-defer-${REVIEWER//[^A-Za-z0-9_-]/_}.lock"
+( zmodload zsh/system; : >> "$hold"; zsystem flock -f fd "$hold"; : > "$TMPROOT/held"; repeat 300; do sleep 0.1; done ) &
+holder=$!
+while [[ ! -e $TMPROOT/held ]]; do sleep 0.1; done
+unset STUB_PANE_MODE
+out=$(APEX_LOCK_WAIT=1 apex pair-resume "$REVIEWER")
+contains "pair-resume does not cut in on a relay that is being sent" "Try again in a minute" "$out"
+eq "…and sends nothing" "0 0" "$(sends %1) $(sends %2)"
+eq "…and leaves the relay" untyped "$(mget "$WORKER" pair_defer_kind)"
+APEX_LOCK_WAIT=1 apex unlink "$REVIEWER" >/dev/null
+eq "unlink is done all the same" "/" "$(mget "$WORKER" pair)/$(mget "$WORKER" pair_defer_kind)"
+kill $holder 2>/dev/null || true; wait $holder 2>/dev/null || true; rm -f "$TMPROOT/held"
 
 print "\na dialog is waited for too, and never answered"
 unset STUB_PANE_MODE; reset --max=3; verdict --findings 2 >/dev/null

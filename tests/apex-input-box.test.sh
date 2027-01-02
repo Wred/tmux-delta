@@ -207,11 +207,11 @@ _apex_watch_tick mgr > "$TMPROOT/tick"
 eq "the watcher defers" "manager has a dialog open; deferring" "$(<"$TMPROOT/tick")"
 eq "…without typing" "" "$SENT"
 tmux() { case $1 in capture-pane) print -r -- "$STASH" ;; send-keys) SENT+=(x) ;; esac }
-_apex_watch_save() { print -r -- "$2" > "$TMPROOT/saved" }
+_apex_watch_save() { print -r -- "$2" >> "$TMPROOT/saved" }
 _apex_watch_tick mgr > "$TMPROOT/tick"
 eq "it defers with a draft under the prompt" "manager has a dialog open; deferring" "$(<"$TMPROOT/tick")"
 eq "…without typing" "" "$SENT"
-eq "…and times the draft afresh" '{"box":"","box_since":0}' "$(<"$TMPROOT/saved")"
+eq "…and times the draft afresh" 1 "$(grep -cFx '{"box":"","box_since":0}' "$TMPROOT/saved" || true)"
 tmux() { case $1 in capture-pane) print -r -- "$PLANSTASH" ;; send-keys) SENT+=(x) ;; esac }
 _apex_watch_tick mgr > "$TMPROOT/tick"
 eq "it defers on a hidden plan approval" "manager has a dialog open; deferring" "$(<"$TMPROOT/tick")"

@@ -4408,11 +4408,11 @@ _pair_relay() {
 		return 4
 	fi
 	if (( rc )); then
+		(( rc > 3 )) || _PAIR_RELAY_LEFT=untyped
 		if [[ -z $_PAIR_RELAY_WHY ]]; then
 			case $rc in
 				5) _PAIR_RELAY_WHY="the relay was typed into that pane but never submitted; it is sitting unsent in the input box" ;;
-				2|3) _PAIR_RELAY_WHY="no reachable coding agent in that pane"
-					_PAIR_RELAY_LEFT=untyped ;;
+				2|3) _PAIR_RELAY_WHY="no reachable coding agent in that pane" ;;
 				*) _PAIR_RELAY_WHY="delivery to that pane failed" ;;
 			esac
 		fi
@@ -4704,6 +4704,25 @@ _pair_defer_lock() {
 	key=$(apex_member_get "$1" "$2" pair_defer_from 2>/dev/null)
 	[[ -n $key ]] || key="$2"
 	print -r -- "$APEX_ROOT/$1/.pair-defer-${key//[^A-Za-z0-9_-]/_}.lock"
+}
+
+# _pair_defer_cancel <manager> <member> [<kind>] — drop the record for a command that
+# decides the loop anew, such as `pair-resume`. Under the lock, as its relay may be on
+# its way at this moment. 1 when that could not be had, and 2 when the record is not
+# of <kind> any more: then nothing was dropped.
+_pair_defer_cancel() {
+	setopt localoptions no_err_return
+	local lock rc=0
+	[[ -n $(apex_member_get "$1" "$2" pair_defer_target) ]] || return 0
+	lock=$(_pair_defer_lock "$1" "$2")
+	apex_lock_acquire "$lock" || return 1
+	if (( $# < 3 )) || [[ $(apex_member_get "$1" "$2" pair_defer_kind) == "$3" ]]; then
+		_pair_defer_clear "$1" "$2"
+	else
+		rc=2
+	fi
+	apex_lock_release "$lock"
+	return $rc
 }
 
 # _pair_defer_sender <manager> <member> — who sent the relay deferred on
@@ -5582,8 +5601,9 @@ _cmd_link() {
 	rbaseline=${rcounts%% *}; rinline=${rcounts##* }
 
 	# A relay that still waits belongs to the loop they were in before.
-	_pair_defer_clear "$manager" "$worker"
-	_pair_defer_clear "$manager" "$reviewer"
+	for m in "$worker" "$reviewer"; do
+		_pair_defer_cancel "$manager" "$m" || _pair_defer_clear "$manager" "$m"
+	done
 	apex_member_merge "$manager" "$worker" "$(jq -nc \
 		--arg pair "$reviewer" --arg pr "$pr" --argjson max "$max" \
 		'{pair:$pair, pair_role:"worker", pair_pr:$pr, pair_round:1,
@@ -5643,6 +5663,9 @@ _cmd_unlink() {
 	member=$(_apex_member_current "$manager" "$member")
 	local pair m
 	pair=$(apex_member_get "$manager" "$member" pair)
+	# One that is being sent now is let finish, so that none goes out after this. What
+	# that does not get to, the merge below drops.
+	_pair_defer_cancel "$manager" "$member" || true
 	for m in "$member" "$pair"; do
 		[[ -n $m ]] || continue
 		apex_member_merge "$manager" "$m" \
@@ -5749,19 +5772,10 @@ _cmd_pair_resume() {
 	# escalate the loop straight back out of the state this command just put it
 	# in (issue #49). Under its lock: one that is being sent at this moment is not
 	# to be sent a second time.
-	if [[ -n $(apex_member_get "$manager" "$member" pair_defer_target) ]]; then
-		local lock busy=""
-		lock=$(_pair_defer_lock "$manager" "$member")
-		apex_lock_acquire "$lock" \
-			|| _die "pair-resume: a relay of this pair is being sent or checked right now. Try again in a minute"
-		if [[ $(apex_member_get "$manager" "$member" pair_defer_kind) == "$kind" ]]; then
-			_pair_defer_clear "$manager" "$member"
-		else
-			busy=1
-		fi
-		apex_lock_release "$lock"
-		[[ -z $busy ]] || _die "pair-resume: the loop has just gone on by itself. See 'status' before you resume it"
-	fi
+	local crc=0
+	_pair_defer_cancel "$manager" "$member" "$kind" || crc=$?
+	(( crc != 1 )) || _die "pair-resume: a relay of this pair is being sent or checked right now. Try again in a minute"
+	(( crc != 2 )) || _die "pair-resume: the loop has just gone on by itself. See 'status' before you resume it"
 
 	local m
 	for m in "$member" "$pair"; do

@@ -31,8 +31,22 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - **apex no longer types into a pane that is in copy mode, or in the tree of
   `choose-tree`.** A `send` there could wait for ever, or report success while
   nothing arrived, and its letters acted on the mode. It is now refused with the
-  reason, and the mode is left as it is. The watcher nudges a manager later. A
-  paired review that meets one stops as stuck until `pair-resume`.
+  reason, and the mode is left as it is. The watcher nudges a manager later.
+- **A paired review no longer stops at once when the partner's pane is in copy mode or
+  at a dialog.** The message is kept and tried again for about 10 minutes, and is not
+  sent any more if the PR was merged or the pair unlinked meanwhile. Only then is the
+  loop reported as stuck, with what was in the way. `pair-resume` then sends the
+  worker the findings it never got, without another review of the same commit.
+- **A manager that stays in copy mode or at a dialog is reported.** It gets no events
+  meanwhile. After three minutes its tmux clients show a message, once, and `status`
+  and `doctor` say why.
+- `recover` waits for a member's pane to leave copy mode before it gives up on telling
+  it to go on, with every agent and not only codex and opencode.
+- With codex, a message that ends in `@word` or `$word` is now sent. Enter picked a
+  file or a skill from codex's list instead, and `send` reported success. apex also
+  clears the watcher's own unsent nudge, names codex's question about an update
+  (and never answers it), and no longer calls a codex that is starting one whose
+  input box is not recognised.
 - A message of some 16,000 characters or more to an agent other than codex was not
   typed at all. It now arrives.
 - With opencode, a command no longer gets another pane's `TMUX_PANE` when a second
