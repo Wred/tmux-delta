@@ -468,6 +468,13 @@ apex_member_remove() {
 	if (( held == 0 )); then apex_lock_retire "$inbox.lock"; fi
 }
 
+# _apex_move_timeout <manager> <key> <lockpath> — log that a member was not moved,
+# because this lock could not be had.
+_apex_move_timeout() {
+	apex_event "$1" "$(jq -nc --arg s "$2" --arg f "${3:t}" \
+		'{event:"lock_timeout", session:$s, file:$f, move:true}')" 2>/dev/null
+}
+
 # apex_member_rekey <manager> <old> <new> [<json-object>] [<jq-filter>]
 # Moves a member's own state from one key to another: its record, merged with the
 # object and run through the filter on the way, and its inbox with the position
@@ -487,7 +494,8 @@ apex_member_remove() {
 #
 # The writers do go on, so the inbox is not copied but gets a second name, and is
 # made first when there is none. Then what a sender appends under the old one, while
-# this hangs, is under the new one too. A copy is for a file system without hard links.
+# this hangs, is under the new one too. A copy is for a file system without hard links,
+# and what comes to the old one after it is added in the end.
 #
 # The `mv` of the record is the whole move, and everything else only prepares it or
 # cleans up after it, because a hook process can be killed at any point. A note
@@ -500,7 +508,7 @@ apex_member_remove() {
 apex_member_rekey() {
 	setopt localoptions no_err_return
 	local manager="$1" old="$2" new="$3" patch="${4:-}" filter="${5:-.}" rc=1 lock
-	local from to note inbox goes
+	local from to note inbox goes copied=""
 	[[ -n $patch ]] || patch='{}'
 	if [[ $old == "$new" ]]; then
 		apex_member_merge_here "$manager" "$old" "$patch" "$filter"
@@ -513,6 +521,7 @@ apex_member_rekey() {
 	for lock in "$inbox.lock" "$goes.lock" \
 		"$(apex_member_lockpath "$manager" "$old")" "$(apex_member_lockpath "$manager" "$new")"; do
 		if ! apex_lock_acquire "$lock"; then
+			_apex_move_timeout "$manager" "$old" "$lock"
 			for lock in $held; do apex_lock_release "$lock"; done
 			return 1
 		fi
@@ -522,7 +531,7 @@ apex_member_rekey() {
 		rm -f "$goes" "$goes.handled"
 		rc=0
 		[[ -f $inbox ]] || { : >> "$inbox" } 2>/dev/null || rc=1
-		(( rc )) || ln "$inbox" "$goes" 2>/dev/null || cp "$inbox" "$goes" || rc=1
+		(( rc )) || ln "$inbox" "$goes" 2>/dev/null || { cp "$inbox" "$goes" && copied=$(wc -c < "$goes") } || rc=1
 		[[ ! -f $inbox.handled ]] || cp "$inbox.handled" "$goes.handled" || rc=1
 		# A full disk: the member stays where it is, whole.
 		(( rc )) || apex_write_atomic "$note" "$new" || rc=1
@@ -534,6 +543,9 @@ apex_member_rekey() {
 		fi
 	fi
 	if (( rc == 0 )); then
+		# What a sender put in the old one since it was copied. One that comes later
+		# still sees that the member has moved (_inbox_put).
+		[[ -z $copied ]] || tail -c "+$(( copied + 1 ))" "$inbox" >> "$goes"
 		rm -f "$inbox" "$inbox.handled" "$(apex_moved_file "$manager" "$new")"
 		# The keys it had before <old> lead straight to <new>, not by way of a key
 		# that can be given to another member.

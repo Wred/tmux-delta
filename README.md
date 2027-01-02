@@ -1795,13 +1795,18 @@ once a second by default, and a critical section here is two `jq` forks, so a
 waiter on that cadence is running a lottery it usually loses. Giving up writes
 anyway and logs `lock_timeout` to `events.jsonl`: dropping a state update is
 worse than a racy one, and the point of the lock is that a lost write is never
-silent. The exception is moving a member to another key, which is not done without
-its locks: two moves side by side can remove the member's messages, and nothing is
-lost by not moving. The member's next hook tries again. So it does when an agent came
-back in a new pane and `relink` could not move its member there, and so does the check
-for messages that Claude Code, pi and opencode make every 30 seconds. Until then the
-member counts as alive, so `recover` and `reap` leave it alone, but `send` says it is
-not running. An idle codex makes no such check and waits for its next prompt.
+silent. If the member has moved to another key meanwhile, that write puts a record
+back under the old one: no lookup takes it for the member's, it is removed, and the
+writer writes again. The exception is moving a member to another key, which is not
+done without its locks, and logs `lock_timeout` with `"move":true`: two moves side by
+side can remove the member's messages, and nothing is lost by not moving. The
+member's next hook tries again. So it does when an agent came back in a new pane and
+`relink` could not move its member there, and so does the check for messages that
+Claude Code, pi and opencode make every 30 seconds. Until then the member counts as
+alive, so `recover` and `reap` leave it alone, but `send` says it is not running. An
+idle codex makes no such check and waits for its next prompt. A paired review whose
+other half ends its turn in that time looks again every 30 seconds, and is reported
+as stuck after two and a half minutes.
 
 A zsh built without zsh/system falls back to `mkdir` of a sibling `.lock.d`.
 `mkdir` is a sound create-exclusive, except in uutils coreutils 0.10.0, where two

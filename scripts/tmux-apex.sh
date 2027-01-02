@@ -201,7 +201,8 @@ _apex_pane_member() {
 	own=$(tmux show-option -p -t "$2" -qv @apex_member 2>/dev/null)
 	if [[ -n $own ]]; then
 		own=$(apex_member_key "$1" "$own")
-		[[ ${own#*:} == "$2" ]] || return 3
+		# Waiting for a record that was removed, every hook would try relink again.
+		[[ ${own#*:} == "$2" ]] || { apex_member_exists "$1" "$own" && return 3; return 1 }
 	else
 		task=$(tmux show-option -p -t "$2" -qv @apex_task 2>/dev/null)
 		# Listed once more when there was none: it can have moved after the list was
@@ -2724,7 +2725,10 @@ _apex_member_move() {
 	# A rename is the one move that keeps the pane.
 	[[ ${old%%:*} != "${new%%:*}" ]] || filter="($filter) | .pane_since = $(date +%s)"
 	apex_lock_acquire "$rekey" && locked=1 || locked=0
-	(( locked )) || [[ $old == "$new" ]] || return 1
+	if (( ! locked )) && [[ $old != "$new" ]]; then
+		_apex_move_timeout "$manager" "$old" "$rekey"
+		return 1
+	fi
 	# One that was put back is no member to move or to set aside. When it cannot be
 	# removed, the locks this needs cannot be had either.
 	_apex_member_sweep "$manager" "$APEX_LOCK_WAIT"
@@ -5022,14 +5026,16 @@ _pair_pushed_head() {
 	print -r -- "${sha:--}"
 }
 
-# _pair_advance <manager> <member>
+# _pair_advance <manager> <member> [last]
 #
 # Returns 0 if this idle transition was consumed by the loop (so the caller
 # must not surface it to the manager), 1 if it should fall through to normal
-# reporting.
+# reporting, and 3 when the partner's agent is there but relink could not move its
+# record to it yet: nothing was done, and the caller must hand the transition back.
+# With `last` that is a loop that is stuck, like any other.
 _pair_advance() {
-	local manager="$1" member="$2"
-	local pair role state turn round max pr
+	local manager="$1" member="$2" last="${3:-}"
+	local pair role state turn round max pr pane
 	pair=$(apex_member_get "$manager" "$member" pair)
 	[[ -n $pair ]] || return 1
 	state=$(apex_member_get "$manager" "$member" pair_state)
@@ -5049,6 +5055,14 @@ _pair_advance() {
 	pair=$(_apex_member_current "$manager" "$pair")
 	# A pane that outlives its record is no partner.
 	if ! _member_reachable "$manager" "$pair" || ! apex_member_exists "$manager" "$pair"; then
+		pane=$(_member_agent_pane "$manager" "$pair")
+		if [[ -n $pane ]] && apex_member_exists "$manager" "$pair" \
+			&& ! _member_agent_exited "$manager" "$pair" "$pane"; then
+			[[ -n $last ]] || return 3
+			_pair_escalate "$manager" "$member" stuck \
+				"PAIRED REVIEW STUCK: the ${role} on PR #${pr} finished round ${round}, but the record of its partner ($pair) could not be moved to pane $pane, where that agent is now. Its next turn does that. Then: tmux-apex.sh pair-resume ${member}"
+			return 0
+		fi
 		_pair_escalate "$manager" "$member" stuck \
 			"PAIRED REVIEW STUCK: the ${role} on PR #${pr} finished round ${round}, but its partner session ($pair) is gone. The loop cannot continue on its own."
 		return 0
@@ -5839,10 +5853,19 @@ _cmd_settle() {
 	# having just finished the relayed work — or it consumed the transition, by
 	# escalating or by deferring again, and there is nothing for the loop to
 	# advance on top of.
-	local drc=0
+	local drc=0 waits=false
 	_pair_defer_settle "$manager" "$session" || drc=$?
+	if (( ! drc )); then
+		# A linked pair relays this idle transition to its partner and marks the
+		# ping consumed, so the manager is not woken once per round-trip. The
+		# status event above is still written either way — the durable log stays
+		# complete whether or not the loop swallowed the ping.
+		_pair_advance "$manager" "$session" || drc=$?
+		waits=true
+	fi
 	if (( drc == 3 )); then
-		# Another trigger is mid-decision. Give the transition back rather than
+		# Another trigger is mid-decision, or the partner's record has yet to move to
+		# its pane (issue #158). Give the transition back rather than
 		# spending it: put settled_seq back so this seq is eligible again, and
 		# re-arm the callback. Without that the transition is gone for good —
 		# nothing else re-derives it — and the loop would sit still waiting on a
@@ -5852,21 +5875,18 @@ _cmd_settle() {
 		local _PAIR_DEFER_SECS _PAIR_DEFER_MAX _PAIR_DEFER_TICKS _PAIR_DEFER_RETRIES
 		_pair_defer_knobs
 		if (( attempt > _PAIR_DEFER_RETRIES )); then
-			_pair_defer_wedged "$manager" "$session" "$attempt"
+			if $waits; then
+				_pair_advance "$manager" "$session" last || true
+			else
+				_pair_defer_wedged "$manager" "$session" "$attempt"
+			fi
 			return 0
 		fi
 		apex_member_merge "$manager" "$session" '{"settled_seq":""}'
 		tmux run-shell -b -d "$APEX_QUIET_SECS" "$(_apex_quiet "$manager" _settle \
 			"${(q-)SELF} _settle ${(q-)session} ${(q-)manager} ${seq} ${attempt}")" 2>/dev/null || true
-		return 0
 	fi
-	if (( drc )); then return 0; fi
-
-	# A linked pair relays this idle transition to its partner and marks the
-	# ping consumed, so the manager is not woken once per round-trip. The
-	# status event above is still written either way — the durable log stays
-	# complete whether or not the loop swallowed the ping.
-	_pair_advance "$manager" "$session" || true
+	return 0
 }
 
 # ─── status ──────────────────────────────────────────────────────────
@@ -7295,7 +7315,11 @@ _reap_judge() {
 	# the agent there before the worktree goes. Not with --force either.
 	pane=$(_member_agent_pane "$manager" "$s")
 	if [[ -n $pane && $pane != "$(_member_pane "$s")" ]]; then
-		reply=(unclear "WAITING: its record could not be moved to its pane $pane yet. Run reap again after that agent's next turn, or close the pane.")
+		if _member_agent_exited "$manager" "$s" "$pane"; then
+			reply=(unclear "WAITING: its record could not be moved to its pane $pane, and the agent there has exited. Close the pane and run reap again, or bring the member back with recover.")
+		else
+			reply=(unclear "WAITING: its record could not be moved to its pane $pane yet. Run reap again after that agent's next turn, or close the pane.")
+		fi
 		return 0
 	fi
 	facts=$(_member_facts "$s")
