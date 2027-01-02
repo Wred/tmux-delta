@@ -49,6 +49,8 @@ for s in ${(u)${(f)"$(grep -o '[A-Za-z0-9_-]*\.sh' "$REPO/tmux-delta.tmux")"}}; 
 	print '#!/bin/sh' > "$PLUGIN/scripts/$s"
 	chmod +x "$PLUGIN/scripts/$s"
 done
+# The one script a binding's outcome depends on is the real one.
+[[ ! -f $REPO/scripts/tmux-safe-to-kill.sh ]] || cp "$REPO/scripts/tmux-safe-to-kill.sh" "$PLUGIN/scripts/"
 
 # Files a name made, wherever the job ran.
 made() { find "$TMPROOT" "$HOME" -name "$1" | head -n 1 }
@@ -180,6 +182,47 @@ if [[ -f $REPO/scripts/lib/tmux-literal.sh ]]; then
 else
 	bad "delta_tmux_literal exists" "no scripts/lib/tmux-literal.sh"
 fi
+
+# tmux keeps a run of # before [ as it is, so the helper must not double that
+# one. At each kind of argument, as they are expanded in different places.
+print "runs of # before [, at -s, -c and run-shell"
+if [[ -f $REPO/scripts/lib/tmux-literal.sh ]]; then
+	n=0
+	for text in 'a#[x]' 'a##[x]' 'a###[x]' 'a#[' 'a##[#(>from-run)]'; do
+		(( n++ ))
+		sid=$(tmux new-session -d -P -F '#{session_id}' -s "$(delta_tmux_literal "$text$n")" 'sleep 300')
+		eq "-s ${(qqq)text}" "$text$n" "$(tmux list-sessions -F '#{session_id}	#{session_name}' | awk -F '\t' -v i="$sid" '$1 == i { print $2 }')"
+		mkdir -p "$TMPROOT/c/$text"
+		sid=$(tmux new-session -d -P -F '#{session_id}' -s "c$n" -c "$(delta_tmux_literal "$TMPROOT/c/$text")" 'sleep 300')
+		eq "-c ${(qqq)text}" "${TMPROOT:A}/c/$text" "$(tmux list-sessions -F '#{session_id}	#{session_path}' | awk -F '\t' -v i="$sid" '$1 == i { print $2 }')"
+		: > "$TMPROOT/ran"
+		tmux run-shell "$(delta_tmux_literal "printf %s ${(qq)text} > ${(qq)TMPROOT}/ran")"
+		eq "run-shell ${(qqq)text}" "$text" "$(<$TMPROOT/ran)"
+	done
+	sleep 0.5
+	eq "and none of it ran" "" "$(made from-run)"
+fi
+
+# tmux puts a session's name in for #S after the shell quoting of a command.
+print "apex, with #S in the names of a manager and a member"
+sid=$(tmux new-session -d -P -F '#{session_id}' -s 'boss##S##(>from-apex)' 'sleep 300')
+boss='boss#S#(>from-apex)'
+tmux set-option -t "$sid" @apex_role manager
+pane=$(tmux new-session -d -P -F '#{pane_id}' -s 'hand##S##(>from-apex)' 'sleep 300')
+export TMUX="$SOCK,$(tmux display-message -p '#{pid}'),0"
+APEX="$REPO/scripts/tmux-apex.sh"
+"$APEX" _register-member "$pane" "$boss" worker "" "$TMPROOT" >/dev/null 2>&1
+TMUX_PANE=$pane APEX_QUIET_SECS=1 "$APEX" event clear >/dev/null 2>&1
+idle() { grep -rqs '"settled_seq"' "$XDG_CACHE_HOME/tmux-delta/apex/$boss/members" }
+wait_until idle && ok "the member's idle event is recorded" \
+	|| bad "the member's idle event is recorded" "$(cat "$XDG_CACHE_HOME/tmux-delta/apex/$boss/run-shell.log" 2>&1)"
+"$APEX" watch "$boss" >/dev/null 2>&1
+out=$("$APEX" watch --status "$boss" 2>&1)
+[[ $out == *"watch: running"* ]] && ok "the watcher starts for that manager" || bad "the watcher starts for that manager" "$out"
+"$APEX" watch --stop "$boss" >/dev/null 2>&1
+unset TMUX
+sleep 1
+eq "and no name ran" "" "$(made from-apex)"
 
 # A new call that hands tmux a folder or a name has to go through it.
 eq "every -c and -s with a variable is escaped" "" "$(cd "$REPO" && grep -nE '(new-session|new-window|split-window|rename-session)[^|]* -[cs] "\$|^[[:space:]]*-c "\$' scripts/*.sh scripts/lib/*.sh | grep -v delta_tmux_literal)"

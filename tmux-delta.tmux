@@ -52,14 +52,17 @@ if [[ -f "$RUN_SHELL_LOG" ]] && (( $(wc -c <"$RUN_SHELL_LOG") > 1000000 )); then
 fi
 
 # quiet <script> [args] — the run-shell command for one of scripts/. The args
-# are sh, as written.
+# are sh, as written. In a hook it goes through delta_sh_quote once more.
 quiet() {
-  delta_quiet "$RUN_SHELL_LOG" "$1" "$(delta_tmux_literal "$(printf %q "${SCRIPTS}/$1")")${2:+ $2}"
+  delta_quiet "$RUN_SHELL_LOG" "$1" "$(delta_tmux_literal "$(delta_sh_quote "${SCRIPTS}/$1")")${2:+ $2}"
 }
 
-hook_cmd="run-shell -b '$(quiet tmux-kube-status-refresh.sh)'; \
-run-shell -b '$(quiet tmux-git-status-refresh.sh)'; \
-run-shell -b '$(quiet tmux-pr-status-refresh.sh --current)'"
+# quiet_hook — quiet, as one argument of a hook's command.
+quiet_hook() { delta_sh_quote "$(quiet "$@")"; }
+
+hook_cmd="run-shell -b $(quiet_hook tmux-kube-status-refresh.sh); \
+run-shell -b $(quiet_hook tmux-git-status-refresh.sh); \
+run-shell -b $(quiet_hook tmux-pr-status-refresh.sh --current)"
 tmux set-hook -g after-select-pane      "$hook_cmd"
 tmux set-hook -g after-select-window    "$hook_cmd"
 # Acknowledge the notification icons when the user actually switches into the
@@ -68,7 +71,7 @@ tmux set-hook -g after-select-window    "$hook_cmd"
 # changes via the agent's own hooks (which refresh their own session) and
 # because a concurrent --all would race --ack and could write back the
 # attention glyph it just cleared.
-tmux set-hook -g client-session-changed "run-shell -b '$(quiet agent-icons-refresh.sh '--ack #{q:session_name}')'; $hook_cmd"
+tmux set-hook -g client-session-changed "run-shell -b $(quiet_hook agent-icons-refresh.sh '--ack #{q:session_name}'); $hook_cmd"
 
 # tmux's default Ctrl+click on a status pill swaps windows between sessions,
 # which silently exchanges two sessions' contents. Never wanted here.
@@ -127,11 +130,11 @@ if [[ "$(tmux show-option -gqv @tmux_delta_keys 2>/dev/null)" == on ]]; then
   cwd="-c '#{pane_current_path}'"
   _delta_keybind session_prev M-y "switch-client -p"
   _delta_keybind session_next M-o "switch-client -n"
-  _delta_keybind session_home M-g "new-session -A -c '$(delta_tmux_literal "$HOME")' -s home"
-  # Ask first when the active pane's worktree has uncommitted changes.
-  # The shell asks tmux for the path itself: written into the command by a
-  # format, even #{q:}, a folder name with a newline would run as a second line.
-  _delta_keybind session_kill M-d "if-shell \"git -C \\\"\\\$(tmux display-message -p -t #{pane_id} '##{pane_current_path}')\\\" status --porcelain 2>/dev/null | grep -q .\" \"confirm-before -p 'Uncommitted changes, kill session? (y/n)' kill-session\" kill-session"
+  _delta_keybind session_home M-g "new-session -A -c $(delta_sh_quote "$(delta_tmux_literal "$HOME")") -s home"
+  # Ask first, unless the script can tell that the active pane's worktree has
+  # nothing to lose. It is found through TMUX_DELTA_SCRIPTS and gets the pane,
+  # not its path: no path has to be quoted here, for tmux or for the shell.
+  _delta_keybind session_kill M-d "if-shell 'sh \"\$TMUX_DELTA_SCRIPTS/tmux-safe-to-kill.sh\" #{pane_id}' kill-session \"confirm-before -p 'Uncommitted changes (or could not check), kill session? (y/n)' kill-session\""
   # Alt+x: remove the session and, for a linked worktree, the worktree
   # and its branch, as ctrl-x does in the picker (a root repo is deleted too,
   # once it has no worktrees). The session and path travel as options, see
@@ -377,8 +380,8 @@ tmux run-shell -b "$(quiet tmux-pr-status-bg.sh)"
 # never carries them) and self-heals ones left pointing at a relocated clone
 # or a stale verb. Upsert-by-marker makes it a no-op once wired, so it's safe
 # to call on every load; backgrounded so a slow/missing jq never blocks
-# startup. Output goes to a log, not the terminal, since a background
-# run-shell has no attached output.
+# startup. Output goes to a log: run-shell would
+# show it over a pane.
 #
 # Sources ~/.zshrc (non-interactively) first so `command -v pi/opencode/codex`
 # sees the same PATH your login shell has (pnpm/asdf/etc. bin dirs are
@@ -390,5 +393,6 @@ tmux run-shell -b "$(quiet tmux-pr-status-bg.sh)"
 # job-control monitor mode, prompt/gitstatus init), which error under
 # run-shell's tty-less background execution.
 mkdir -p "$CACHE_DIR"
+install_cmd="source ~/.zshrc >/dev/null 2>&1; $(delta_sh_quote "${SCRIPTS}/install-agent-hooks.sh")"
 tmux run-shell -b "$(delta_quiet "$RUN_SHELL_LOG" install-agent-hooks.sh \
-  "$(delta_tmux_literal "zsh -c 'source ~/.zshrc >/dev/null 2>&1; \"${SCRIPTS}/install-agent-hooks.sh\"' >'${CACHE_DIR}/install-agent-hooks.log' 2>&1")")"
+  "$(delta_tmux_literal "zsh -c $(delta_sh_quote "$install_cmd") >$(delta_sh_quote "${CACHE_DIR}/install-agent-hooks.log") 2>&1")")"

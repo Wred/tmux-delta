@@ -13,10 +13,13 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   quote the latter when no watcher is running. If you copied the TPM line from
   `examples/tmux.conf`, copy it again.
 - **Security: a folder or branch name is no longer run as a command.** It could
-  happen when tmux-delta made a session for it, and again when you switched to
-  that session, and a branch from somebody else could carry such a name. Names
-  and paths holding `#` now arrive unchanged, too. Alt+d (`session_kill`) had a
-  similar hole with unusual folder names. Update, then reload tmux.
+  happen when tmux-delta made a session for it, when you switched to that
+  session, and again through apex's timers after an agent's turn. A branch from
+  somebody else could carry such a name. Names and paths holding `#` now arrive
+  unchanged, too. Update, then reload tmux.
+- Alt+d (`session_kill`) now kills without asking only when it can tell that
+  nothing uncommitted is lost. It killed a session with changes when `git status`
+  failed, and an unusual folder name could run as a command there.
 - **A repo with a space in its path now works, in the picker, `gwt`, the pills and
   apex.** The path was cut at the space, so another folder of that shorter name
   was taken for it: removing a worktree row offered to delete that repo, `gwtrm`

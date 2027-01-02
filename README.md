@@ -216,8 +216,8 @@ a manual clone elsewhere, doesn't matter). It's safe to re-run — a moved clone
 or a stale wiring self-heals rather than duplicating — and it never touches
 config it doesn't own (e.g. other hooks already in your Claude Code settings,
 or an unrelated `notify` line in `config.toml`). Its output goes to
-`~/.cache/tmux-delta/install-agent-hooks.log`, not the terminal, since a
-backgrounded `run-shell` has nothing to print to.
+`~/.cache/tmux-delta/install-agent-hooks.log`, not the terminal, since
+`run-shell` would show it over a pane.
 
 For Claude Code specifically, this means `claude-plugin/`, a self-referencing
 plugin marketplace shipped inside this repo (see issue #73) — not a
@@ -637,7 +637,7 @@ the preset binds a key you already bound, the preset wins.
 |-----|-----|-----|
 | `session_prev` / `session_next` | `M-y` / `M-o` | Previous / next session |
 | `session_home` | `M-g` | Create or attach a `home` session in `~` |
-| `session_kill` | `M-d` | Kill the session (asks first if the pane's worktree has uncommitted changes) |
+| `session_kill` | `M-d` | Kill the session (asks first, unless the pane's folder is a clean worktree or no repository) |
 | `session_delete` | `M-x` | Delete the session you are in, exactly as `ctrl-x` does in the picker. A linked worktree is removed with its branch and session; a root repo is deleted with its folder; any other session is killed. Each shows uncommitted changes (and, for a root repo, commits that are on no remote) and asks `y/N` first. A root repo that still has linked worktrees is refused, since their git data lives in its `.git`. Deleting a root repo never runs unattended (no tty or `TMUX_DELTA_ASSUME_YES`). |
 | `window_new` | `C-y` | New window in the pane's directory |
 | `window_prev` / `window_next` | `M-u` / `M-i` | Previous / next window, no wrap |
@@ -1026,7 +1026,9 @@ What the poller prints goes to `watch.log` beside the manager's apex state, and
 print into a pane: `tmux run-shell` shows a command's output, and its failure, by
 opening view mode over one, where it takes the keys meant for the agent. So every
 `run-shell` call goes through `scripts/lib/run-shell.sh`, which sends both to a
-log; the status-bar refreshers' is `~/.cache/tmux-delta/run-shell.log`.
+log. The status-bar refreshers' is `~/.cache/tmux-delta/run-shell.log`. Each
+manager has its own `run-shell.log` beside `watch.log`, for apex's timers: look
+there when a finished turn or a paired review's relay seems to be missing.
 
 `watch` returns as soon as the poller is up; the blocking loop is `watch
 --daemon`, which is what `run-shell` invokes. That split matters because `watch`

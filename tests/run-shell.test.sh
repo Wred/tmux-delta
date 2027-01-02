@@ -95,6 +95,15 @@ sleep 0.5
 eq "and puts no pane into view mode" "" "$(shown)"
 contains "watch --status says why" "failed with status 137" "$("$APEX" watch --status m 2>&1)"
 
+# ── a watcher that is stopped ────────────────────────────────────────
+print "watcher that is stopped"
+"$APEX" watch m >/dev/null 2>&1
+wait_for "watch: running (pid $(cat "$DIR/watch.pid"))" "$DIR/watch.log"
+"$APEX" watch --stop m >/dev/null 2>&1
+wait_for "watch: stopped" "$DIR/watch.log" && ok "the log says so" || bad "the log says so" "$(cat "$DIR/watch.log")"
+eq "once" 1 "$(grep -c 'watch: stopped' "$DIR/watch.log")"
+contains "and it is the last line --status quotes" "watch: stopped" "$("$APEX" watch --status m 2>&1 | tail -n 1)"
+
 # ── a watcher that cannot start ──────────────────────────────────────
 print "watcher that cannot start"
 rm -f "${DIR:?}/watch.pid"
@@ -155,6 +164,33 @@ sleep 0.5
 [[ -e $TMPROOT/ran ]] && ok "an unwritable log does not stop the command" \
 	|| bad "an unwritable log does not stop the command" "not run"
 eq "nor open view mode" "" "$(shown)"
+
+# ── a home folder that needs quoting ─────────────────────────────────
+# printf %q writes such a path as $'…' in the C locale, which dash does not
+# read, and a single quote ended the hook's argument (round 1 of PR #176).
+print "a home folder with a quote and a letter outside ASCII, in the C locale"
+tmux kill-server 2>/dev/null
+sleep 1.5
+odd="$TMPROOT/o'brien jör"
+mkdir -p "$odd"
+cp -R "$PLUGIN" "$odd/plugin"
+(
+	export LC_ALL=C HOME="$odd" XDG_CACHE_HOME="$odd/cache"
+	unset TMUX TMUX_PANE
+	tmux -f /dev/null new-session -d -s m -x 120 -y 30 'sleep 300'
+	"$odd/plugin/tmux-delta.tmux" >/dev/null 2>&1
+	tmux split-window -t m: 'sleep 300'
+	tmux select-pane -t m:.0
+)
+LOG="$odd/cache/tmux-delta/run-shell.log"
+for s in agent-icons-refresh.sh tmux-pr-status-bg.sh install-agent-hooks.sh tmux-git-status-refresh.sh; do
+	wait_for "$s failed with status 7" "$LOG" && ok "$s runs and is logged" \
+		|| bad "$s runs and is logged" "$(cat "$LOG" 2>&1)"
+done
+[[ -f $odd/cache/tmux-delta/install-agent-hooks.log ]] && ok "the installer's own log is there" \
+	|| bad "the installer's own log is there" "missing"
+sleep 0.5
+eq "no pane is in view mode" "" "$(shown)"
 
 # ── every call site ──────────────────────────────────────────────────
 # A new run-shell has to go through delta_quiet. The popup in apex-confirm.sh

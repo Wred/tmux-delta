@@ -4315,7 +4315,7 @@ _pair_defer_schedule() {
 	local _PAIR_DEFER_SECS _PAIR_DEFER_MAX _PAIR_DEFER_TICKS _PAIR_DEFER_RETRIES
 	_pair_defer_knobs
 	tmux run-shell -b -d "$_PAIR_DEFER_SECS" "$(_apex_quiet "$manager" _pair-defer-check \
-		"${(q)SELF} _pair-defer-check ${(q)member} ${(q)manager} ${attempt}")" 2>/dev/null || true
+		"${(q-)SELF} _pair-defer-check ${(q-)member} ${(q-)manager} ${attempt}")" 2>/dev/null || true
 }
 
 # _pair_defer_clear <manager> <member> — drop the record from every half.
@@ -5620,7 +5620,7 @@ _cmd_event() {
 			# on nothing has nothing to confirm: skip it rather than arm it
 			# blank and rely on _cmd_settle's comparisons falling through.
 			[[ -n $seq ]] && tmux run-shell -b -d "$APEX_QUIET_SECS" "$(_apex_quiet "$manager" _settle \
-				"${(q)SELF} _settle ${(q)session} ${(q)manager} ${seq}")" 2>/dev/null
+				"${(q-)SELF} _settle ${(q-)session} ${(q-)manager} ${seq}")" 2>/dev/null
 			;;
 	esac
 }
@@ -5671,7 +5671,7 @@ _cmd_settle() {
 		fi
 		apex_member_merge "$manager" "$session" '{"settled_seq":""}'
 		tmux run-shell -b -d "$APEX_QUIET_SECS" "$(_apex_quiet "$manager" _settle \
-			"${(q)SELF} _settle ${(q)session} ${(q)manager} ${seq} ${attempt}")" 2>/dev/null || true
+			"${(q-)SELF} _settle ${(q-)session} ${(q-)manager} ${seq} ${attempt}")" 2>/dev/null || true
 		return 0
 	fi
 	if (( drc )); then return 0; fi
@@ -8574,11 +8574,12 @@ _apex_watch_start() {
 APEX_WATCH_BOX_GRACE=${(q)APEX_WATCH_BOX_GRACE} \
 APEX_WATCH_RENUDGE=${(q)APEX_WATCH_RENUDGE} \
 APEX_POLITE_STALE=${(q)APEX_POLITE_STALE} \
-${(q)SELF} watch --daemon ${(q)manager}")")" 2>/dev/null
+${(q-)SELF} watch --daemon ${(q-)manager}")")" 2>/dev/null
 }
 
 # _apex_quiet <manager> <label> <command> — delta_quiet for the apex timers.
 # The command names sessions, so none of it is a format.
+# Its words are quoted with (q-): (q) can give $'…', which sh does not know.
 _apex_quiet() { delta_quiet "$(apex_dir "$1")/run-shell.log" "$2" "$(delta_tmux_literal "$3")"; }
 
 # What the watcher printed when it started or stopped: tmux has nowhere to show
@@ -8737,7 +8738,9 @@ _cmd_watch() {
 
 	# Only remove the pidfile if it is still ours; a successor that claimed it
 	# after us must not be unlinked on our way out.
-	trap 'if [[ $(cat "$pidfile" 2>/dev/null) == $$ ]]; then rm -f "$pidfile"; fi; exit 0' EXIT INT TERM
+	# The line says in the log that this one ended in an orderly way. The pidfile
+	# may be gone by now: `watch --stop` removes it.
+	trap 'trap - EXIT; if [[ $(cat "$pidfile" 2>/dev/null) == $$ ]]; then rm -f "$pidfile"; fi; print -r -- "$(date +%FT%T) watch: stopped (pid $$)"; exit 0' EXIT INT TERM
 
 	# For the log: what comes after this line is this watcher's.
 	print -r -- "$(date +%FT%T) watch: running (pid $$) for $manager"
