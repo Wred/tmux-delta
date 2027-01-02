@@ -33,7 +33,6 @@ delta_session_label() {
 
 	# By id: tmux reads a name that ends in `;` as two commands.
 	local id
-	id=$(delta_session_id "$session_name") || id=$session_name
-	# The label too: a `;` that ends it is kept only as `\;`.
-	tmux set-option -t "$id" @session_label "${short_label/%;/\\;}" 2>/dev/null
+	id=$(delta_session_id "$session_name") || id=$(delta_tmux_arg "$session_name")
+	tmux set-option -t "$id" @session_label "$(delta_tmux_arg "$(delta_tmux_text "$short_label")")" 2>/dev/null
 }

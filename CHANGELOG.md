@@ -54,6 +54,28 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - The picker no longer acts on another folder when a path ends in a space, and
   finds a worktree whose branch is being rebased or bisected.
 - A repo path that contains `#[` gets the apex settings popup like any other.
+- **Security: a title, a label or a branch name from somebody else is only text now.**
+  The title of an issue or a PR could add rows to the picker's lists that open
+  something else. Through the pills, a title, an author or a branch could send
+  control sequences to your terminal. `gh` took a PR's branch that begins with a dash
+  for an option. And the commands that apex gives the manager did not quote the
+  member's name.
+- **A PR whose branch is named like a number is no longer taken for the PR with that
+  number.** A review of it, or opening it in the browser, went to the other one. When
+  a branch has more than one PR and no single open one, the picker now says so.
+- `tmux-apex.sh spawn --review-pr` refuses a PR from a fork for now, and says so.
+- In apex, the pills and messages to an agent, a `;` at the end of a name or a text
+  no longer ends the tmux command early. For a branch named like that,
+  `tmux-apex.sh spawn` reported an agent and started none.
+- A user and password in a remote's URL no longer become part of a file name in
+  `~/.cache/tmux-git-service/`. If you use such URLs, look there for files from before
+  and delete them.
+- If tmux's `default-shell` is fish: its config is no longer read on the way to an
+  agent's pane, which starts with `direnv` and `zsh`. Set what the agent needs in
+  `~/.zshenv` or `.envrc`.
+- One title with a backslash in it no longer empties the picker's Issues or PRs tab.
+- The pills show titles, names and the kube context as they are written: `#[...]` in
+  one changed the colours of the status line, and a `;` at the end was lost.
 - An apex answer stored earlier from a repo with a space in its path may still
   sit under the key of the repo at the cut-off path, and count there. To remove
   it, run `tmux-apex.sh authority --revoke` in that other repo.

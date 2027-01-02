@@ -25,7 +25,7 @@ delta_new_session() {
 	delta_sid=${id:-$1}
 	[[ $out != *' '* ]] || delta_pane=${out#* }
 	# With no id, set-option would mark whichever session is current.
-	[[ -z $id ]] || tmux set-option -t "$id" @delta_session_dir "${2:A}" || true
+	[[ -z $id ]] || tmux set-option -t "$id" @delta_session_dir "$(delta_tmux_arg "${2:A}")" || true
 }
 
 # delta_session_name <dir> — what tmux calls the session of this folder: it takes
