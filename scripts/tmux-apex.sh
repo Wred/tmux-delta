@@ -3471,6 +3471,10 @@ _record_agent_session() {
 # opencode older than 2) gets nothing: 4. Typed text could land in its permission
 # dialog, where Enter allows the command.
 _OPENCODE_UNLOADED="the opencode there has not loaded tmux-delta's plugin (it may still be starting; otherwise see 'tmux-apex.sh doctor')"
+# Its plugin runs, and leaves messages unread while it is not sure whose conversation
+# it shows (extensions/opencode/tmux-status.js).
+_OPENCODE_NO_CHAT="the opencode there has no conversation of its own (none was opened yet, or another pane has the one it shows)"
+_pane_has_chat() { [[ -n $(tmux show-option -p -t "$1" -qv @opencode_session 2>/dev/null) ]]; }
 _NATIVE_INBOX="" # set by _send_native: the message was stored, not handed to the agent
 _send_native() {
 	local agent="$1" wt="$2" text="$3" manager="${4:-}" target="${5:-}" from="${6:-}" id rc
@@ -3887,7 +3891,10 @@ _cmd_send() {
 		 + (if $spliced != "" then {spliced_onto:$spliced} else {} end)
 		 + (if $unconf != "" then {unconfirmed:true} else {} end)')"
 
-	if [[ $_DELIVER_VIA == inbox:* ]]; then
+	if [[ $_DELIVER_VIA == *opencode ]] && ! _pane_has_chat "$(_agent_pane "$target")"; then
+		print -r -- "Stored in $target's inbox, but NOT DELIVERED: $_OPENCODE_NO_CHAT."
+		print "It arrives once a conversation is started or opened there; do not send it again."
+	elif [[ $_DELIVER_VIA == inbox:* ]]; then
 		print "Stored in $target's inbox (${_DELIVER_VIA}); its extension injects it in-process. Not yet confirmed read."
 		[[ $_DELIVER_VIA == *claude ]] && ! _claude_waiter "$(_agent_pane "$target")" >/dev/null \
 			&& print "NOTE: nothing in its pane is waiting for messages right now; it reads this when its next turn starts or ends."
@@ -8315,11 +8322,17 @@ _apex_watch_tick() {
 		return 0
 	fi
 
-	local pane
+	local pane opencode=0
 	pane=$(_agent_pane "$manager")
+	_pane_runs_opencode "$pane" "$(jq -r '.agent // empty' "$(apex_file "$manager")" 2>/dev/null)" && opencode=1
 	# The manager's extension pulls `pending` itself; typing would only
 	# interrupt the human (issue #78).
 	if _pane_native_delivery "$pane"; then
+		if (( opencode )) && ! _pane_has_chat "$pane"; then
+			_apex_watch_blocked "$manager" "$sig" "$now" "$_OPENCODE_NO_CHAT"
+			print -r -- "the opencode of $manager has no conversation of its own; not delivered"
+			return 0
+		fi
 		_apex_watch_unblocked "$manager"
 		print -r -- "$manager takes delivery in-process; not typing"
 		return 0
@@ -8329,7 +8342,7 @@ _apex_watch_tick() {
 		return 0
 	fi
 	# In its permission dialog Enter would allow the command.
-	if _pane_runs_opencode "$pane" "$(jq -r '.agent // empty' "$(apex_file "$manager")" 2>/dev/null)"; then
+	if (( opencode )); then
 		_apex_watch_blocked "$manager" "$sig" "$now" "$_OPENCODE_UNLOADED"
 		print -r -- "the opencode of $manager has not loaded the plugin; not typing"
 		return 0
@@ -8891,17 +8904,21 @@ _opencode_too_old() {
 # nothing about that: opencode 1.x has no such plugins, and 2.x may fail to load one.
 # Only the plugin itself can tell, by what it sets on the pane it runs in.
 _opencode_plugin_report() {
-	local v pane cmd pid
-	local -a with=() without=()
+	local v pane cmd pid role chat
+	local -a with=() without=() idle=()
 	if v=$(_opencode_too_old); then
 		print -r -- "opencode plugin: opencode $v is NOT SUPPORTED, tmux-delta needs 2.x. fix: opencode upgrade"
 		return
 	fi
-	while IFS=$'\t' read -r pane cmd pid; do
+	while IFS='|' read -r pane cmd pid role chat; do
 		[[ $cmd == opencode ]] || continue
-		if [[ $pid == <-> ]] && kill -0 "$pid" 2>/dev/null; then with+=($pane); else without+=($pane); fi
-	done < <(tmux list-panes -a -F $'#{pane_id}\t#{pane_current_command}\t#{@apex_native_delivery}' 2>/dev/null)
+		if [[ $pid != <-> ]] || ! kill -0 "$pid" 2>/dev/null; then without+=($pane); continue; fi
+		with+=($pane)
+		[[ -z $role || -n $chat ]] || idle+=($pane)
+	done < <(tmux list-panes -a -F '#{pane_id}|#{pane_current_command}|#{@apex_native_delivery}|#{@apex_role}|#{@opencode_session}' 2>/dev/null)
 	(( ! ${#with} )) || print -r -- "opencode plugin: loaded in ${(j:, :)with}."
+	(( ! ${#idle} )) || print -r -- "opencode plugin: NO CONVERSATION in ${(j:, :)idle}, so apex messages stay unread there.
+  None was opened yet, or another pane has the one it shows. fix: start or open one there."
 	if (( ${#without} )); then
 		print -r -- "opencode plugin: NOT LOADED in ${(j:, :)without}. Apex cannot reach an opencode without it.
   fix: $(_apex_repo_root_hint)/scripts/install-agent-hooks.sh, then restart opencode there.
@@ -8948,6 +8965,10 @@ _cmd_doctor() {
 			[[ -z $mgr_rec ]] || oc_pane=$(_agent_pane "$mgr_rec") || oc_pane=""
 			if [[ -n $oc_pane ]] && _pane_native_delivery "$oc_pane"; then
 				why=""
+				if ! _pane_has_chat "$oc_pane"; then
+					why="In $oc_pane, $_OPENCODE_NO_CHAT."
+					fix="start or open a conversation there, or run '${SELF} init' in the one that is to manage."
+				fi
 			elif oc_v=$(_opencode_too_old); then
 				why="tmux-delta supports opencode 2.x only, and this is $oc_v."
 				fix="opencode upgrade"

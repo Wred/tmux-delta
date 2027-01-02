@@ -47,6 +47,7 @@ case "$1" in
 		case "$*" in
 			*@apex_native_delivery*) print -r -- "${NATIVE_PID:-}" ;;
 			*@apex_waiter*)          print -r -- "${WAITER_PID:-}" ;;
+			*@opencode_session*)     print -r -- "${CHAT-ses_1}" ;;
 			*@apex_session*)         print -r -- mgr ;;
 			*"-t %5 "*@apex_role*)   print -r -- worker ;;
 			*@apex_role*)            print -r -- manager ;;
@@ -142,6 +143,13 @@ eq "an advertising opencode member gets the message in its inbox" "[apex from:mg
 eq "…never typed" "" "$(keys)"
 eq "…and never sent through opencode run" "" "$(run_log)"
 contains "…and the channel is the inbox" "inbox: opencode" "$out"
+
+# Its plugin leaves the inbox unread while the pane has no conversation of its own.
+reset opencode
+out=$(CHAT= _cmd_send "$M" "hello" 2>&1)
+contains "send says that it is not delivered to a pane without a conversation" "NOT DELIVERED: the opencode there has no conversation of its own" "$out"
+contains "…and that it is not to be repeated" "do not send it again" "$out"
+eq "…as it is stored" "[apex from:mgr] hello" "$(jq -r .text "$INBOX")"
 
 # Its plugin is not loaded. Typed text could answer a permission dialog there, and
 # `opencode run` is not for a conversation that a TUI has open.

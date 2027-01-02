@@ -301,7 +301,9 @@ opencode member's messages go to its inbox instead of its pane and are injected
 from there; `tmux-apex.sh check --peek <member>` shows what it has not read yet.
 If `send` says that an opencode there has not loaded tmux-delta's plugin, the message was
 not delivered: right after a start, send it again a little later, otherwise run
-`tmux-apex.sh doctor`, which says what to do.
+`tmux-apex.sh doctor`, which says what to do. If it says NOT DELIVERED because the
+opencode there has no conversation of its own, the message is stored: do not send it
+again, have one started or opened in that pane.
 
 `tmux-apex.sh watch` returns as soon as the poller is up, so it is safe to run
 in a tool call. Never run `watch --daemon` yourself — that is the blocking loop

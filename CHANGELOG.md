@@ -15,7 +15,8 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   never starts.
 - `send` to an opencode whose plugin is not loaded fails and says so, and nothing is
   typed there. `tmux-apex.sh doctor` names the panes where it is loaded and where it is
-  not, and both doctors say when opencode is too old.
+  not, and both doctors say when opencode is too old. `send` and `tmux-apex.sh doctor`
+  also say when a pane has no conversation of its own, and so leaves its messages unread.
 - **The installer offers to set the Nerd Font in your terminals.** It asks which you
   use, shows each change before it makes it, backs up the file and prints how to
   undo it. Where a terminal has no safe way to set it, it prints the line to add.

@@ -22,17 +22,34 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/extensions" "$T/scripts" "$T/bin"
 cp -R "$ROOT/extensions/opencode" "$T/extensions/"
 
-# tmux: a pane's identity from $LOG/ident.<pane>
-# ("session<TAB>pane<TAB>role<TAB>manager<TAB>wake<TAB>agent pane"), what the panes
-# advertise from $LOG/panes, the rest logged.
+# tmux: what it has for a pane is in $LOG/panes/<pane>/<name>, one file for each, and a
+# format is filled in from those. Settings are logged too. With $LOG/slow it answers
+# late, with what was so before.
 cat > "$T/bin/tmux" <<'STUB'
 #!/usr/bin/env zsh
-case "$1" in
-	display-message) cat "$LOG/ident.$4" 2>/dev/null ;;
-	list-panes) cat "$LOG/panes" 2>/dev/null ;;
-	*) print -r -- "$*" >> "$LOG/tmux" ;;
-esac
-exit 0
+setopt extendedglob
+fill() {
+	local out=$2 name
+	while [[ $out == (#b)*'#{'([^\}]##)'}'* ]]; do
+		name=$match[1]; out=${out/"#{$name}"/"$(cat $LOG/panes/$1/$name 2>/dev/null)"}
+	done
+	print -r -- "$out"
+}
+local -a cmd=()
+out=$(for a in "$@" ";"; do
+	[[ $a == ";" ]] || { cmd+=("$a"); continue }
+	case $cmd[1] in
+		display-message) fill $cmd[4] $cmd[5] ;;
+		list-panes) for p in $LOG/panes/*(N:t); do fill $p $cmd[4]; done ;;
+		*)
+			print -r -- "$cmd" >> $LOG/tmux
+			f=$LOG/panes/$cmd[4]/$cmd[5]
+			[[ $cmd[2] == -pu ]] && rm -f $f || print -rn -- "$cmd[6]" > $f ;;
+	esac
+	cmd=()
+done)
+[[ -e $LOG/slow && $1 == display-message ]] && sleep 0.5
+print -r -- "$out"
 STUB
 # pending: prints $LOG/pending (unconsumed). check: prints the member's inbox stub and
 # empties it, like the real one marks handled.
@@ -95,8 +112,17 @@ const event = (text) => {
 	appendFileSync(join(LOG, "pending"), `[apex] ${text}\n`);
 	writeFileSync(join(root, "members", `m${++line}.json`), "{}");
 };
-const MEMBER = "w\t%5\tworker\tmgr\t\t";
-const manager = (wake = "") => `mgr\t%5\tmanager\t\t${wake}\t%5`;
+// Who a pane is: session, role, manager, wake mode, and the agent pane of the session.
+const MEMBER = ["w", "worker", "mgr"];
+const manager = (wake = "") => ["mgr", "manager", "", wake, "%5"];
+const paneFile = (pane, name) => join(LOG, "panes", pane, name);
+const setPane = (pane, options) => {
+	mkdirSync(join(LOG, "panes", pane), { recursive: true });
+	for (const [name, value] of Object.entries({ pane_id: pane, ...options })) writeFileSync(paneFile(pane, name), String(value ?? ""));
+};
+const chatOf = (pane) => { try { return readFileSync(paneFile(pane, "@opencode_session"), "utf8"); } catch { return ""; } };
+// What apex has on record for a member, or for the manager.
+const record = (file, data) => writeFileSync(join(root, file), JSON.stringify(data));
 const reset = () => {
 	for (const d of [LOG, root]) rmSync(d, { recursive: true, force: true });
 	for (const d of [LOG, join(root, "inbox"), join(root, "members")]) mkdirSync(d, { recursive: true });
@@ -108,10 +134,19 @@ class Service {
 	messages = [];
 	environments = {};
 	failing = [];
+	away = false;
+	gone = new Set();
+	created = {};
 	tuis = new Set();
 	// Every TUI gets the events of every session.
 	emit(type, data) { for (const t of this.tuis) t.receive({ type, data }); }
+	get(sessionID) {
+		if (this.away) throw Object.assign(new Error("away"), { name: "ClientError", reason: "Transport" });
+		if (this.gone.has(sessionID)) throw Object.assign(new Error("gone"), { name: "SessionNotFoundError" });
+		return { id: sessionID };
+	}
 	accept(kind, req) {
+		this.get(req.sessionID);
 		const failure = this.failing.shift();
 		if (failure) throw Object.assign(new Error("refused"), failure);
 		const had = this.taken.get(req.id);
@@ -124,18 +159,22 @@ class Service {
 }
 
 // start(ident) → a live plugin in the TUI of a pane, showing the home screen.
-async function start(ident, { service = new Service(), pane = "%5", keep = false } = {}) {
+// `options` is what tmux has for the pane already. With `hook: false` the input hook is
+// missing, which is not a documented one.
+async function start(ident, { service = new Service(), pane = "%5", keep = false, fresh = !service.tuis.size, options = {}, hook = true } = {}) {
 	if (!keep) {
-		if (!service.tuis.size) reset();
+		if (fresh) reset();
 		delete globalThis[Symbol.for("tmux-delta.opencode")];
+		const [session_name, role, manages, wake, agent] = ident;
+		setPane(pane, { session_name, "@apex_role": role, "@apex_session": manages, "@apex_wake_mode": wake, "@agent_pane": agent, ...options });
 	}
-	writeFileSync(join(LOG, `ident.${pane}`), ident);
 	process.env.TMUX_PANE = pane;
 	const t = { service, route: { type: "home" }, parents: {}, status: {}, permissions: {}, forms: {}, input: "", handlers: new Set() };
 	t.receive = (details) => { for (const h of t.handlers) h({ details }); };
 	const rootOf = (id) => (t.parents[id] ? rootOf(t.parents[id]) : id);
 	const session = {
 		root: rootOf,
+		get: (id) => ({ id, time: { created: service.created[id] ?? 1 } }),
 		family: (id) => [id, ...Object.keys(t.parents).filter((c) => rootOf(c) === id)],
 		status: (id) => t.status[id] ?? "idle",
 		permission: { list: (id) => t.permissions[id] },
@@ -147,19 +186,36 @@ async function start(ident, { service = new Service(), pane = "%5", keep = false
 		client: { session: {
 			prompt: async (req) => service.accept("user", req),
 			synthetic: async (req) => service.accept("synthetic", req),
+			get: async ({ sessionID }) => service.get(sessionID),
 			environment: async (req) => { service.environments[req.sessionID] = req.variables; },
 		} },
 		renderer: { root: { getChildren: () => [{ getChildren: () => [{ get plainText() { return t.input; }, cursorOffset: 0 }] }] } },
 	};
+	const keys = new Set();
+	if (hook) Object.assign(ctx.renderer, { prependInputHandler: (h) => keys.add(h), removeInputHandler: (h) => keys.delete(h) });
 	service.tuis.add(t);
 	t.show = (sessionID) => { t.route = { type: "session", sessionID }; };
-	// What the human types here, which the service reports to every TUI.
-	t.type = (sessionID, text = "hi") => { t.show(sessionID); service.emit("session.inbox.enqueued", { sessionID, inboxID: `msg_h${++line}`, item: { type: "user", payload: { text } } }); };
+	// What the human types here, which the service reports to every TUI. The handlers get
+	// the input before the box does.
+	t.key = (k) => { for (const h of keys) assert.equal(h(k), false); };
+	t.type = (sessionID, text = "hi") => {
+		t.show(sessionID);
+		t.input = text;
+		t.key("\r");
+		t.input = "";
+		service.emit("session.inbox.enqueued", { sessionID, inboxID: `msg_h${++line}`, item: { type: "user", payload: { text } } });
+	};
 	t.run = (sessionID) => { t.status[sessionID] = "running"; service.emit("session.execution.started", { sessionID }); };
 	t.end = (sessionID) => { t.status[sessionID] = "idle"; service.emit("session.execution.succeeded", { sessionID }); };
 	t.sent = () => service.messages.map((m) => [m.sessionID, m.text]);
 	const cleanup = plugin.setup(ctx);
 	t.stop = () => { cleanup?.(); service.tuis.delete(t); };
+	// As after a kill -9: it does nothing more, and what it told tmux stays.
+	t.kill = () => {
+		const had = chatOf(pane);
+		t.stop();
+		setPane(pane, { "@opencode_session": had, "@apex_native_delivery": 999999999 });
+	};
 	t.reload = () => { cleanup(); process.env.TMUX_PANE = pane; return start(ident, { service, pane, keep: true }); };
 	return t;
 }
@@ -370,14 +426,13 @@ console.log("reloaded by opencode");
 }
 
 console.log("several TUIs on one service");
+const OTHER = ["v", "worker", "mgr"];
 {
 	const service = new Service();
 	const a = await start(MEMBER, { service });
-	const b = await start("v\t%6\tworker\tmgr\t\t", { service, pane: "%6" });
-	const panes = (a1, b1) => writeFileSync(join(LOG, "panes"), `%5\t${a1}\t${process.pid}\n%6\t${b1}\t${process.pid}\n`);
+	const b = await start(OTHER, { service, pane: "%6" });
 	a.type("ses_a");
 	b.type("ses_b");
-	panes("ses_a", "ses_b");
 	await until(() => /prompt ses_a/.test(read("notify")) && /prompt ses_b/.test(read("notify")));
 	putFor("w:%5", "[apex from:mgr] for a");
 	putFor("v:%6", "[apex from:mgr] for b");
@@ -416,10 +471,243 @@ console.log("several TUIs on one service");
 {
 	// The other pane's TUI is gone, and its options stayed.
 	const x = await start(MEMBER);
-	writeFileSync(join(LOG, "panes"), `%6\tses_left\t999999999\n%7\tses_left\t\n`);
+	setPane("%6", { "@opencode_session": "ses_left", "@apex_native_delivery": 999999999 });
+	setPane("%7", { "@opencode_session": "ses_left" });
 	x.show("ses_left");
 	await until(() => read("notify").includes("session-start ses_left"));
 	ok("the conversation of a pane that has gone can be taken", () => assert.match(read("notify"), /session-start ses_left/));
+	x.stop();
+}
+
+console.log("whose conversation it is");
+const settled = () => sleep(1500); // longer than a claim, and than a tick
+{
+	// Both hear of the message, and look, before either has claimed the conversation.
+	const service = new Service();
+	const a = await start(MEMBER, { service });
+	const b = await start(OTHER, { service, pane: "%6" });
+	a.type("ses_a");
+	b.type("ses_b");
+	await until(() => chatOf("%5") === "ses_a" && chatOf("%6") === "ses_b");
+	await settled();
+	writeFileSync(join(LOG, "slow"), "");
+	b.show("ses_c");
+	a.type("ses_c");
+	await until(() => /prompt ses_c/.test(read("notify")));
+	rmSync(join(LOG, "slow"));
+	await settled();
+	ok("a message goes by the pane it was typed in, not by who shows the conversation", () =>
+		assert.deepEqual([chatOf("%5"), chatOf("%6")], ["ses_c", "ses_b"]));
+	ok("…and only that one relinks", () => assert.equal(count("notify", /ses_c/g), 1));
+	putFor("w:%5", "[apex from:mgr] to a");
+	putFor("v:%6", "[apex from:mgr] to b");
+	await until(() => service.messages.length >= 2);
+	ok("…so each still gets its own", () =>
+		assert.deepEqual(a.sent().sort(), [["ses_b", "[apex from:mgr] to b"], ["ses_c", "[apex from:mgr] to a"]]));
+
+	// A draft is not a message, and neither is one that was typed a while ago.
+	b.show("ses_c");
+	b.input = "half a thought";
+	b.key("x");
+	a.type("ses_c");
+	await settled();
+	ok("a draft there does not count as typed", () => assert.equal(chatOf("%6"), "ses_b"));
+	a.stop();
+	b.stop();
+}
+{
+	// The same one opened in two panes at the same moment.
+	const service = new Service();
+	const b = await start(OTHER, { service, pane: "%6" });
+	const a = await start(MEMBER, { service });
+	writeFileSync(join(LOG, "slow"), "");
+	b.show("ses_same");
+	a.show("ses_same");
+	await until(() => chatOf("%5") === "ses_same" && /session-start/.test(read("notify")));
+	rmSync(join(LOG, "slow"));
+	await settled();
+	ok("of two that claim one at the same moment, the lowest pane has it", () =>
+		assert.deepEqual([chatOf("%5"), chatOf("%6")], ["ses_same", ""]));
+	ok("…and the other never relinked to it", () => assert.equal(count("notify", /session-start ses_same/g), 1));
+	putFor("v:%6", "[apex from:mgr] to b");
+	await settled();
+	ok("…which leaves its messages unread", () => { assert.equal(service.messages.length, 0); assert.doesNotMatch(read("apex"), /check --json v:%6/); });
+
+	// However it came about, two do not keep one for long.
+	setPane("%6", { "@opencode_session": "ses_same" });
+	await until(() => !chatOf("%6"), 12_000);
+	ok("a claim that is not its own is taken back", () => assert.equal(chatOf("%6"), ""));
+	a.stop();
+	b.stop();
+}
+{
+	// The member's TUI restarts while another pane, a lower one, looks on.
+	const service = new Service();
+	const watching = await start(["x", "", ""], { service, pane: "%4" });
+	let a = await start(MEMBER, { service });
+	record("members/w:%5.json", { agent_session_id: "ses_a" });
+	a.show("ses_a");
+	await until(() => chatOf("%5") === "ses_a");
+	watching.show("ses_a");
+	await settled();
+	a.stop();
+	await settled();
+	watching.type("ses_a");
+	await settled();
+	ok("a conversation that is on record for a pane is not taken while that one restarts", () => assert.equal(chatOf("%4"), ""));
+	a = await start(MEMBER, { service });
+	a.show("ses_a");
+	putFor("w:%5", "[apex from:mgr] after the restart");
+	await until(() => service.messages.length);
+	ok("…which has it again afterwards", () => {
+		assert.equal(chatOf("%5"), "ses_a");
+		assert.deepEqual(a.sent(), [["ses_a", "[apex from:mgr] after the restart"]]);
+	});
+	a.stop();
+	watching.stop();
+}
+{
+	// The same for a manager, and for one that had it before it was on record.
+	const service = new Service();
+	const watching = await start(["x", "", ""], { service, pane: "%4" });
+	watching.show("ses_m");
+	await until(() => chatOf("%4") === "ses_m");
+	setPane("%5", { session_name: "mgr", "@apex_role": "manager", "@agent_pane": "%5" });
+	record("apex.json", { agent_session: "ses_m" });
+	const m = await start(manager(), { service });
+	m.show("ses_m");
+	await until(() => chatOf("%5") === "ses_m" && !chatOf("%4"), 12_000);
+	ok("the manager on record has its conversation", () => assert.deepEqual([chatOf("%4"), chatOf("%5")], ["", "ses_m"]));
+	m.stop();
+	await settled();
+	ok("…and nobody else, when it is gone", () => assert.equal(chatOf("%4"), ""));
+	// `init` in the other pane of that session.
+	setPane("%4", { session_name: "mgr", "@apex_role": "manager", "@agent_pane": "%4" });
+	setPane("%5", { "@agent_pane": "%4" });
+	await until(() => chatOf("%4"), 12_000);
+	ok("…until it is on record for that one, which has shown it before", () => assert.equal(chatOf("%4"), "ses_m"));
+	watching.stop();
+}
+{
+	// Neither is on record: one that only looks on does not step in later.
+	const service = new Service();
+	const a = await start(MEMBER, { service });
+	const b = await start(OTHER, { service, pane: "%6" });
+	a.show("ses_a");
+	await until(() => chatOf("%5") === "ses_a");
+	b.show("ses_a");
+	await settled();
+	a.stop();
+	await settled();
+	ok("a conversation that is only shown is tried once", () => assert.equal(chatOf("%6"), ""));
+	b.type("ses_a");
+	await until(() => chatOf("%6"));
+	ok("…and is taken by writing to it", () => assert.equal(chatOf("%6"), "ses_a"));
+	b.stop();
+}
+{
+	// Typed on the home screen, so there is no conversation yet.
+	const service = new Service();
+	const x = await start(MEMBER, { service });
+	x.type("ses_old");
+	await until(() => chatOf("%5") === "ses_old");
+	const home = async (id, created) => {
+		x.route = { type: "home" };
+		x.input = "hi";
+		x.key("\r");
+		x.input = "";
+		service.created[id] = created();
+		x.show(id);
+		service.emit("session.inbox.enqueued", { sessionID: id, inboxID: `msg_h${++line}`, item: { type: "user" } });
+		await settled();
+	};
+	await home("ses_before", () => Date.now() - 5_000);
+	ok("one that was there before is not the one typed on the home screen", () => assert.equal(chatOf("%5"), "ses_old"));
+	await home("ses_new", () => Date.now());
+	ok("a new one is", () => assert.equal(chatOf("%5"), "ses_new"));
+	x.stop();
+}
+{
+	// A later opencode without the hook.
+	const x = await start(MEMBER, { hook: false });
+	x.type("ses_one");
+	await until(() => chatOf("%5") === "ses_one");
+	x.type("ses_one");
+	await until(() => count("notify", /prompt ses_one/g));
+	ok("without the input hook, the first one shown is still this pane's", () => assert.match(read("notify"), /prompt ses_one/));
+	x.type("ses_two");
+	await until(() => !chatOf("%5"), 12_000);
+	const reads = count("apex", /check/g);
+	put("[apex from:mgr] where to?");
+	await settled();
+	ok("…and when the human may have gone on in another, it has none", () => {
+		assert.equal(chatOf("%5"), "");
+		assert.equal(x.service.messages.length, 0);
+		assert.equal(count("apex", /check/g), reads);
+	});
+	x.stop();
+}
+{
+	// kill -9, and then a new one there, which shows the home screen.
+	const service = new Service();
+	let x = await start(MEMBER, { service });
+	x.show("ses_x");
+	await until(() => chatOf("%5") === "ses_x");
+	const y = await start(OTHER, { service, pane: "%6" });
+	x.kill();
+	const { length } = read("tmux");
+	x = await start(MEMBER, { service, options: { "@opencode_session": "ses_x", "@apex_native_delivery": 999999999 } });
+	await until(() => readFileSync(paneFile("%5", "@apex_native_delivery"), "utf8") === String(process.pid));
+	ok("the claim of a killed TUI goes before the next one there says that it runs", () =>
+		assert.match(read("tmux").slice(length).replace(/.* -t %6 .*\n/g, ""), /^set-option -pu -t %5 @opencode_session\nset-option -p -t %5 @apex_native_delivery/));
+	y.show("ses_x");
+	await until(() => chatOf("%6") === "ses_x");
+	ok("…so another pane can have that conversation", () => assert.equal(chatOf("%6"), "ses_x"));
+	x.stop();
+	y.stop();
+}
+
+console.log("the service is away");
+{
+	const service = new Service();
+	let x = await start(MEMBER, { service });
+	x.show("ses_user");
+	await until(() => read("notify").includes("session-start"));
+	await settled();
+	const checks = count("apex", /check/g);
+	service.away = true;
+	put("[apex from:mgr] while away");
+	await settled();
+	ok("nothing is marked as read meanwhile", () => assert.equal(count("apex", /check/g), checks));
+	x.stop();
+	service.away = false;
+	x = await start(MEMBER, { service, fresh: false });
+	x.show("ses_user");
+	await until(() => service.messages.length);
+	ok("…so a TUI that is closed then loses nothing", () => assert.deepEqual(x.sent(), [["ses_user", "[apex from:mgr] while away"]]));
+
+	service.gone.add("ses_user");
+	const before = count("apex", /check/g);
+	put("[apex from:mgr] for the next");
+	await until(() => !chatOf("%5"), 12_000);
+	ok("a conversation that was deleted is noticed before that, too", () => {
+		assert.equal(chatOf("%5"), "");
+		assert.equal(count("apex", /check/g), before);
+	});
+	x.stop();
+}
+{
+	const x = await start(manager());
+	x.show("ses_m");
+	await until(() => read("notify").includes("session-start"));
+	x.service.away = true;
+	event("session=w:%6 status=idle");
+	await until(() => read("apex").includes("pending"));
+	await settled();
+	ok("a manager's events stay pending", () => { assert.match(read("pending"), /status=idle/); assert.equal(count("notify", /poll/g), 0); });
+	x.service.away = false;
+	await until(() => x.service.messages.length);
+	ok("…and arrive once it is back", () => assert.match(x.service.messages[0]?.text, /status=idle/));
 	x.stop();
 }
 
@@ -551,7 +839,7 @@ async function managing(wake, { input = "", running = false } = {}) {
 }
 {
 	// Another agent in the manager's session.
-	const x = await start("mgr\t%5\tmanager\t\t\t%1");
+	const x = await start(["mgr", "manager", "", "", "%1"]);
 	x.show("ses_m");
 	await until(() => read("notify").includes("session-start"));
 	event("session=w:%6 status=idle");

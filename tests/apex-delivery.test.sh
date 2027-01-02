@@ -353,10 +353,10 @@ oc_root="$TMPROOT/oc"; mkdir -p "$oc_root/bin" "$oc_root/home/.config/opencode/p
 ln -s "${SCRIPTS:h}/extensions/opencode" "$oc_root/home/.config/opencode/plugins/tmux-delta"
 print -r -- '#!/bin/sh
 echo "${OC_VERSION:-opencode v2.7.0}"' > "$oc_root/bin/opencode"
-# $OC_PANES: what list-panes prints, one "<pane> <command> <pid>" per pane.
+# $OC_PANES: what list-panes prints, one "<pane> <command> <pid> <role> <conversation>" per pane.
 cat > "$oc_root/bin/tmux" <<'STUB'
 #!/usr/bin/env zsh
-[[ "$1 $*" == list-panes*apex_native_delivery* ]] && for p in "${(@s:,:)OC_PANES}"; do f=(${=p}); print -r -- "$f[1]"$'\t'"$f[2]"$'\t'"${f[3]:-}"; done
+[[ "$1 $*" == list-panes*apex_native_delivery* ]] && for p in "${(@s:,:)OC_PANES}"; do f=(${=p}); print -r -- "$f[1]|$f[2]|${f[3]:-}|${f[4]:-}|${f[5]:-}"; done
 exit 0
 STUB
 chmod +x "$oc_root/bin/"*
@@ -366,6 +366,9 @@ contains "a loaded opencode plugin" "opencode plugin: loaded in %3." "$(oc_docto
 out=$(oc_doctor OC_PANES="%3 opencode $$,%4 opencode,%5 opencode 999999999")
 contains "one that is linked but not loaded, or that has died" "NOT LOADED in %4, %5" "$out"
 contains "…next to one that is" "loaded in %3." "$out"
+out=$(oc_doctor OC_PANES="%3 opencode $$ worker ses_a,%4 opencode $$ worker,%6 opencode $$")
+contains "one of apex that has no conversation" "NO CONVERSATION in %4, so apex messages stay unread there" "$out"
+contains "…is loaded all the same" "loaded in %3, %4, %6." "$out"
 contains "with no opencode running it says that it cannot tell" "Whether it loads can only be told" "$(oc_doctor OC_PANES="%1 zsh")"
 contains "one that is not linked" "opencode plugin: NOT linked" "$(oc_doctor HOME="$TMPROOT/nohome" OC_PANES="%1 zsh")"
 # An opencode manager: whether pings reach it is what the exit status says.
@@ -375,7 +378,9 @@ case "$*" in
 	*"#S"*) print mgr ;;
 	*@apex_role*) print manager ;;
 	*@agent_pane*) print %3 ;;
-	*@apex_native_delivery*) [[ $1 == list-panes ]] && print "%3"$'\t'opencode$'\t'"$OC_PID" || print -r -- "$OC_PID" ;;
+	list-panes*@apex_native_delivery*) print -r -- "%3|opencode|$OC_PID|manager|${OC_CHAT-ses_m}" ;;
+	*@apex_native_delivery*) print -r -- "$OC_PID" ;;
+	*@opencode_session*) print -r -- "${OC_CHAT-ses_m}" ;;
 esac
 exit 0
 STUB
@@ -385,6 +390,9 @@ oc_manager() { local rc=0; PATH="$oc_root/bin:$PATH" HOME="$oc_root/home" XDG_CO
 out=$(OC_PID=$$ oc_manager)
 contains "an opencode manager with the plugin loaded is wired" "all hooks wired (opencode integration)" "$out"
 contains "…and doctor passes" "rc=0" "$out"
+out=$(OC_PID=$$ OC_CHAT= oc_manager)
+contains "one without a conversation is not" "In %3, the opencode there has no conversation of its own" "$out"
+contains "…and doctor fails" "rc=1" "$out"
 out=$(OC_PID= oc_manager)
 contains "one where it is only linked is not" "is linked, but the opencode in %3 has not loaded it" "$out"
 contains "…and doctor fails" "rc=1" "$out"

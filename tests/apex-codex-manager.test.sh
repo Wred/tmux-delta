@@ -52,7 +52,12 @@ case "$1" in
 			*'#S'*) print mgr ;;
 			'display-message -c '*) print -r -- "$*" >> "$LOG/told" ;;
 		esac ;;
-	show-option)  [[ "$*" == *@apex_role* ]] && print manager ;;
+	show-option)
+		case "$*" in
+			*@apex_role*) print manager ;;
+			*@apex_native_delivery*) print -r -- "${NATIVE:-}" ;;
+			*@opencode_session*) print -r -- "${CHAT:-}" ;;
+		esac ;;
 	send-keys)    shift; print -r -- "$*" >> "$LOG/keys" ;;
 esac
 exit 0
@@ -422,6 +427,13 @@ eq "another agent's manager is not sent to codex" 0 "$(sent)"
 eq "an opencode manager without its plugin is not typed into" 0 "$(grep -c typed: "$LOG/keys")"
 eq "…the event stays pending" 2 "$(pinged)"
 contains "…and doctor can say why" "has not loaded tmux-delta's plugin" "$(_apex_watch_state $MGR blocked_why)"
+# Its plugin runs, and leaves the events pending while the pane has no conversation.
+reset; record '{"session":"mgr","agent":"opencode","agent_session":"s"}'; screen idle
+NATIVE=$$ tick >/dev/null
+contains "one without a conversation is reported" "no conversation of its own" "$(_apex_watch_state $MGR blocked_why)"
+eq "…and not typed into" 0 "$(grep -c typed: "$LOG/keys")"
+NATIVE=$$ CHAT=s tick >/dev/null
+eq "…until it has one" "" "$(_apex_watch_state $MGR blocked_why)"
 
 print "\nwhich conversation a message for a member goes to"
 # talk <conversation> <root> <seconds> — a codex conversation in /src/wt, last used

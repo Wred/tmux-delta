@@ -19,8 +19,18 @@ in its source at tag `v2.7.0`. The notes for 1.x (issue #80) are in the git hist
 ## What to look out for
 
 - `ctx.data.listen` gets the events of **every** session, also those of other TUIs. Nothing
-  in them says in which TUI a prompt was typed, and a TUI can show any session. Hence the
-  pane option `@opencode_session`.
+  in them says in which TUI a prompt was typed, and a TUI can show any session. So a pane
+  claims its session in the pane option `@opencode_session`, and what apex has on record
+  for a pane comes before any claim (see the head of the plugin).
+- Input can be seen with `ctx.renderer.prependInputHandler`, which is not a documented API.
+  It gets every key, Return included, before the input box does, and only in the TUI where
+  it was pressed. `keyInput.on("keypress")` does not get the Return. A paste reaches neither
+  as text, but the Return after it finds it in the box. By the time of
+  `session.inbox.enqueued` the box is empty again. This tells which TUI a message came from;
+  without the hook the plugin takes no other session than the first one shown.
+- While the service is away, `client.session.get` fails at once with a `ClientError`, and
+  for a session that was deleted with `SessionNotFoundError`. It takes about 3 ms otherwise.
+  The plugin asks before it lets apex mark anything as read.
 - A TUI sends its environment to the service for each session it shows, so the one that
   looked last decides what `TMUX_PANE` the session's commands get. Subagent sessions get
   none, and so the one of the service. Hence `session.environment` at the start of a turn.

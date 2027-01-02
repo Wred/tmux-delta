@@ -400,11 +400,14 @@ the plugin; `tmux-apex.sh doctor` names the panes in which it has, and those in
 which it has not. opencode takes up a changed plugin while it runs, but one
 that was open before the plugin was linked may have to be restarted.
 
-All opencode panes share one background service. The plugin runs in each pane's TUI
-instead, so it knows its pane, and each pane has one conversation: the first it
-showed, or the last you wrote to there. A pane that shows a conversation which
-another pane already has does not take it over, and gets its messages once you
-start or open one of its own.
+All opencode panes share one background service, and any of them can show any
+conversation. Each pane has one that is its own: the first it showed, or the last
+you wrote to there. One that another pane has is not taken over by looking at it or
+writing in it. A manager's or member's conversation stays with its pane as long as
+that pane exists, also while opencode restarts there; to manage from another pane of
+that tmux session, run `tmux-apex.sh init` there. A pane without a conversation of
+its own leaves its messages unread until you start or open one there; `send` and
+`doctor` say so.
 
 **codex** — tmux-delta's entries are merged into `~/.codex/hooks.json` (entries
 running tmux-delta's scripts are replaced, anyone else's are kept). Pill:
@@ -1149,7 +1152,9 @@ is idle, by `@apex_wake_mode`. Each has an id that opencode takes only once, so 
 is sent again because no answer came does not arrive twice. Without the plugin
 nothing is delivered and nothing is typed, as typed text could answer a permission
 dialog: `send` fails and says that the plugin is not loaded, a pair relay counts as
-failed, and a manager's events stay pending, which `doctor` reports.
+failed, and a manager's events stay pending, which `doctor` reports. While the pane
+has no conversation of its own, or opencode's service does not answer, messages stay
+unread in the inbox, and events pending.
 
 This deliberately is not `/loop 1s`: a `/loop` tick spends a full manager turn
 whether or not anything happened, which is why that fallback has to be slow.
@@ -1373,7 +1378,7 @@ them when launching the agent:
 | `@apex_task` | members | `issue:42` or `pr:17` |
 | `@apex_wake_mode` | manager session or global | the manager's wake mode: `quiet` \| `polite` (default) \| `eager` |
 | `@apex_native_delivery` | agent panes (pane-scoped) | pid of an extension that takes apex delivery in-process (pi, opencode) |
-| `@opencode_session` | opencode panes (pane-scoped) | the conversation that this pane has, which no other pane's plugin takes over |
+| `@opencode_session` | opencode panes (pane-scoped) | the conversation that this pane has (see opencode in Installation step 3) |
 | `@agent_pane` | any dev-layout session | pane id of the coding-agent split |
 | `@agent_present` | agent panes (pane-scoped) | `1` once a hook has fired there |
 | `@agent_working` / `@agent_needs_attention` | agent panes + session aggregate | `1` |
