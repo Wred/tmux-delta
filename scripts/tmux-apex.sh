@@ -686,23 +686,25 @@ _codex_input() {
 #   codex_box    1 when its input box is on screen, has the keyboard and belongs to
 #                a conversation
 #   codex_starting  1 when the box is there before that (_codex_session_shown)
+#   codex_at     "<pane id> <cursor column> <cursor row>" of a box that has the
+#                keyboard, for _codex_enter
 #   codex_draft  the text in it
 #   codex_turn   the line above it that says a turn is running, "• Working (9s • esc
 #                to interrupt)". Only output that is not indented can look like it;
 #                see _codex_turn_live for that.
 _codex_look() {
 	setopt localoptions extendedglob
-	typeset -g codex_box="" codex_starting="" codex_draft="" codex_turn=""
+	typeset -g codex_box="" codex_starting="" codex_draft="" codex_turn="" codex_at=""
 	local cap cursor line REPLY
 	# In one call, so that the cursor belongs to the screen.
 	cap=$(tmux capture-pane -e -p -t "$1" \; \
-		display-message -p -t "$1" '#{cursor_flag} #{cursor_y}' 2>/dev/null) || return 0
-	cursor=${cap##*$'\n'} cap=${cap%$'\n'*}
-	case $cursor in
-		(1\ <->) cursor=$(( ${cursor#1 } + 1 )) ;;
-		(*)      cursor=0 ;;
-	esac
+		display-message -p -t "$1" '#{cursor_flag} #{cursor_y} #{cursor_x} #{pane_id}' 2>/dev/null) || return 0
+	local -a at=(${=cap##*$'\n'})
+	cap=${cap%$'\n'*}
+	cursor=0
+	[[ ${at[1]:-} != 1 || ${at[2]:-} != <-> ]] || cursor=$(( at[2] + 1 ))
 	_codex_input "$cap" $cursor || return 0
+	(( ${#at} != 4 )) || codex_at="$at[4] $at[3] $at[2]"
 	codex_draft=$(_box_join)
 	local -a lines=("${(@f)cap}")
 	# Only an empty box: one with a draft is refused anyway, and in a very narrow
@@ -726,17 +728,19 @@ _codex_look() {
 # codex 0.180 draws a live, empty box before it has one: while it starts, and while
 # it resumes or forks. Only then does it ask whether to trust the folder, to review
 # hooks or where to resume, which take single keys. Below that early box is nothing
-# but "? for shortcuts". A conversation's has its status line, "← for agents",
+# but "? for shortcuts", or "f1 for shortcuts" and the like where that key is
+# remapped. A conversation's has its status line, "← for agents",
 # "100% context left" or "tab to queue" there.
 _codex_session_shown() {
 	setopt localoptions extendedglob
 	local line REPLY below=""
 	for line in "${(@f)1}"; do
 		_strip_escapes "$line"
+		# The hint, with whatever key it is set to. By line, so that a status line
+		# without a "·" is not taken with it.
+		REPLY=${REPLY//[^·]# for shortcuts/}
 		[[ $REPLY == [[:space:]]#(───*|) ]] || below+=" $REPLY"
 	done
-	below=${below//\? for shortcuts/}
-	below=${below//⚠ <->( warning(s|)|)( · f2 to view|)/}
 	[[ $below == *[^[:space:]]* ]]
 }
 
@@ -1477,7 +1481,11 @@ _codex_paste() {
 	while [[ -n $text ]]; do
 		# One call to tmux: the idle send is not to get slower.
 		print -rn -- "${text[1,900]}" \
-			| tmux load-buffer -b $buf - \; paste-buffer -p -d -b $buf -t "$1" || return 1
+			| tmux load-buffer -b $buf - \; paste-buffer -p -d -b $buf -t "$1" || {
+			# -d has not run, as when the pane is gone.
+			tmux delete-buffer -b $buf 2>/dev/null
+			return 1
+		}
 		text=${text[901,-1]}
 	done
 }
@@ -1488,6 +1496,45 @@ _pane_type() {
 		_codex_paste "$1" "$2"
 	else
 		tmux send-keys -t "$1" -l -- "$2"
+	fi
+}
+
+# _codex_enter <pane> — Enter, only while the cursor is visible and where the last
+# look saw it (codex_at). tmux checks that and sends the key in one go, so nothing
+# comes between. codex 0.180 hides the cursor at its questions at the start and at
+# approvals, and puts it elsewhere in a form's text field, so this also holds for a
+# screen that passed as a box. 0 sent, 1 tmux failed, 2 not sent.
+#
+# A running turn's redraws hide the cursor for an instant, so a refused Enter is
+# tried again after a new look, as long as that still shows the box.
+_codex_enter() {
+	local out
+	local -a at
+	local -i try
+	for (( try = 1; try <= 5; try++ )); do
+		if (( try > 1 )); then
+			sleep 0.1
+			_pane_refuses "$1" codex && return 2
+		fi
+		at=(${=codex_at})
+		(( ${#at} == 3 )) || continue
+		out=$(tmux if-shell -F -t "$at[1]" \
+			"#{&&:#{cursor_flag},#{&&:#{==:#{cursor_x},$at[2]},#{==:#{cursor_y},$at[3]}}}" \
+			"send-keys -t $at[1] Enter ; display-message -p sent" \
+			"display-message -p held") || return 1
+		[[ $out != sent ]] || return 0
+		# Anything else unexpected: the key may be out, so no second one.
+		[[ $out == held ]] || return 2
+	done
+	return 2
+}
+
+# _pane_enter <pane> [<agent>] — what submits the text _pane_type put there.
+_pane_enter() {
+	if [[ ${2:-} == codex ]]; then
+		_codex_enter "$1"
+	else
+		tmux send-keys -t "$1" Enter || return 1
 	fi
 }
 
@@ -1539,7 +1586,7 @@ _send_to_pane() {
 	APEX_SEND_CLEARED=""
 	APEX_SEND_SPLICED=""
 	APEX_SEND_UNCONFIRMED=""
-	local codex_box="" codex_draft="" codex_turn=""
+	local codex_box="" codex_starting="" codex_draft="" codex_turn="" codex_at=""
 	if _pane_refuses "$pane" "$agent"; then
 		print -u2 "tmux-apex: pane $pane: ${APEX_SEND_BLOCKED:-a dialog is open}; not typing into it"
 		return 3
@@ -1594,7 +1641,7 @@ _send_to_pane() {
 	sleep 0.2
 	# A working agent can raise a dialog at any moment, this one included.
 	_pane_refuses "$pane" "$agent" && return 2
-	tmux send-keys -t "$pane" Enter || return 1
+	_pane_enter "$pane" "$agent" || return $?
 
 	# Submitted means our own line is no longer pending in the box.
 	#
@@ -1695,7 +1742,7 @@ _send_to_pane() {
 		# attempt it is retrying.
 		sleep 0.2
 		_pane_refuses "$pane" "$agent" && return 2
-		tmux send-keys -t "$pane" Enter || return 1
+		_pane_enter "$pane" "$agent" || return $?
 	done
 	# The Enter above has had no time to land yet — wait before the verdict,
 	# or a send that succeeded on the last retry gets reported as a failure.

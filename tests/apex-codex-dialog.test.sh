@@ -49,7 +49,20 @@ cat > "$T/bin/tmux" <<'STUB'
 case "$1" in
 	capture-pane)
 		cat "$LOG/screen"
-		[[ "$*" == *'; display-message'*cursor_y* ]] && cat "$LOG/cursor" ;;
+		[[ "$*" == *'; display-message'*cursor_y* ]] && print -r -- "$(<"$LOG/cursor") 2 %7" ;;
+	delete-buffer) print -r -- "$*" >> "$LOG/deleted" ;;
+	# tmux's guard on the Enter: -F -t <pane> <condition> <command> <else>. The
+	# cursor is $LOG/cursor, or for one look $LOG/moved.
+	if-shell)
+		now=$LOG/cursor
+		[[ ! -e $LOG/moved ]] || now=$LOG/moved
+		read -r flag row < "$now"
+		rm -f -- "$LOG/moved"
+		if [[ $flag == 1 && $5 == *"cursor_x},2}"* && $5 == *"cursor_y},$row}"* ]]; then
+			print -r -- "-t $4 Enter" >> "$LOG/keys"; print sent
+		else
+			print held
+		fi ;;
 	list-panes)   [[ "$*" == *session_name* ]] && print 'w:%7' || print -l '%1' '%7' ;;
 	display-message)
 		case "$*" in
@@ -59,6 +72,7 @@ case "$1" in
 		esac ;;
 	show-option)  [[ "$*" == *@apex_role* ]] && print manager ;;
 	send-keys|load-buffer)
+		[[ $1 != load-buffer || ! -e $LOG/paste-fails ]] || exit 1
 		verb=$1; shift
 		# A paste loads the buffer and pastes it in one call. It is logged with
 		# paste-buffer's flags and what was pasted.
@@ -193,6 +207,20 @@ for loc in C "${LC_ALL:-${LANG:-C.UTF-8}}"; do
 		contains "…" "unsent input" "$(_send_to_pane %7 hello 2>&1)"
 	done
 
+	# The hint names whatever key is set for it.
+	for f in {shaded,narrow}-{starting,resuming,forking}; do
+		for key in f1 'ctrl + x'; do
+			reset; screen $f
+			sed "s/?\(\(.\[[0-9;]*m\)* for shortcuts\)/$key\1/" "$LOG/screen" > "$LOG/s"; mv "$LOG/s" "$LOG/screen"
+			contains "…$f, and the hint was changed" "$key" "$(grep 'for shortcuts' "$LOG/screen")"
+			eq "$f with '$key for shortcuts': refused" 3 "$(send_rc)"
+			eq "…with no keys" "" "$(typed)"
+		done
+	done
+	reset; screen shaded-idle
+	sed 's/?\(\(.\[[0-9;]*m\)* for shortcuts\)/f1\1/' "$LOG/screen" > "$LOG/s"; mv "$LOG/s" "$LOG/screen"
+	eq "a ready box with a remapped hint is typed into" 0 "$(send_rc)"
+
 	print "[$loc] nothing is typed into one"
 	for f in $DIALOGS shaded-model; do
 		reset; screen $f
@@ -248,6 +276,29 @@ eq "nothing in it can end the paste early" "paste -p -t %7 -- a [201~n b" "$(typ
 reset; print claude > "$LOG/command"; cp "$FIX/claude-2.1.358-idle.ansi" "$LOG/screen"; print "0 0" > "$LOG/cursor"
 APEX_SEND_SETTLE_TICKS=1 _send_to_pane %7 hello claude >/dev/null 2>&1 || true
 contains "another agent is typed into as before" "-t %7 -l -- hello" "$(typed)"
+
+reset; touch "$LOG/paste-fails"
+rc=0; _codex_paste %7 "secret" || rc=$?
+eq "a paste that fails says so" 1 $rc
+contains "…and leaves no buffer behind" "delete-buffer -b apex-" "$(<"$LOG/deleted")"
+
+print "the Enter is sent only with the cursor where the box was"
+# In the box of shaded-idle, that is row 20.
+fast() { APEX_SEND_SETTLE_TICKS=1 send_rc codex }
+reset; fast >/dev/null
+eq "it is" 1 "$(grep -c Enter "$LOG/keys")"
+for moved in "0 20" "1 35"; do
+	reset; print $moved > "$LOG/moved"; fast >/dev/null
+	eq "cursor '$moved' for an instant: still sent, once" 1 "$(grep -c Enter "$LOG/keys")"
+	# The screen still passes as the box, but tmux finds the cursor elsewhere.
+	reset
+	rc=$( tmux() { [[ $1 != if-shell ]] || print $moved > "$LOG/moved"; command tmux "$@" }; fast )
+	eq "cursor '$moved' for good: not reported as sent" 2 $rc
+	eq "…and no Enter" 0 "$(grep -c Enter "$LOG/keys" || true)"
+done
+reset
+rc=$( tmux() { [[ $1 != if-shell ]] || { screen shaded-trust; }; command tmux "$@" }; fast )
+eq "the trust question in that instant gets no Enter" "2 0" "$rc $(grep -c Enter "$LOG/keys" || true)"
 
 print "codex queue does not answer: it may have the message, so it is not typed too"
 _APEX_CODEX_QUEUE_SECS=1

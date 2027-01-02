@@ -322,5 +322,30 @@ eq "a title that codex thought up does not end the member's turn" "working conv-
 own "$PB" $STATUS clear '{"type":"agent-turn-complete","thread-id":"conv-b"}' </dev/null
 eq "the turn's own notify does" "idle " "$(field .status) $(pill "$PB")"
 
+print "the guard on codex's Enter, in tmux itself"
+tmux new-session -d -s G -x 80 -y 10 cat
+PG=$(tmux display-message -p -t G '#{pane_id}')
+wait_cmd $PG cat
+# enter <pane> <column> <row> — _codex_enter's answer, with no second look.
+enter() {
+	zsh -c 's=$1 at=$2; set --; source "$s" >/dev/null 2>&1
+		codex_at=$at; _pane_refuses() { return 0 }; _codex_enter x; print $?' _ "$SCRIPTS/tmux-apex.sh" "$*"
+}
+at() { tmux display-message -p -t $PG '#{cursor_x} #{cursor_y}' }
+row() { tmux display-message -p -t $PG '#{cursor_y}' }
+eq "not sent with the cursor in another row" "2 0" "$(enter $PG 0 5) $(row)"
+eq "nor in another column" "2 0" "$(enter $PG 3 0) $(row)"
+# cat puts the line back out, and the terminal takes it.
+tmux send-keys -t $PG -l -- $'\e[?25l'; tmux send-keys -t $PG Enter
+sleep 0.5
+eq "…and the cursor can be hidden here" 0 "$(tmux display-message -p -t $PG '#{cursor_flag}')"
+eq "nor with it hidden" 2 "$(enter $PG $(at))"
+tmux send-keys -t $PG -l -- $'\e[?25h'; tmux send-keys -t $PG Enter
+sleep 0.5
+before=$(row)
+eq "sent with it where it was" 0 "$(enter $PG $(at))"
+sleep 0.5
+eq "…and it arrived" 1 $(( $(row) > before ))
+
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))
