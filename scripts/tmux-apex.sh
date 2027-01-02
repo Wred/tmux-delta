@@ -4226,15 +4226,15 @@ _pair_worker_msg() {
 		local where
 		case "$channel" in
 			inline) where="They are inline review comments, anchored to a file and line: read them with 'gh api repos/{owner}/{repo}/pulls/${pr}/comments'." ;;
-			both)   where="Some are inline review comments anchored to a file and line and some are issue-level comments on the PR: read both with 'gh api repos/{owner}/{repo}/pulls/${pr}/comments' and 'gh pr view ${pr} --comments'." ;;
-			issue)  where="They are issue-level comments on the PR, not inline ones: read them with 'gh pr view ${pr} --comments' ('gh api repos/{owner}/{repo}/pulls/${pr}/comments' returns nothing for this round, which is expected)." ;;
+			both)   where="Some are inline review comments anchored to a file and line and some are issue-level comments on the PR: read both with 'gh api repos/{owner}/{repo}/pulls/${pr}/comments' and 'gh pr view ${pr} --json comments,reviews'." ;;
+			issue)  where="They are issue-level comments on the PR, not inline ones: read them with 'gh pr view ${pr} --json comments,reviews' ('gh api repos/{owner}/{repo}/pulls/${pr}/comments' returns nothing for this round, which is expected)." ;;
 			# No channel recorded: a verdict from before verdict_channel
 			# existed, i.e. a pair linked across this upgrade. Name both
 			# endpoints and say the channel is unknown — `gh pr view
 			# --comments` does *not* surface inline review comments (see
 			# _pair_comment_counts), so claiming it covers both would
 			# relocate the very #60 failure this branch fixes.
-			*)      where="Check both 'gh pr view ${pr} --comments' and 'gh api repos/{owner}/{repo}/pulls/${pr}/comments' — which channel they are in was not recorded." ;;
+			*)      where="Check both 'gh pr view ${pr} --json comments,reviews' and 'gh api repos/{owner}/{repo}/pulls/${pr}/comments' — which channel they are in was not recorded." ;;
 		esac
 		print -r -- "PAIRED REVIEW round ${round}: the reviewer on PR #${pr} recorded ${findings} finding(s) worth addressing. ${where} If nothing readable turns up, report that back rather than assuming you're looking in the wrong place. Fix every BUG/CONCERN finding and push to the PR branch; for anything you disagree with, reply on that review thread saying why rather than silently skipping it. Do NOT message the manager or wait for a human — when your commits are pushed, just stop. The reviewer is re-invoked automatically."
 	fi
@@ -5531,7 +5531,7 @@ _cmd_pair_resume() {
 # can read findings from, printed as "<issue> <inline>":
 #
 #   issue   issue-level PR comments plus non-empty review bodies — what
-#           `gh pr view N --comments` surfaces
+#           `gh pr view N --json comments,reviews` surfaces
 #   inline  inline review comments anchored to a file and line —
 #           `gh api repos/{owner}/{repo}/pulls/N/comments`
 #

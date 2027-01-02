@@ -48,10 +48,13 @@ cat >"$T/bin/fzf" <<EOF
 cat >/dev/null
 cat '$T/fzf-out'
 EOF
+export GH_REFUSE=${SCRIPTS:h}/tests/lib/gh-refuse
 cat >"$T/bin/gh" <<'EOF'
 #!/bin/sh
+"$GH_REFUSE" "$@" || exit 1
 case "$*" in
-	*"issue view"*) echo '{"title":"thing"}' ;;
+	*"issue view"*) echo '{"title":"thing","url":"https://x/o/r/issues/7"}' ;;
+	"api graphql"*) echo '{"data":{"repository":{"issue":{"closedByPullRequestsReferences":{"nodes":[]}}}}}' ;;
 	*) exit 1 ;;
 esac
 EOF

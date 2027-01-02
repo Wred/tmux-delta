@@ -43,7 +43,7 @@ not a review.
 
 Work that is legitimately yours, hands-on:
 
-- Reading state: `status`, `pending`, `gh pr view`, `gh issue view`, CI results.
+- Reading state: `status`, `pending`, `gh pr view --json …`, `gh issue view --json …`, CI results.
 - Verifying what a worker claimed, against the world rather than its report.
 - Reviewing diffs and deciding whether they merge.
 - Filing and shaping issues; deciding order, scope, and dependencies.
