@@ -1313,6 +1313,9 @@ for lock in '*/.rekey.lock' "*/inbox/Hf:$WP.*" "*/inbox/now-hf:$WP.*" "*/.Hf:$WP
 		_apex_member_move mgr "$1" "$2" && print -n moved || print -n failed
 		print ", ${#APEX_LOCK_FD} held"' "Hf:$WP" "now-hf:$WP" "$lock")"
 done
+eq "each time, the lock is logged" \
+	".rekey.lock Hf:$WP.jsonl.lock now-hf:$WP.jsonl.lock .Hf:$WP.lock .now-hf:$WP.lock" \
+	"$(tail -n 5 "$EVENTS" | jq -r 'select(.event == "lock_timeout" and .move) | .file' | paste -sd' ' -)"
 eq "the record is where it was" "Hf:$WP" "$(records Hf now-hf)"
 eq "what is under the new key is not touched" another "$(<"$(inbox "now-hf:$WP")")"
 eq "the message arrives" unread "$(read_inbox "now-hf:$WP")"
@@ -1431,16 +1434,17 @@ wait
 arrives Ib
 
 # The sender waits for the inbox, and then stores the message without its lock.
-for had in "an inbox" "no inbox"; do
+for had in "an inbox" "no inbox" "an inbox, without hard links"; do
 	print "\na move that hangs before the record has its new name, and a send meanwhile, to a member with $had"
 	unread Ic
 	[[ $had == an* ]] || command rm -f "$(inbox "Ic:$WP")"
 	lib "$UNTIL"'old=$1 H=$3
+		[[ $4 != *without* ]] || ln() { return 1 }
 		mv() {
 			[[ $2 != */members/$old.json ]] || { touch "$H/hangs"; until_any "$H/sent" }
 			command mv "$@"
 		}
-		_apex_member_move mgr "$1" "$2"' "Ic:$WP" "now-Ic:$WP" "$H" >/dev/null 2>&1 &
+		_apex_member_move mgr "$1" "$2"' "Ic:$WP" "now-Ic:$WP" "$H" "$had" >/dev/null 2>&1 &
 	until_any "$H/hangs"
 	lib 'APEX_LOCK_WAIT=1; _inbox_put mgr "$1" mgr "[apex from:mgr] sent meanwhile"' "Ic:$WP" \
 		&& ok "the send says it is stored" || bad "the send says it is stored" "returned $?"
@@ -1479,12 +1483,117 @@ eq "gives up, and says so" "not stored, 5 tries" "$(lib 'H=$1
 	_inbox_put mgr "Ih:%1" mgr text && print -n stored || print -n "not stored"
 	print ", $(( $(wc -l < "$H/inbox") )) tries"' "$H")"
 
+# A writer that gave up on the lock, held right before its `mv` until the move is
+# complete: what it read is under the old key, and the member no longer. <then> is
+# what comes next, before the writer can look at what it did, or after.
+for then in "a hook before it goes on" "a hook after it" "a send before it goes on" "its end, right there"; do
+	print "\na record writer without the lock that hangs until the move is complete, then $then"
+	unread Ka
+	lib "$UNTIL"'old=$1 H=$3
+		mv() {
+			[[ $2 != */members/$old.json ]] || { touch "$H/hangs"; until_any "$H/looked" }
+			command mv "$@"
+		}
+		_apex_member_move mgr "$1" "$2"; touch "$H/moved"' "Ka:$WP" "now-Ka:$WP" "$H" >/dev/null 2>&1 &
+	until_any "$H/hangs"
+	lib "$UNTIL"'old=$1 H=$2 then=$3 APEX_LOCK_WAIT=1
+		mv() {
+			[[ $2 == */members/$old.json && ! -e $H/looked ]] || { command mv "$@"; return }
+			touch "$H/looked"; until_any "$H/moved"
+			command mv "$@"
+			[[ $then != *"right there" ]] || kill -9 $$
+			[[ $then != *before* ]] || { touch "$H/back"; until_any "$H/next" }
+		}
+		apex_member_merge mgr "$1" "{\"pair_turn\":\"worker\"}"' "Ka:$WP" "$H" "$then" >/dev/null 2>&1 &
+	if [[ $then == *before* ]]; then until_any "$H/back"; else wait; fi
+	case $then in
+		*hook*) hook "$WP" set ;;
+		*send*) apex send "Ka:$WP" "sent then" >/dev/null ;;
+	esac
+	touch "$H/next"
+	wait
+	hook "$WP" clear
+	# A writer that is killed there takes its change along, and nothing else.
+	[[ $then == *"right there" ]] \
+		|| eq "what it wrote is on the record" worker "$(of "now-Ka:$WP" .pair_turn)"
+	eq "the partner names the member" "now-Ka:$WP" "$(of "rev-Ka:$RP" .pair)"
+	eq "recover has nobody to offer" "" "$(apex recover 2>&1 | grep -F "$WP" || true)"
+	arrives Ka "unread${${(M)then:#*send*}:+
+sent then}"
+done
+
+print "\na status without the lock that hangs until the move is complete and the next turn has begun"
+unread Kb
+lib "$UNTIL"'old=$1 H=$2; _apex_member_lock() { return 1 }
+	mv() {
+		[[ $2 != */members/$old.json || -e $H/looked ]] || { touch "$H/looked"; until_any "$H/next" }
+		command mv "$@"
+	}
+	apex_member_merge_bump mgr "$1" "{\"status\":\"idle\"}"' "Kb:$WP" "$H" >/dev/null 2>&1 &
+until_any "$H/looked"
+hook "$WP" set
+before=$(of "now-Kb:$WP" '"\(.status) \(.seq)"')
+touch "$H/next"
+wait
+eq "the next turn is on record" "working" "${before% *}"
+eq "and the old status is not put over it" "$before" "$(of "now-Kb:$WP" '"\(.status) \(.seq)"')"
+arrives Kb
+
+print "\nan old record put back, after a move back that was killed"
+unread Kc
+cp "$MEMBERS/Kc:$WP.json" "$H/read"
+hook "$WP" set
+patch "now-Kc:$WP" '.pair_round = 4'
+tmux rename-session -t "=now-Kc" Kc
+killed before "now-Kc:$WP" "Kc:$WP"
+cp "$H/read" "$MEMBERS/Kc:$WP.json"
+hook "$WP" clear
+eq "the member keeps its own record" 4 "$(of "Kc:$WP" .pair_round)"
+eq "the only one" "Kc:$WP" "$(records Kc now-Kc)"
+eq "and its message" unread "$(read_inbox "Kc:$WP")"
+drop Kc now-Kc rev-Kc
+
+print "\nthe same, and the move was killed after the record had its name again"
+unread Kd
+hook "$WP" set
+cp "$MEMBERS/now-Kd:$WP.json" "$H/read"
+tmux rename-session -t "=now-Kd" Kd
+killed after "now-Kd:$WP" "Kd:$WP"
+cp "$H/read" "$MEMBERS/now-Kd:$WP.json"
+hook "$WP" clear
+eq "the member has one record" "Kd:$WP" "$(records Kd now-Kd)"
+eq "recover has nobody to offer" "" "$(apex recover 2>&1 | grep -F "$WP" || true)"
+eq "and the message arrives" unread "$(read_inbox "Kd:$WP")"
+drop Kd now-Kd rev-Kd
+
+print "\na turn end without the lock, its record moved right after it was written"
+pair Ke rev-Ke
+findings "rev-Ke:$RP" 2
+command rm -rf "$H"; mkdir -p "$H"
+( cd "$WT" && TMUX_PANE=$RP lib 'old=$1 H=$2; _apex_member_lock() { return 1 }
+	mv() {
+		command mv "$@" || return
+		[[ $2 == */members/$old.json && $(<"$2") == *\"idle\"* && ! -e $H/moved ]] || return 0
+		touch "$H/moved"
+		tmux rename-session -t "=rev-Ke" now-rev-ke
+		( unset TMUX_PANE; "$SELF" check --peek "now-rev-ke:${old#*:}" )
+	}
+	_cmd_event clear' "rev-Ke:$RP" "$H" >/dev/null 2>&1 ) || true
+eq "moved then" "yes now-rev-ke:$RP" "$(made_of "$H/moved") $(records rev-Ke now-rev-ke)"
+eq "it is counted once" "idle 2" "$(of "now-rev-ke:$RP" '"\(.status) \(.seq)"')"
+eq "and its timer is armed" 1 "$(timers "_settle rev-Ke:$RP")"
+fire "_settle rev-Ke:$RP" || true
+contains "so that the findings reach the worker" "PAIRED REVIEW round 2" "$(read_inbox "Ke:$WP")"
+drop Ke rev-Ke now-rev-ke
+
 print "\na move while another one of the same manager hangs"
 unread Id
 lib "$UNTIL"'H=$1; apex_lock_acquire "$(apex_dir mgr)/.rekey.lock"; touch "$H/hangs"; until_any "$H/second"' "$H" &
 until_any "$H/hangs"
 eq "does not happen" failed \
 	"$(lib 'APEX_LOCK_WAIT=1; _apex_member_move mgr "$1" "$2" && print moved || print failed' "Id:$WP" "now-Id:$WP")"
+eq "and that is logged" "lock_timeout Id:$WP .rekey.lock true" \
+	"$(tail -n 1 "$EVENTS" | jq -r '"\(.event) \(.session) \(.file) \(.move)"')"
 eq "the record stays" "Id:$WP" "$(records Id now-Id)"
 # What was typed into the old pane is gone all the same, and no key changes.
 lib 'APEX_LOCK_WAIT=1; _apex_member_move mgr "$1" "$1"' "Id:$WP" >/dev/null 2>&1 || true
@@ -1738,7 +1847,9 @@ spared() {
 print "\nreap of a refused member whose PR is merged, in a session started elsewhere"
 back_in Ja editor "$WT"
 free
-spared Ja "$(reap_merged)"
+out=$(reap_merged)
+spared Ja "$out"
+contains "and what to do" "Run reap again after that agent's next turn, or close the pane" "$out"
 eq "its agent still runs" claude "$(tmux display-message -p -t "$WP" '#{pane_current_command}')"
 next_hook "$WP"
 contains "after its next hook it is reaped" "Reaped Ja:$WP" "$(reap_merged)"
@@ -1755,7 +1866,10 @@ print "\nwhose PR is open, and whose agent was killed"
 back_in Jc
 free
 kill_agent "$WP"
-spared Jc "$(reap)"
+out=$(reap)
+spared Jc "$out"
+contains "and what helps, with no agent there" "has exited. Close the pane and run reap again, or bring the member back with recover" "$out"
+lacks "which has no next turn" "next turn" "$out"
 spared Jc "$( cd "$TMPROOT/repo" && apex reap --yes --force 2>&1 || true )"
 tmux kill-pane -t "$WP"
 contains "once its pane is closed it is reaped" "Reaped $OLD" "$(reap)"
@@ -1789,6 +1903,119 @@ eq "and its flags stay" "1 " \
 	"$(tmux show-option -p -t "$BP" -qv @agent_needs_attention) $(tmux show-option -p -t "$BP" -qv @agent_working)"
 eq "the refused one is working" "working attention" "$(of "$OLD" .status) $(of "Jf:$BP" .status)"
 drop Je Jf
+
+# waits_for <session> — a refused member as above, the worker of a running loop, whose
+# reviewer $RP in rev-<session> has findings for it and ends its turn.
+waits_for() {
+	tmux new-session -d -s "rev-$1" -x 200 -y 50 -c "$WT"
+	RP=$(tmux display-message -p -t "=rev-$1:" '#{pane_id}')
+	register "$RP" reviewer reviewer-conv
+	back_in "$1"
+	tmux set-option -p -t "$WP" @apex_native_delivery $$
+	local loop='.pair_state = "active" | .pair_pr = "7" | .pair_round = 1 | .pair_max_rounds = 5 | .pair_turn = "reviewer"'
+	patch "$OLD" "$loop | .pair = \"rev-$1:$RP\" | .pair_role = \"worker\" | .status = \"idle\""
+	patch "rev-$1:$RP" "$loop | .pair = \"$OLD\" | .pair_role = \"reviewer\""
+	findings "rev-$1:$RP" 2
+}
+# turn_of <session> — whose turn each half has, and that the loop runs.
+turn_of() { print -r -- "$(of "$1" '"\(.pair_turn) \(.pair_state)"')" }
+
+print "\na turn that ends while the partner's relink is refused"
+waits_for Jg
+settle "rev-Jg:$RP"
+lacks "is no reason to stop the loop" STUCK "$(apex pending)"
+eq "it stays this half's turn" "reviewer active, reviewer active" "$(turn_of "rev-Jg:$RP"), $(turn_of "$OLD")"
+fire "_settle rev-Jg:$RP"
+lacks "nor when it is looked at again" STUCK "$(apex pending)"
+free
+eq "the partner's next check moves its record" unread "$(next_check "$WP")"
+fire "_settle rev-Jg:$RP"
+contains "and the loop goes on by itself" "PAIRED REVIEW round 2" "$(next_check "$WP")"
+eq "with the other half's turn" "worker active, worker active" "$(turn_of "rev-Jg:$RP"), $(turn_of "Jg:$WP")"
+eq "once" "" "$(fire "_settle rev-Jg:$RP"; next_check "$WP")"
+drop Jg rev-Jg
+
+print "\nand the record is not moved in time"
+waits_for Jh
+settle "rev-Jh:$RP"
+for i in {1..4}; do fire "_settle rev-Jh:$RP"; done
+lacks "the manager is not told at first" STUCK "$(apex pending)"
+fire "_settle rev-Jh:$RP"
+out=$(apex pending)
+contains "then it is" "PAIRED REVIEW STUCK" "$out"
+contains "with the pane where the partner is" "could not be moved to pane $WP" "$out"
+n=$(timers "_settle rev-Jh:$RP")
+fire "_settle rev-Jh:$RP"
+eq "and that is the end of it" "$n" "$(timers "_settle rev-Jh:$RP")"
+free
+drop Jh rev-Jh
+
+print "\nand the partner's agent has exited"
+waits_for Ji
+kill_agent "$WP"
+settle "rev-Ji:$RP"
+contains "the manager is told at once" "($OLD) is gone" "$(apex pending)"
+free
+drop Ji rev-Ji
+
+print "\na refused member whose record is removed"
+back_in Jj
+free
+eq "with its record there, a hook tries again" "tried $OLD" "$(lib '_cmd_relink() { print -n "tried " >&3 }
+	TMUX_PANE=$2; _cmd_event set; print -r -- "$1" >&3' "$OLD" "$WP" 3>&1 >/dev/null)"
+command rm -f "$MEMBERS/$OLD.json"
+eq "without it, a hook does not" "$OLD" "$(lib '_cmd_relink() { print -n "tried " >&3 }
+	TMUX_PANE=$2; _cmd_event set; print -r -- "$1" >&3' "$OLD" "$WP" 3>&1 >/dev/null)"
+next_hook "$WP"
+eq "and makes no record" "" "$(records Jj)"
+eq "a check finds nothing, and does not fail" "0" "$( cd "$TREE" && TMUX_PANE=$WP apex check "Jj:$WP" 2>&1; print $? )"
+drop Jj
+
+# other <key> — a dead member has that key, with a message. not_taken — and still has.
+other() {
+	dead "$1" worker other-conv
+	patch "$1" '.issue = "88" | .seq = 50'
+	print '{"text":"for the dead one"}' > "$(inbox "$1")"
+	OTHER=$1 before=$(<"$MEMBERS/$1.json")
+}
+not_taken() {
+	local DELTA_AGENT_SESSION_ID=mine
+	export DELTA_AGENT_SESSION_ID
+	next_hook "$WP"
+	eq "a check does not give it the other's message" "" "$(next_check "$WP")"
+	next_hook "$WP"
+	eq "which stays unread" "1 no" "$(wc -l < "$(inbox "$OTHER")" | tr -d ' ') $(made_of "$(inbox "$OTHER").handled")"
+	eq "and a hook leaves the other's record as it was" "$before" "$(<"$MEMBERS/$OTHER.json")"
+}
+
+print "\na refused member whose record is removed, and a dead one has the key of its pane"
+back_in Jk
+free
+command rm -f "$MEMBERS/$OLD.json"
+other "Jk:$WP"
+not_taken
+drop Jk
+
+print "\nthe same, where a note leads from that key"
+back_in Jl
+free
+command rm -f "$MEMBERS/$OLD.json"
+other "Jl:%997"
+mkdir -p "$APEX_ROOT/mgr/moved"
+print -r -- "Jl:%997" > "$APEX_ROOT/mgr/moved/Jl:$WP"
+not_taken
+drop Jl
+
+print "\na member whose record is removed, its session renamed, and a dead one has its new name"
+in_worktree tree-Jm
+tmux new-session -d -s Jm -x 200 -y 50 -c "$TREE"
+WP=$(tmux display-message -p -t "=Jm:" '#{pane_id}')
+register "$WP" worker worker-conv
+command rm -f "$MEMBERS/Jm:$WP.json"
+tmux rename-session -t "=Jm" now-jm
+other "now-jm:$WP"
+not_taken
+drop Jm now-jm
 
 print "\n$PASS passed, $FAIL failed"
 (( FAIL == 0 ))
