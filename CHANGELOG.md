@@ -10,6 +10,8 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   nothing arrived, and its letters acted on the mode. It is now refused with the
   reason, and the mode is left as it is. The watcher nudges a manager later. A
   paired review that meets one stops as stuck until `pair-resume`.
+- A message to an agent other than codex that ended in `;` arrived without it,
+  and one of some 16,000 characters or more was not typed at all. Both now arrive.
 - **Removing or opening a worktree no longer touches another folder's session.**
   Sessions went by the folder's name alone, so two folders with one name (or
   `app:0` and `app`, `a.b` and `a_b`) shared a session. The session's path is now

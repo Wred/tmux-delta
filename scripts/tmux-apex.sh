@@ -1367,15 +1367,21 @@ _pane_in_mode() {
 # _type_unless_mode <pane id> <command> <also> [<tmux arguments> \;] — run a tmux
 # command that types into the pane, only while it is in no mode (and <also>, if
 # not empty, holds). tmux checks and runs in one go, so nothing comes between.
-# The mode is not left: somebody may be reading there. 0 run, 1 tmux failed, 2 it
-# may or may not have run, 3 held back.
+# The mode is not left: somebody may be reading there. 0 run, 1 tmux failed or the
+# pane is gone, 2 it may or may not have run, 3 held back.
 _type_unless_mode() {
 	local only_if='#{==:#{pane_in_mode},0}' out
 	[[ -z $3 ]] || only_if="#{&&:$only_if,$3}"
 	out=$(tmux "${@:4}" if-shell -F -t "$1" "$only_if" \
-		"$2 ; display-message -p typed" "display-message -p held") || return 1
-	[[ $out != typed ]] || return 0
-	[[ $out == held ]] || return 2
+		"$2 ; display-message -p typed" \
+		"display-message -p -t $1 'held#{pane_in_mode}'") || return 1
+	# A line of it: a user's hook, as after-load-buffer, can print there too, and
+	# text that was typed must not be taken for a failure and sent again.
+	local -a said=("${(@f)out}")
+	(( ! ${said[(Ie)typed]} )) || return 0
+	# if-shell does not fail for a pane that is gone: it has no mode to print.
+	(( ! ${said[(Ie)held]} )) || return 1
+	(( ${said[(I)held<->]} )) || return 2
 	return 3
 }
 
@@ -1512,7 +1518,9 @@ _pane_activity_sig() {
 
 # _pane_type <pane> <text> [<agent>] — the text into the input box, without the
 # Enter. Through a buffer, as `send-keys -l` cannot be put behind the check for a
-# tmux mode without quoting the text for tmux. The bytes that arrive are the same.
+# tmux mode without quoting the text for tmux. The bytes that arrive are the same,
+# except that from tmux 3.7 on paste-buffer spells out control characters and
+# invalid UTF-8, as "^[" for ESC; tab and text are unchanged.
 #
 # For codex a bracketed paste. Its questions ignore a paste, while each typed
 # character answers them: "n", "q" or "2" decline the trust question. One can come

@@ -40,13 +40,16 @@ export TMUX="$SOCK,0,0"
 tmux set-option -g @tmux_delta_apex_agent_cmds cat
 
 RULE=────────────────────────────────────────
-print -r -- "printf '\\033[2J\\033[H%s\\n❯ \\n%s\\n' '$RULE' '$RULE'
+# Lines before the box give copy mode something to scroll.
+print -r -- "seq 100; printf '\\033[2J\\033[H%s\\n❯ \\n%s\\n' '$RULE' '$RULE'
 stty raw -echo; exec cat -v > '$TMPROOT/got'" > "$TMPROOT/box.sh"
-# box — a fresh agent pane, as $P in session A.
+# The same with a draft in the box, which stays whatever is typed.
+sed 's/❯ /❯ draft/' "$TMPROOT/box.sh" > "$TMPROOT/draft.sh"
+# box [<script>] — a fresh agent pane, as $P in session A.
 box() {
 	tmux kill-session -t '=A' 2>/dev/null
 	command rm -f "$TMPROOT/got"
-	tmux new-session -d -s A -x 120 -y 40 "sh '$TMPROOT/box.sh'"
+	tmux new-session -d -s A -x 120 -y 40 "sh '$TMPROOT/${1:-box.sh}'"
 	P=$(tmux display-message -p -t A '#{pane_id}')
 	tmux set-option -t A @agent_pane $P
 	local -i i
@@ -127,6 +130,46 @@ for enter in copy-mode choose-tree; do
 	detach
 done
 
+# The Enter has its own check, for a mode that comes up after the last look.
+print "copy-mode comes up just before the Enter"
+box; attach
+rc=$(timeout 20 zsh -c 's=$1 pane=$2 msg=$3; set --; source "$s" >/dev/null 2>&1
+	tmux() {
+		[[ $1 != if-shell || $* != *" Enter ;"* ]] || command tmux copy-mode -t $pane
+		command tmux "$@"
+	}
+	APEX_SEND_SETTLE_TICKS=1 _send_to_pane $pane "$msg" claude 2>/dev/null; print $?' \
+	_ "$SCRIPTS/tmux-apex.sh" $P "$MSG")
+eq "not submitted" 2 "$rc"
+eq "…the text is there and no Enter" "$MSG" "$(got)"
+detach
+
+# The clear keys are held back, so the draft stays: nothing of it is to be
+# reported as cleared, nor the message as appended to it.
+print "a mode comes up before a draft is cleared"
+box draft.sh; attach
+out=$(timeout 20 zsh -c 's=$1 pane=$2 msg=$3; set --; source "$s" >/dev/null 2>&1
+	tmux() {
+		[[ $1 != if-shell || $* != *" C-e ;"* ]] || command tmux copy-mode -t $pane
+		command tmux "$@"
+	}
+	_send_to_pane $pane "$msg" claude 2>/dev/null
+	print -r -- "$?|$APEX_SEND_CLEARED|$APEX_SEND_SPLICED"' _ "$SCRIPTS/tmux-apex.sh" $P "$MSG")
+eq "refused, with nothing cleared or appended to" "3||" "$out"
+eq "…and nothing arrives" "" "$(got)"
+detach
+
+# What a hook prints comes out of the same tmux call as apex's answer.
+print "a user's tmux hook that prints"
+box; tmux set-hook -g after-load-buffer 'display-message -p noise'
+out=$(timeout 20 "$SCRIPTS/tmux-apex.sh" send A "$MSG" 2>&1); rc=$?
+eq "is delivered" 0 $rc
+eq "…once" "[apex from:A] $MSG^M" "$(got)"
+box; tmux copy-mode -t $P
+out=$(timeout 20 "$SCRIPTS/tmux-apex.sh" send A "$MSG" 2>&1); rc=$?
+contains "…and a refusal still says why" "copy mode or another tmux mode" "$out"
+tmux set-hook -gu after-load-buffer
+
 # What apex has on record for the pane, as `send`, a relay, the watcher and
 # recover pass it on. codex is in apex-codex-pane.test.sh.
 print "whatever agent the pane is recorded as"
@@ -140,13 +183,25 @@ done
 eq "…and nothing has arrived" "" "$(got)"
 detach
 
+# The clear keys never reach the program from a mode, but act on the mode: with vi
+# keys C-u scrolls half a page.
 print "clearing a draft"
-box; attach; tmux copy-mode -t $P
-timeout 20 zsh -c 's=$1 agent_pane=$2; set --; source "$s" >/dev/null 2>&1
+box; tmux set-option -g mode-keys vi; attach; tmux copy-mode -t $P
+scrolled() { tmux display-message -p -t $P '#{scroll_position}' }
+before=$(scrolled)
+timeout 20 zsh -c 's=$1 pane=$2; set --; source "$s" >/dev/null 2>&1
 	_clear_pane_input $pane >/dev/null' _ "$SCRIPTS/tmux-apex.sh" $P
 eq "comes back" 0 $?
-eq "…with no key sent" "" "$(got)"
+eq "…and what is read there has not moved" "$before" "$(scrolled)"
 detach
+tmux set-option -g mode-keys emacs
+
+# tmux itself takes a pane that is not there for one where the check fails.
+print "a pane that is gone"
+rc=$(timeout 20 zsh -c 's=$1 msg=$2; set --; source "$s" >/dev/null 2>&1
+	_send_to_pane %999 "$msg" claude 2>/dev/null; print $?' _ "$SCRIPTS/tmux-apex.sh" "$MSG")
+eq "is a failed send, not one in a mode" 1 "$rc"
+eq "…and no buffer is left" "" "$(tmux list-buffers)"
 
 # The watcher, with an event that is pending for the manager A.
 tick() {

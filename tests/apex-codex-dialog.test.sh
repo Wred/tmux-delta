@@ -65,7 +65,7 @@ case "$1" in
 		if [[ $flag == 1 && $5 == *"cursor_x},2}"* && $5 == *"cursor_y},$row}"* ]]; then
 			print -r -- "-t $4 Enter" >> "$LOG/keys"; print typed
 		else
-			print held
+			print held1
 		fi ;;
 	list-panes)   [[ "$*" == *session_name* ]] && print 'w:%7' || print -l '%1' '%7' ;;
 	display-message)
