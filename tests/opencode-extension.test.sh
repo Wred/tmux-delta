@@ -907,6 +907,8 @@ async function movedOn({ hook = true } = {}) {
 	x.route = { type: "home" }; // /new
 	x.type("ses_b");
 	await until(() => chatOf("%5") === (hook ? "ses_b" : ""));
+	// The claim is published before it is settled.
+	if (hook) await until(() => count("notify", /prompt ses_b/g));
 	return x;
 }
 {
