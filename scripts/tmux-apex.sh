@@ -3160,9 +3160,13 @@ _cmd_spawn() {
 		out=$("${SCRIPTS}/tmux-picker.sh" --spawn-issue "$issue" "$mode" "$switch" "${envs[@]}") || _die "spawn failed"
 	else
 		local found branch
-		found=$(gh pr view "$review_pr" --json number,headRefName --jq '"\(.number)\t\(.headRefName)"' 2>/dev/null)
-		branch=${found#*$'\t'}
+		found=$(gh pr view "$review_pr" --json number,isCrossRepository,headRefName \
+			--jq '"\(.number)\t\(.isCrossRepository)\t\(.headRefName)"' 2>/dev/null)
+		branch=${found#*$'\t'*$'\t'}
 		[[ -z $branch ]] && _die "spawn: could not resolve branch for PR #$review_pr"
+		# Its branch is not one of this repo: the worktree would hold other code.
+		[[ $found != *$'\ttrue\t'* ]] \
+			|| _die "spawn: PR #$review_pr is from a fork, so there is no branch of this repository to review it in. That is not supported yet."
 		# With the number, as a branch of digits would pass for one.
 		out=$("${SCRIPTS}/tmux-picker.sh" --spawn-pr-review "$branch" "$switch" "CODING_AGENT_PR=${found%%$'\t'*}" "${envs[@]}") || _die "spawn failed"
 	fi

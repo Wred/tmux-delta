@@ -75,7 +75,8 @@ exec '$REAL_TMUX' -S '$T/sock' "\$@"
 EOF
 # Answers with a file from gh/, and puts what it was asked in gh.log. One pull
 # request is found as the real gh does it: `pr view` takes digits for a number, and
-# leaves out forks when it goes by a branch; `pr list --head` does neither.
+# leaves out forks when it goes by a branch; `pr list --head` does neither, and
+# stops at 30 if it gets no limit.
 export ON_GH=$T/gh
 cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env zsh
@@ -88,7 +89,8 @@ case "$*" in
 	'issue view'*) f=issue ;;
 	'pr list'*)
 		f=prs sel=${${(M)@:#--head=*}#--head=}
-		[[ -z $sel ]] || f=all pick='map(select(.headRefName == $sel))' ;;
+		lim=${${(M)@:#--limit=*}#--limit=}
+		[[ -z $sel ]] || f=all pick="map(select(.headRefName == \$sel))[:${lim:-30}]" ;;
 	'pr view'*)
 		f=pr sel=
 		a=("${@[3,-1]}")
@@ -190,7 +192,9 @@ jq --arg c1 "$C1_BRANCH" '
 	def pr(n; b): {number:n, headRefName:b, title:"t", state:"OPEN", isCrossRepository:false, url:"https://x/\(n)"};
 	map(. + {url:"https://x/\(.number)", state:"OPEN", isCrossRepository:false})
 	+ [pr(43; $c1), pr(45; "171"), pr(171; "other"), pr(46; "twice"), pr(47; "twice"), pr(49; "semi;"),
-	   pr(48; "forked") + {isCrossRepository:true}, pr(50; "old") + {state:"MERGED"}, pr(51; "old")]
+	   pr(50; "old") + {state:"MERGED"}, pr(51; "old"),
+	   (pr(48; "forked"), pr(52; "old"), pr(53; "main"), (range(100; 140) as $n | pr($n; "patch"))
+	    | .isCrossRepository = true), pr(60; "patch")]
 	' "$T/gh/prs" >"$T/gh/all"
 print '{"linkedPullRequests":[]}' >"$T/gh/linked"
 
@@ -252,6 +256,7 @@ eq "of digits: not the one with that number" "CODING_AGENT_PR=45" "$(reviewed 17
 eq "that had another before: the open one" "CODING_AGENT_PR=51" "$(reviewed old)"
 has "that has two: neither" "more than one pull request: 46, 47" "$(picker --spawn-pr-review twice no-switch)"
 has "that is a fork's: none" "no pull request found for branch 'forked'" "$(picker --spawn-pr-review forked no-switch)"
+eq "that many forks have too: the one of this repo" "CODING_AGENT_PR=60" "$(reviewed patch)"
 eq "and no session for those" "" "${(M)${(f)"$(tmux list-sessions -F '#{session_name}')"}:#*-(twice|forked)}"
 print -r -- $'browse\npr:171' >"$T/fzf-out"
 ( unset SSH_CONNECTION SSH_TTY; DISPLAY=:0 picker >/dev/null )
@@ -404,14 +409,33 @@ eq "in its worktree" "$WT" "$(head -n 1 "$T/agent" 2>/dev/null)"
 [[ ! -e $T/direnv-wrong ]] && ok "direnv is given the folder whole" || bad "direnv is given the folder whole" "$(<"$T/direnv-wrong")"
 has "status names them" "$S" "$(apex status)"
 
-print "\na control character in a branch"
-picker --spawn-pr-review "$C1_BRANCH" no-switch >/dev/null
-await "$T/agent"
-rm -f "${T:?}/agent"
-out=$(apex spawn --review-pr 43 --role monitor --agent claude --agent-flags bypassPermissions)
-await "$T/agent"
-eq "the reviewer's pane is in its worktree" "$REPO-$C1_BRANCH" "$(head -n 1 "$T/agent" 2>/dev/null)"
-tmux kill-session -t "=${REPO:t}-$C1_BRANCH:"
+print "\na pull request from a fork"
+# all_there — the worktrees, branches, panes and members.
+all_there() {
+	git worktree list
+	git for-each-ref
+	tmux list-panes -a -F '#{session_name} #{pane_id}'
+	ls "$XDG_CACHE_HOME/tmux-delta/apex/$MGR/members"
+}
+before=$(all_there)
+for pr branch in 48 "a new name" 52 "the name of a branch here" 53 "main"; do
+	out=$(apex spawn --review-pr $pr --role monitor --agent claude --agent-flags bypassPermissions)
+	eq "$branch: no review is started" 1 $?
+	has "$branch: and it says why" "PR #$pr is from a fork" "$out"
+done
+eq "nothing is made for them" "$before" "$(all_there)"
+
+print "\na reviewer beside what is open already"
+for pr branch what in 43 "$C1_BRANCH" "a control character" 49 "semi;" "a semicolon at the end"; do
+	rm -f "${T:?}/agent"
+	picker --spawn-pr-review "$branch" no-switch >/dev/null
+	await "$T/agent"
+	rm -f "${T:?}/agent"
+	apex spawn --review-pr $pr --role monitor --agent claude --agent-flags bypassPermissions >/dev/null
+	await "$T/agent"
+	eq "with $what in the branch: it is in its worktree" "$REPO-$branch" "$(head -n 1 "$T/agent" 2>/dev/null)"
+	tmux kill-session -t "=${REPO:t}-$branch:"
+done
 
 print "\na name that ends in a semicolon"
 # Without, and with another session that has the name without it.
@@ -437,13 +461,20 @@ pane=$(tmux new-session -dP -F '#{pane_id}' -s 'tail\;' -c "$T/tail\;" "$T/agent
 TMUX_PANE=${pane:?no pane} "$SCRIPTS/agent-tmux-status.sh" set
 eq "its session shows that an agent is working" "1" "$(tmux show-option -t 'tail;:' -qv @agent_working)"
 has "with an icon" "#[fg=" "$(tmux show-option -t 'tail;:' -qv @agent_icons)"
-apex _register-member "${pane:?no pane}" "$MGR" worker issue:7 "$T/tail;" "" bypassPermissions autonomous claude "" 7 >/dev/null
+apex _register-member "${pane:?no pane}" "$MGR" worker issue:7 "$T/tail;" "" bypassPermissions autonomous claude "" 7 "" conv >/dev/null
+# A conversation to resume, after which recover says how to write to the member.
+slug=${${:-$T/tail;}//[^a-zA-Z0-9]/-}
+mkdir -p "$HOME/.claude/projects/$slug"
+jq -nc --arg d "$T/tail;" '{type:"user", cwd:$d, sessionId:"conv", message:{role:"user", content:"x"}}' \
+	>"$HOME/.claude/projects/$slug/conv.jsonl"
 eq "a member knows its manager" "$MGR" "$(tmux show-option -p -t "$pane" -qv @apex_session)"
 tmux kill-session -t 'tail;:'
 rm -f "${T:?}/agent"
 out=$(APEX_RECOVER_NUDGE=0 apex recover --yes "tail;:$pane")
 await "$T/agent"
 has "a dead one is brought back" "Recovered tail;:%" "$out"
+new=${${${(M)${(f)out}:#Recovered*}#Recovered }% \(*}
+eq "and the manager is told how to write to it" "$new" "$(named "yourself: " " <continue" "$out")"
 eq "in its folder" "$T/tail;" "$(head -n 1 "$T/agent" 2>/dev/null)"
 eq "with its label" "tail;" "$(tmux show-option -t 'tail;:' -qv @session_label)"
 eq "no agent's command went through tmux's default-shell" "" "$(grep direnv "$T/shell-log" 2>/dev/null)"

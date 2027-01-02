@@ -629,7 +629,7 @@ _browse_repo() {
 # A PR from a fork is left out, as there: its branch is not one of this repo.
 _pr_of_branch() {
 	local out
-	out=$(gh pr list --head="$1" --state=all --json number,url,state,isCrossRepository --jq '
+	out=$(gh pr list --head="$1" --state=all --limit=1000 --json number,url,state,isCrossRepository --jq '
 		map(select(.isCrossRepository | not))
 		| (map(select(.state == "OPEN")) | select(. != [])) // .
 		| .[] | .'"$2") || return 1

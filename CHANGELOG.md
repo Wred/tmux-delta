@@ -63,6 +63,7 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 - **A PR whose branch is named like a number is no longer taken for the PR with that
   number.** A review of it, or opening it in the browser, went to the other one. When
   a branch has more than one PR and no single open one, the picker now says so.
+- `tmux-apex.sh spawn --review-pr` refuses a PR from a fork for now, and says so.
 - In apex, the pills and messages to an agent, a `;` at the end of a name or a text
   no longer ends the tmux command early. For a branch named like that,
   `tmux-apex.sh spawn` reported an agent and started none.
