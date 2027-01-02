@@ -5,6 +5,23 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **A question before a delete says when it could not check for uncommitted
+  changes, and why.** With a broken index, a `.git` that cannot be read or no git,
+  `M-x`, `ctrl-x`, `M-d` and `gwtrm` asked as for a clean worktree, or, `M-d`, as
+  for a changed one. `M-d` says only that it could not check, not why. It killed a
+  session without asking when its `.git` directory could not be read or was
+  damaged. `reap`, also with `--force`, leaves a worktree that cannot be checked.
+  Reload tmux to get the new `M-d` question.
+- With `status.showUntrackedFiles=no`, a worktree with only new files no longer
+  counts as clean before it is removed. `M-d`, which deletes no file, still goes
+  by that setting.
+- Deleting a root repo says when it could not check for commits that are on no
+  remote, as with a broken branch. It asked as if there were none.
+- **The background logs have a size limit while tmux runs**, not only when the
+  plugin loads: `run-shell.log`, `watch.log` and each manager's `run-shell.log`
+  move to `.old` at 1 MB. The PR status daemon no longer keeps writing to a moved
+  log.
+- A watcher that ends because its manager left apex mode removes its `watch.pid`.
 - **With the `gh` that Ubuntu packages (2.46), the PR pill has its CI icon again.**
   It says what GitHub's own state says: a cancelled or failed run counts even when
   a later run of the same name passed.
