@@ -5,6 +5,9 @@ source "${0:A:h}/lib/hermetic.zsh"
 
 set -eu
 REPO=${0:A:h:h}
+# CI runs this suite on a Mac, and only this one: the check of every script in
+# the system's bash, 3.2 there, goes with it.
+[[ $OSTYPE != darwin* ]] || zsh "$REPO/tests/system-bash.test.sh"
 REAL_ZSH=$(command -v zsh)   # a stub zsh shadows it on PATH below
 TMPROOT=$(mktemp -d "$TMPDIR/install-test.XXXXXX")
 trap 'rm -rf "$TMPROOT"' EXIT
