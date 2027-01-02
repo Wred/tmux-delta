@@ -24,8 +24,7 @@ while true; do
 		folder=${wt_path:t}
 		# Neither a bare repo nor a submodule's main worktree has a .git in it.
 		[[ -n $branch ]] || { [[ -e $wt_path/.git || $(git -C "$wt_path" rev-parse --is-bare-repository 2>/dev/null) != true ]] && branch='(detached)' || branch='(bare)' }
-		session=${${folder}//./_}
-		if tmux has-session -t="$session" 2>/dev/null; then
+		if delta_session_of "$wt_path" >/dev/null; then
 			printf '%s\t\033[33m%s  \033[2m%s\033[0m\n' "$wt_path" "$branch" "$folder"
 		else
 			printf '%s\t%s  \033[2m%s\033[0m\n' "$wt_path" "$branch" "$folder"
@@ -38,7 +37,7 @@ while true; do
 	# Build remote branch list (cyan), excluding branches that already have a worktree
 	remote_list=$(git branch -r --no-color 2>/dev/null | sed 's/^[* ]*//' | grep -v 'HEAD' | while read -r ref; do
 		local_name=${ref#origin/}
-		if echo "$checked_out_branches" | grep -qxF "$local_name"; then
+		if print -r -- "$checked_out_branches" | grep -qxF "$local_name"; then
 			continue
 		fi
 		echo "remote:${local_name}"$'\t'$'\033[36m'"${ref}"$'\033[0m'
@@ -46,12 +45,12 @@ while true; do
 
 	combined=$(printf '%s\n%s' "$worktree_list" "$remote_list" | sed '/^$/d')
 
-	result=$(echo "$combined" | fzf --ansi --delimiter=$'\t' --with-nth=2 --print-query \
+	result=$(print -r -- "$combined" | fzf --ansi --delimiter=$'\t' --with-nth=2 --print-query \
 		--header "ctrl-x: delete worktree" \
 		--expect "ctrl-x")
-	query=$(echo "$result" | sed -n '1p')
-	key=$(echo "$result" | sed -n '2p')
-	selected_line=$(echo "$result" | sed -n '3p')
+	query=$(print -r -- "$result" | sed -n '1p')
+	key=$(print -r -- "$result" | sed -n '2p')
+	selected_line=$(print -r -- "$result" | sed -n '3p')
 	match=${selected_line%%$'\t'*}
 
 	if [[ $key == "ctrl-x" && -n $match ]]; then
@@ -102,17 +101,12 @@ else
 	exit 0
 fi
 
-selected_name=$(basename "$selected" | tr . _)
 tmux_running=$(pgrep tmux)
+delta_open_session "$selected" || exit 1
 
 if [[ -z $TMUX ]] && [[ -z $tmux_running ]]; then
-	delta_new_session "$selected_name" "$selected"
-	tmux attach-session -t "$selected_name"
+	tmux attach-session -t "$delta_sid"
 	exit 0
 fi
 
-if ! tmux has-session -t="$selected_name" 2>/dev/null; then
-	delta_new_session "$selected_name" "$selected"
-fi
-
-tmux switch-client -t "$selected_name"
+tmux switch-client -t "$delta_sid"

@@ -5,6 +5,20 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- **Removing or opening a worktree no longer touches another folder's session.**
+  Sessions went by the folder's name alone, so two folders with one name (or
+  `app:0` and `app`, `a.b` and `a_b`) shared a session. The session's path is now
+  compared too. When another folder's session has the name, opening says so and
+  does nothing; close or rename that session first. A session of a folder inside
+  a worktree counts as another folder's.
+- **`gwtrm` removes only what was named.** `gwtrm docs` beside an ordinary folder
+  `docs` could remove `x/docs`, and a tag with the name of the branch could make it
+  delete the branch `heads/<name>`. Where a name is both a worktree here and
+  another branch, it now stops and asks for one.
+- **`gwtrm` no longer deletes the default branch** (the one `origin/HEAD` names,
+  else `main` and `master`), also not through `reap`. A worktree on it is removed
+  and the branch stays; the message says how to delete it by hand.
+- ctrl-x in `tmux-worktree.sh` no longer reads `\t` in a path as a tab.
 - **A repo with a space in its path now works, in the picker, `gwt`, the pills and
   apex.** The path was cut at the space, so another folder of that shorter name
   was taken for it: removing a worktree row offered to delete that repo, `gwtrm`
