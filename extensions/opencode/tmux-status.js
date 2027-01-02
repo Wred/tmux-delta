@@ -30,8 +30,9 @@
  *    Every message has an id that a retry repeats, and opencode takes an id only once.
  *
  * 4. TMUX_PANE for the agent's commands. A session has the environment of the TUI
- *    that showed it last, and a subagent's has that of the service. Every turn of this
- *    conversation is given the one of this pane.
+ *    that showed it last, and a subagent's has that of the service. A turn of this
+ *    conversation is given the one of this pane, at its start and then every second,
+ *    as another TUI may open the conversation meanwhile.
  *
  * Which conversation is this pane's? Every TUI gets the events of every session and
  * can show any of them. A message in the wrong conversation is worse than a late one,
@@ -40,8 +41,9 @@
  *   - One that apex has on record for a pane is that pane's while the pane exists,
  *     also when opencode is not running there.
  *   - Any other is the pane's that claims it in @opencode_session: claimed first and
- *     checked after, and if two have it, it is the lowest pane's. Checked again every
- *     5 s and before messages are fetched, so a double claim does not last.
+ *     checked after, and if two have it, it is the lowest pane's. Nothing is reported
+ *     for it until then. Checked again every 5 s and before messages are fetched, so a
+ *     double claim does not last.
  *   - A pane without one tries the one it shows, once unless it is on record for it.
  *     Otherwise it takes only one that the human sends a message to from here.
  */
@@ -136,6 +138,7 @@ function setup(ctx) {
 	//   chat    this pane's conversation
 	//   tried   those it has tried to take because it showed them
 	//   pill    what was last reported
+	//   lost    its conversation was deleted or went to another pane: no turn of it is here
 	//   outbox  messages that apex has marked as delivered and opencode has not taken
 	const state = (globalThis[Symbol.for("tmux-delta.opencode")] ??= { chat: undefined, tried: new Set(), pill: undefined, outbox: [] });
 	const { outbox, tried } = state;
@@ -147,6 +150,8 @@ function setup(ctx) {
 	let scannedAt = 0;
 	let due = 0; // what there is to fetch
 	let typed; // { id, at }: the last input that found text in the input box, and the conversation shown
+	let left; // the same, once a key has found the box empty after it: that text has left it
+	let claiming = false; // state.chat is not settled yet
 	let hasBox = false;
 	let prompted; // the conversation the human has just written to
 	let greet; // the point at which apex-manager-notify.sh is to be called
@@ -179,7 +184,7 @@ function setup(ctx) {
 		self = me;
 		panes = [me, ...all.filter((p) => p.pane !== pane)];
 		lookedAt = Date.now();
-		if (state.chat && !mine(state.chat)) state.chat = undefined;
+		if (state.chat && !mine(state.chat)) lose();
 		if ((me.chat || undefined) !== state.chat) await publish();
 		return true;
 	}
@@ -188,14 +193,24 @@ function setup(ctx) {
 		tried.add(id);
 		if (!mine(id)) return false;
 		const before = state.chat;
-		state.chat = id;
-		await publish();
-		// Another pane may have looked just before that, and claims it about now.
-		await new Promise((resolve) => setTimeout(resolve, 200));
-		if ((await look()) && state.chat === id) return true;
-		state.chat = before;
-		await publish();
-		return false;
+		claiming = true;
+		try {
+			state.chat = id;
+			await publish();
+			// Another pane may have looked just before that, and claims it about now.
+			await new Promise((resolve) => setTimeout(resolve, 200));
+			if ((await look()) && state.chat === id) return true;
+			state.chat = before;
+			await publish();
+			return false;
+		} finally {
+			claiming = false;
+		}
+	}
+	// The conversation of this pane was deleted, or another pane has it.
+	function lose() {
+		state.chat = undefined;
+		state.lost = true;
 	}
 	// Before apex marks anything as read: is the conversation still this pane's, and is
 	// the service there to take a message for it?
@@ -205,7 +220,7 @@ function setup(ctx) {
 		try {
 			await ctx.client.session.get({ sessionID: id }, { signal: AbortSignal.timeout(5_000) });
 		} catch (err) {
-			if (err?.name === "SessionNotFoundError" && state.chat === id) state.chat = undefined;
+			if (err?.name === "SessionNotFoundError" && state.chat === id) lose();
 			return false;
 		}
 		return state.chat === id;
@@ -235,24 +250,31 @@ function setup(ctx) {
 
 	// Did the human send that message from here? Every TUI hears of it, and opencode does
 	// not say. It was if the last input here found text in the box, in that conversation
-	// or on the home screen of a new one, and the box is empty now. The hook is not
+	// or on the home screen of a new one, and that text has left the box: it is empty now,
+	// or a later key found it empty and the human has typed on. The hook is not
 	// documented: undefined when it is missing, or no box is found.
 	const input = () => {
 		if (draft()) typed = { id: shown(), at: Date.now() };
+		else left = typed;
 		return false;
 	};
 	function fromHere(id) {
 		const text = draft();
 		if (!ctx.renderer.prependInputHandler || !hasBox) return undefined;
-		if (!typed || text || Date.now() - typed.at > 10_000) return false;
-		if (typed.id ? typed.id !== id : !(session.get(id)?.time.created >= typed.at)) return false;
-		typed = undefined;
+		const from = text ? left : typed;
+		if (!from || Date.now() - from.at > 10_000) return false;
+		if (from.id ? from.id !== id : !(session.get(id)?.time.created >= from.at)) return false;
+		if (typed === from) typed = undefined;
+		left = undefined;
 		return true;
 	}
 
 	// ── pill ──
 	function wanted() {
-		if (!state.chat) return;
+		if (claiming) return;
+		// Without the conversation, what was reported for it no longer holds.
+		if (!state.chat) return state.lost && state.pill ? "clear" : undefined;
+		state.lost = false;
 		const asks = (id) => session.permission.list(id)?.length || session.form.list(id)?.length;
 		const now = family().some(asks) ? "notify" : busy() ? "set" : "clear";
 		// Idle from the start is nothing to report.
@@ -310,7 +332,7 @@ function setup(ctx) {
 			// That conversation was deleted: it goes to the one that is here next, under
 			// another id, as this one may have been taken before that.
 			if (err?.name === "SessionNotFoundError") {
-				if (m.sessionID === state.chat) state.chat = undefined;
+				if (m.sessionID === state.chat) lose();
 				m.sessionID = m.id = undefined;
 			}
 		}
@@ -338,6 +360,15 @@ function setup(ctx) {
 		}
 	}
 
+	// A server elsewhere does not get the TUI's environment from the TUI either.
+	const remote = process.argv.some((a) => a === "--server" || a.startsWith("--server="));
+	// Gives a session's commands the TMUX_PANE of this pane.
+	function environ(sessionID) {
+		if (remote) return;
+		const { OPENCODE_PASSWORD, OPENCODE_SERVER_PASSWORD, ...variables } = process.env;
+		ctx.client.session.environment({ sessionID, variables }).catch(() => {});
+	}
+
 	async function tick() {
 		if (ticking) {
 			again = true;
@@ -354,6 +385,8 @@ function setup(ctx) {
 					if (id === state.chat || (await claim(id))) greet = "prompt";
 				} else if (!state.chat && shown() && (!tried.has(shown()) || recorded(self) === shown()) && (await claim(shown())))
 					greet = "session-start";
+				// A TUI that opens the conversation during a turn gives it its own.
+				if (state.chat) for (const id of family()) if (session.status(id) === "running") environ(id);
 				void pill();
 				if (greet && (await ready())) {
 					// What comes with the human's message is part of the answer to it, in every
@@ -377,15 +410,9 @@ function setup(ctx) {
 		}
 	}
 
-	// A server elsewhere does not get the TUI's environment from the TUI either.
-	const remote = process.argv.some((a) => a === "--server" || a.startsWith("--server="));
-
 	const unlisten = ctx.data.listen(({ details: { type, data } }) => {
 		try {
-			if (type === "session.execution.started" && !remote && session.root(data.sessionID) === state.chat) {
-				const { OPENCODE_PASSWORD, OPENCODE_SERVER_PASSWORD, ...variables } = process.env;
-				ctx.client.session.environment({ sessionID: data.sessionID, variables }).catch(() => {});
-			}
+			if (type === "session.execution.started" && !claiming && session.root(data.sessionID) === state.chat) environ(data.sessionID);
 			// A message from the human. Not one that a subagent was given, that went to a
 			// session which is not on screen, or that came from here.
 			if (type === "session.inbox.enqueued" && data.item.type === "user"
@@ -401,7 +428,7 @@ function setup(ctx) {
 					state.chat = undefined;
 				}
 			}
-			if (type === "session.deleted" && data.sessionID === state.chat) state.chat = undefined;
+			if (type === "session.deleted" && data.sessionID === state.chat) lose();
 			if (/^(session\.execution|permission|form)\./.test(type)) setTimeout(() => void pill(), 0);
 		} catch {}
 	});

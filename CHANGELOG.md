@@ -5,6 +5,12 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
 
 ## Unreleased
 
+- With opencode, a command no longer gets another pane's `TMUX_PANE` when a second
+  TUI opens the conversation during a turn; the pill no longer stays on "working"
+  after the conversation is deleted, or lost to another pane; and typing on right
+  after Return in a new conversation no longer leaves the pane on the old one.
+  `doctor` finds an opencode started as `opencode2` or through `npx`, and no longer
+  reports a second one in the manager's session as having no conversation.
 - **A pane no longer drops into view mode by itself.** What tmux-delta ran in the
   background could print over a pane, which then took your keys, and apex's
   messages, until you left the mode. Starting the watcher twice at once did that.
