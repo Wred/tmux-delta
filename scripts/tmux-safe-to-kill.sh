@@ -13,7 +13,8 @@ dir=$(LC_ALL=C.UTF-8 tmux display-message -p -t "$1" '#{pane_current_path}' && e
 dir=${dir%?x}
 [ -n "$dir" ] || exit 1
 rc=0
-delta_git_changes "$dir" || rc=$?
+# It deletes no file, so the user's own status.showUntrackedFiles counts.
+delta_git_changes "$dir" as-configured || rc=$?
 case $rc in
 	0|2) exit 0 ;;
 	1) tmux set-option -p -t "$1" @tmux_delta_kill_dirty 1 ;;

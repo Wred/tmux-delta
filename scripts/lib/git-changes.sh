@@ -39,14 +39,17 @@ delta_git_why() {
 	DELTA_GIT_WHY=${why:-git failed}
 }
 
-# delta_git_changes <dir> — 0: clean. 1: uncommitted changes. 2: no repository,
+# delta_git_changes <dir> [as-configured] — 0: clean. 1: uncommitted changes. 2: no repository,
 # or a bare one, which has no files to change. 3: could not check, and
-# DELTA_GIT_WHY says why.
+# DELTA_GIT_WHY says why. Untracked files are changes whatever
+# status.showUntrackedFiles says, as before a delete; with `as-configured`, for
+# what deletes no file, that setting counts.
 delta_git_changes() {
 	[ -z "${ZSH_VERSION-}" ] || emulate -L sh
-	local dir="$1" out top nl='
+	local dir="$1" out top='' untracked=--untracked-files=normal nl='
 '
 	DELTA_GIT_WHY=''
+	[ "${2-}" != as-configured ] || untracked=--
 	if ! command -v git >/dev/null 2>&1; then
 		DELTA_GIT_WHY='git was not found'
 		return 3
@@ -60,14 +63,16 @@ delta_git_changes() {
 			return 3
 		fi
 	fi
-	# Untracked files whatever status.showUntrackedFiles says.
-	if ! out=$(LC_ALL=C command git -C "$dir" status --porcelain --untracked-files=normal 2>&1); then
+	if ! out=$(LC_ALL=C command git -C "$dir" status --porcelain "$untracked" 2>&1); then
 		case $out in
 			# With the "(": a worktree whose repository is gone says "not a git
 			# repository: <path>", and may well hold work.
 			*'not a git repository ('*) [ -n "$DELTA_GIT_DOT" ] || return 2 ;;
 			*'must be run in a work tree'*)
-				[ "$(command git -C "$dir" rev-parse --is-bare-repository 2>/dev/null)" != true ] || return 2 ;;
+				# Not bare, whatever core.bare says, when git uses the .git
+				# directory beside the files.
+				[ -d "$top" ] && [ "$(command git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null)" -ef "$top" ] ||
+					[ "$(command git -C "$dir" rev-parse --is-bare-repository 2>/dev/null)" != true ] || return 2 ;;
 		esac
 		delta_git_why "$out"
 		return 3

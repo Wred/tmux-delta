@@ -142,6 +142,10 @@ mkrepo "$TMPROOT/holds/in"; : > "$TMPROOT/holds/in/.git/HEAD"; : > "$TMPROOT/hol
 out=$(picker clean --delete-session "session:x:$TMPROOT/holds/in")
 has "nor for the clean one around it" "$UNSURE: git does not answer for $TMPROOT/holds/in/.git" "$out"
 hasnt "which is not offered for delete" "Delete repo" "$out"
+git -C "$TMPROOT/holds" checkout -q -b around-branch
+out=$(picker clean --delete-session "session:x:$TMPROOT/holds/in")
+has "only the session is" "Kill session 'x'?" "$out"
+hasnt "not as a worktree of the one around it" "Remove worktree" "$out"
 
 # result <dir> — what delta_git_changes says, and why.
 source "$REPO/scripts/lib/git-changes.sh"
@@ -156,6 +160,11 @@ eq "a project folder around .bare" "2 " "$(result "$TMPROOT/proj")"
 out=$(picker clean --delete-here x "$TMPROOT/proj")
 hasnt "M-x says nothing about a check there" "$UNSURE" "$out"
 has "inside a .git directory is not bare" "3 " "$(result "$TMPROOT/clean/.git")"
+git init -q --bare "$TMPROOT/clean/inner.git"
+eq "a bare repository inside another" "2 " "$(result "$TMPROOT/clean/inner.git")"
+rm -rf "${TMPROOT:?}/clean/inner.git"
+mkrepo "$TMPROOT/setbare"; : > "$TMPROOT/setbare/new"; git -C "$TMPROOT/setbare" config core.bare true
+has "core.bare=true beside files is not bare" "3 " "$(result "$TMPROOT/setbare")"
 
 print "a warning that says nothing about the files"
 make warned
@@ -240,6 +249,21 @@ for i in {1..100}; do [[ -e $TMPROOT/answered ]] && break; sleep 0.1; done
 [[ -e $TMPROOT/answered && -d $TMPROOT/refs ]] && ok "Enter deletes nothing" || bad "Enter deletes nothing" "$(screen)"
 tmux kill-session -t ask
 
+print "a root repo with everything pushed, and a git that warns"
+mkrepo "$TMPROOT/pushed"; git clone -q --bare "$TMPROOT/pushed" "$TMPROOT/pushed.git"
+git -C "$TMPROOT/pushed" remote add origin "$TMPROOT/pushed.git"; git -C "$TMPROOT/pushed" fetch -q origin
+print '[core]\n\tfsyncObjectFiles = true' > "$HOME/.gitconfig"
+rm -f "${TMPROOT:?}/answered"
+tmux new-session -d -s ask -x 200 -y 40 "cd '$TMPROOT' && HOME='$HOME' '$REPO/scripts/tmux-picker.sh' --delete-here ask '$TMPROOT/pushed'; : > '$TMPROOT/answered'; sleep 300"
+for i in {1..100}; do [[ $(screen) == *'[y/N]'* ]] && break; sleep 0.1; done
+has "it asks" "Delete repo 'pushed'" "$(screen)"
+hasnt "with nothing about a check" "Could not check" "$(screen)"
+hasnt "and the warning is not listed as a commit" "not on any remote" "$(screen)"
+tmux send-keys -t ask: Enter
+for i in {1..100}; do [[ -e $TMPROOT/answered ]] && break; sleep 0.1; done
+tmux kill-session -t ask
+rm -f "${HOME:?}/.gitconfig"
+
 # ── gwtrm ────────────────────────────────────────────────────────────
 print "gwtrm at a terminal"
 make typed; spoil broken "$TMPROOT/typed-wt"
@@ -264,13 +288,19 @@ for s in ${(u)${(f)"$(grep -o '[A-Za-z0-9_-]*\.sh' "$REPO/tmux-delta.tmux")"}}; 
 	chmod +x "$PLUGIN/scripts/$s"
 done
 cp "$REPO/scripts/tmux-safe-to-kill.sh" "$PLUGIN/scripts/"
-server=$(tmux display-message -p '#{pid}')
-tmux set-option -g detach-on-destroy off
-tmux set-option -g @tmux_delta_keys on
-"$PLUGIN/tmux-delta.tmux" >/dev/null 2>&1
-"$REAL_TMUX" -S "$OUTER" -f /dev/null new-session -d -x 80 -y 40 "env -u TMUX '$REAL_TMUX' -S '$SOCK' attach -t main"
-for i in {1..50}; do [[ -n $(tmux list-clients) ]] && break; sleep 0.1; done
-client=$(tmux list-clients -F '#{client_name}')
+start_server() {
+	tmux has-session -t '=main' 2>/dev/null || tmux -f /dev/null new-session -d -s main -x 200 -y 40 'sleep 300'
+	server=$(tmux display-message -p '#{pid}')
+	tmux set-option -g detach-on-destroy off
+	tmux set-option -g @tmux_delta_keys on
+	"$PLUGIN/tmux-delta.tmux" >/dev/null 2>&1
+	"$REAL_TMUX" -S "$OUTER" kill-server 2>/dev/null
+	sleep 0.5
+	"$REAL_TMUX" -S "$OUTER" -f /dev/null new-session -d -x 80 -y 40 "env -u TMUX '$REAL_TMUX' -S '$SOCK' attach -t main"
+	for i in {1..50}; do [[ -n $(tmux list-clients) ]] && break; sleep 0.1; done
+	client=$(tmux list-clients -F '#{client_name}')
+}
+start_server
 alive() { tmux has-session -t "=$1" 2>/dev/null }
 # kill_key <session> <folder> — M-d there; prints the question, if one came.
 kill_key() {
@@ -314,9 +344,17 @@ alive bare && bad "bare: killed without a question" "still there" || ok "bare: k
 # tmux 3.4 and 3.6 never answer again once a prompt holds half a character, so
 # no path may get into one. By the time limit, if one did.
 print "session_kill with bytes that are not whole UTF-8 in the path"
-# An unreadable .git, whose reason would name the folder, where the user is not
-# root; else a broken index.
-typeset -a odd=($'caf\351' "x${(l:90::ü:)}")
+# An unreadable .git, whose reason would name the folder. One Latin-1 byte, and
+# two long names whose 160th byte in "cannot read <path>" is inside a character,
+# however long the path before them is. For a root user, a broken index.
+typeset -a odd=($'caf\351')
+integer into=$(( 160 - $(print -rn -- "cannot read $TMPROOT/" | wc -c) ))
+(( into > 0 && into < 170 )) || bad "the paths of this test are short enough" "$TMPROOT"
+for ch in ü €; do
+	integer width=$(print -rn -- $ch | wc -c)
+	# After the padding, one byte into a character.
+	odd+=("${(l:$(( (into - 1) % width ))::x:)}${(pl:$(( 180 / width ))::$ch:)}")
+done
 n=0
 for name in $odd; do
 	(( n++ ))
@@ -333,17 +371,22 @@ for name in $odd; do
 		sleep 0.3
 	else
 		bad "path $n: the server still answers" "it hangs"
+		# On to the next, on a new server.
 		kill -9 "$server"
-		exit 1
+		start_server
 	fi
 done
 
 make key-dirty; : > "$TMPROOT/key-dirty-wt/new"
-git -C "$TMPROOT/key-dirty" config status.showUntrackedFiles no
 out=$(kill_key dirty "$TMPROOT/key-dirty-wt")
 has "dirty: says so" "Uncommitted changes, kill session?" "$out"
 hasnt "dirty: nothing about a check" "$UNSURE" "$out"
 keep dirty
+# Nothing is deleted there, so what the user leaves out of `git status` is left out.
+make key-quiet; : > "$TMPROOT/key-quiet-wt/new"
+git -C "$TMPROOT/key-quiet" config status.showUntrackedFiles no
+kill_key quiet "$TMPROOT/key-quiet-wt" >/dev/null
+alive quiet && bad "showUntrackedFiles=no: M-d goes by it" "still there" || ok "showUntrackedFiles=no: M-d goes by it"
 make key-clean
 kill_key clean "$TMPROOT/key-clean-wt" >/dev/null
 alive clean && bad "clean: killed without a question" "still there" || ok "clean: killed without a question"

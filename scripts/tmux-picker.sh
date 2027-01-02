@@ -794,21 +794,22 @@ _delete_session() {
 			# worktree delete (removes folder, branch, and session).
 			# Resolve to the actual worktree root — session_path may be a
 			# subdirectory if the active pane navigated away from the root.
-			local wt_root main_tree
+			local wt_root main_tree passed_over=false
 			# The x keeps a newline at the end of the root, which $(…) would cut:
 			# the rest can be another folder. git answers with the real path, so a
 			# symlink that fits a row can lead to one.
 			wt_root=$(git -C "$session_path" rev-parse --show-toplevel 2>/dev/null && print -n x)
 			wt_root=${wt_root%$'\n'x}
 			# git answers for the repository around a .git it cannot read or use.
-			! delta_git_dot "$session_path" || [[ -z $wt_root || $DELTA_GIT_DOT -ef $wt_root ]] || wt_root=""
+			! delta_git_dot "$session_path" || [[ -z $wt_root || $DELTA_GIT_DOT -ef $wt_root ]] || { wt_root="" passed_over=true }
 			local check_path=${wt_root:-$session_path}
 			if [[ $check_path == *$'\n'* ]]; then
 				print -r -- "Not deleting ${(qqqq)check_path}: a folder with a newline in its name could be taken for another. Delete it by hand."
 				_pause
 				return 1
 			fi
-			main_tree=$(delta_main_worktree "$check_path")
+			main_tree=""
+			$passed_over || main_tree=$(delta_main_worktree "$check_path")
 			local sid=$(delta_session_id "$session_name")
 			if [[ -n $main_tree && $check_path != $main_tree ]]; then
 				# The session named goes with the worktree, if it is in it. M-x gives
@@ -947,14 +948,16 @@ _delete_root() {
 	# Commits that exist on no remote vanish with the folder.
 	local unpushed log_ok=true
 	unpushed=$(LC_ALL=C git -C "$root" log --branches --not --remotes --oneline 2>&1) || log_ok=false
-	# git can pass over a broken ref with only a warning: its commits are not seen.
-	local -a said=(${(M)${(f)unpushed}:#(warning|error): *})
+	# git can pass over a broken ref and go on: its commits are not seen. Other
+	# warnings say nothing about the commits.
+	local -a said=(${(M)${(f)unpushed}:#(warning: ignoring|error:) *})
 	if ! $log_ok || (( ${#said} )); then
-		delta_git_why "$unpushed"
+		$log_ok && delta_git_why "${said[1]}" || delta_git_why "$unpushed"
 		print -r -- $'\e[31m'"Could not check for commits that are not on any remote: $DELTA_GIT_WHY"$'\e[0m'
 		$log_ok || unpushed=""
-		unpushed=${(F)${(f)unpushed}:#(warning|error|hint): *}
 	fi
+	# What git said beside the commits is not one of them.
+	unpushed=${(F)${(f)unpushed}:#(warning|error|hint): *}
 	if [[ -n $unpushed ]]; then
 		echo "Warning: commits that are not on any remote:"
 		print -r -- "$unpushed" | head -10
