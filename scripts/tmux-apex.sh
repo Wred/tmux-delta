@@ -392,7 +392,7 @@ _worktree_user() {
 }
 
 _main_tree() {
-	git -C "${1:-$PWD}" worktree list 2>/dev/null | awk 'NR==1{print $1}'
+	delta_main_worktree "${1:-$PWD}"
 }
 
 # For a member id the pane IS the identity — no indirection needed.
@@ -6484,8 +6484,7 @@ _reap_ignored() {
 			|| _unread+=("${${entry#*\'}%\':*}")
 	done
 	command rm -f "${errors:?}"
-	main=$(git -C "$wt" worktree list --porcelain 2>/dev/null) || return 1
-	main=${${(f)main}[1]#worktree }
+	main=$(delta_main_worktree "$wt") || return 1
 	_reap_hidden "$wt" "$main" || return 1
 	for entry in ${(0)out}; do
 		if [[ $entry != '!! '* ]]; then

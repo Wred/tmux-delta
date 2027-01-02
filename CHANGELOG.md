@@ -16,6 +16,22 @@ a tag, e.g. `set -g @plugin 'Wred/tmux-delta#v0.1.0'`.
   name.** Session names come from folder and branch names, so a branch from
   somebody else could carry one. Alt+d (`session_kill`) had a similar hole with
   unusual folder names. Update, then reload tmux.
+- **A repo with a space in its path now works, in the picker, `gwt`, the pills and
+  apex.** The path was cut at the space, so another folder of that shorter name
+  was taken for it: removing a worktree row offered to delete that repo, `gwtrm`
+  could delete its branch, and apex managed it instead.
+- **A name that is part of another no longer picks the other worktree.** Typing
+  `fix` or `fix-1` with `fix-12` there could open `fix-12`. When `git worktree add`
+  fails, `gwta` now stops, and `gwtrm a/b` leaves the worktree of `a-b` alone.
+- **`gwtrm <branch>` removes only the folder `gwta` would have made.** When the
+  branch is checked out somewhere else, or that folder is detached from a branch
+  git cannot name, it removes nothing and says to pass the path.
+- The picker no longer acts on another folder when a path ends in a space, and
+  finds a worktree whose branch is being rebased or bisected.
+- A repo path that contains `#[` gets the apex settings popup like any other.
+- An apex answer stored earlier from a repo with a space in its path may still
+  sit under the key of the repo at the cut-off path, and count there. To remove
+  it, run `tmux-apex.sh authority --revoke` in that other repo.
 - **opencode 2.x is supported, and 1.x no longer is.** With 2.x the plugin did not load,
   so there was no pill, and apex messages did not reach the open conversation. Now they
   do, also with several opencode panes open, and an opencode manager gets its pings

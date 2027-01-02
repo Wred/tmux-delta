@@ -15,6 +15,7 @@ set -u
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPTS}/lib/pr-cache.sh"
+source "${SCRIPTS}/lib/worktree.sh"
 
 ICON_GITHUB=$'\xef\x82\x9b'   # U+F09B  nf-fa-github
 ICON_GITLAB=$'\xef\x8a\x96'   # U+F296  nf-fa-gitlab
@@ -101,7 +102,7 @@ fi
 # git worktree list always prints the main tree first; its basename is
 # the repo name regardless of which worktree the pane is currently in.
 if [[ -n "$branch" ]]; then
-  main_wt_path=$(cd "$pane_path" && git worktree list 2>/dev/null | awk 'NR==1{print $1}')
+  main_wt_path=$(delta_main_worktree "$pane_path")
   repo="${main_wt_path##*/}"
 else
   repo=""
