@@ -63,6 +63,8 @@
 
 APEX_AUTHORITY_FILE() { printf '%s/authority.json' "$APEX_ROOT"; }
 
+source "${${(%):-%x}:h}/worktree.sh"
+
 # apex_repo_key [dir] — stable trust-context identity for a repo.
 #
 # The origin URL, normalised: user, scheme, trailing .git and case all dropped,
@@ -95,7 +97,7 @@ apex_repo_key() {
 		printf '%s' "${url:l}"
 		return 0
 	fi
-	main=$(git -C "$dir" worktree list 2>/dev/null | awk 'NR==1{print $1}')
+	main=$(delta_main_worktree "$dir")
 	[[ -n $main ]] || return 1
 	printf 'path:%s' "${main:A}"
 }

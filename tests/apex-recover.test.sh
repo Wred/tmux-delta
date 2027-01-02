@@ -809,7 +809,7 @@ EOF
 cat > "$BIN/git" <<EOF
 #!/bin/sh
 case "\$*" in
-	*"worktree list"*) printf '%s [%s]\n' "$WT" fix-issue-42 ;;
+	*"worktree list"*) printf 'worktree %s\\nHEAD 0\\nbranch refs/heads/%s\\n\\n' "$WT" fix-issue-42 ;;
 	*) exit 1 ;;
 esac
 EOF
@@ -992,6 +992,7 @@ eq "…and gains no second pane" "$before" "$(grep -c '' "$STUB/panes")"
 
 print "\nreap guard"
 
+source "$SCRIPTS/lib/worktree.sh"
 for fn in _dir_ignores_itself _in_main_tree _is_regenerated _reap_hidden _names_directory _reap_ignored _reap_names _reap_risk; do
 	eval "$(sed -n "/^$fn()/,/^}/p" "$SCRIPTS/tmux-apex.sh")"
 done
