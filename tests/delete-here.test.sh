@@ -33,6 +33,7 @@ run() {
 		set -u
 		emulate -L zsh
 		HOME=/nonexistent
+		source '"${(q)PICKER:h}"'/lib/git-changes.sh
 		_HIST_FILE='"${(q)ROOT}"'/hist
 		'"$BLOCK"'
 		_has_human() { return $(( 1 - '"$2"' )) }
